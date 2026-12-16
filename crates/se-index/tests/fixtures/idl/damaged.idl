@@ -1,0 +1,34 @@
+// SYNTHETIC FIXTURE: hand-written IDL with constructs the parser must skip with a diagnostic.
+// Every name and GUID here is invented.
+
+[uuid(0F1E2D3C-0000-4000-8000-00000000B001), version(1.0)]
+library DamagedLib
+{
+    interface IGadgets;
+
+    [uuid(0F1E2D3C-0000-4000-8000-00000000B002)]
+    widgetfactory Spinner {
+        [id(1)] HRESULT Mold();
+    };
+
+    [uuid(0F1E2D3C-0000-4000-8000-00000000B003), dual]
+    interface IGadgets : IDispatch {
+        [id(0x00000001), propget]
+        HRESULT Count([out, retval] long* pSpins);
+        [id(0x00000002)]
+        HRESULT = Broken;
+        [id(0x00000003)]
+        HRESULT Wobble();
+    };
+
+    typedef enum {
+        gadgetOne = 1,
+        gadgetShifted = 1 << 4,
+        gadgetTwo = 2
+    } GadgetKind;
+
+    module GadgetHelpers {
+        const long Brim = 10;
+        [entry("Aide")] long _stdcall Aide([in] long value);
+    };
+};

@@ -1,0 +1,167 @@
+// SYNTHETIC FIXTURE: hand-written to mimic the shape of an OLE/COM Object Viewer IDL dump.
+// Every name, GUID and help string here is invented.
+// 
+// typelib filename: fixture.dll
+
+[
+  uuid(0F1E2D3C-0000-4000-8000-00000000A001),
+  version(2.5),
+  helpstring("Fixture Type Library"),
+  helpfile("fixture.chm"),
+  helpcontext(0x00001000),
+  custom(0F1E2D3C-0000-4000-8000-00000000F001, 12345),
+  custom(0F1E2D3C-0000-4000-8000-00000000F002, "Made by hand
+")
+
+]
+library FixtureLib
+{
+    // The standard OLE Automation library.
+    importlib("stdole2.tlb");
+
+    // Forward declarations.
+    interface IWidget;
+    dispinterface Widget;
+    dispinterface GadgetEvents;
+
+    typedef [uuid(0F1E2D3C-0000-4000-8000-00000000A002), helpstring("Spin directions"), helpcontext(0x00001001)]
+    enum {
+        spinLeft = 1,
+        spinRight = 0x10,
+        spinNone = -1,
+        spinNext,
+        spinHigh = 0xFFFFFFFE,
+        [helpstring("Same as right")] spinAlias = spinRight
+    } SpinDirection;
+
+    typedef enum {
+        sizeSmall,
+        sizeLarge
+    } GadgetSize;
+
+    typedef [public    ,
+      custom(0F1E2D3C-0000-4000-8000-00000000F003, 1)    
+]
+    unsigned long WidgetHandle;
+
+    typedef [helpstring("A point")] struct tagFixturePoint {
+        double x;
+        double y;
+    } FixturePoint;
+
+    [
+      uuid(0F1E2D3C-0000-4000-8000-00000000A003),
+      helpstring("Widget Class"),
+      helpcontext(0x00001002),
+      noncreatable
+    ]
+    coclass WidgetClass {
+        [default] interface IWidget;
+        [default, source] dispinterface GadgetEvents;
+        [source, restricted] interface IGadgetEvents;
+        interface IGadgets;
+    };
+
+    [
+      odl,
+      uuid(0F1E2D3C-0000-4000-8000-00000000A004),
+      helpstring("Widget interface"),
+      hidden,
+      dual,
+      nonextensible,
+      oleautomation
+    ]
+    interface IWidget : IDispatch {
+        [id(0x00000001), propget, helpstring("Number of spins")]
+        HRESULT Count([out, retval] long* pSpins);
+        [id(0x00000001), propput, helpstring("Number of spins")]
+        HRESULT Count([in] long pSpins);
+        [id(0x00000002), helpstring("Spins the widget"), helpcontext(0x00001003)]
+        HRESULT _stdcall Spin(
+                        [in] SpinDirection Heading, 
+                        [in, optional] VARIANT Speed, 
+                        [in, optional, defaultvalue(-1)] long Twists, 
+                        [in, lcid] long Locale, 
+                        [out, retval] IDispatch** ppResult);
+        [id(0x00000003)]
+        HRESULT Rewind();
+        HRESULT _stdcall Corners(
+                        [in, out] SAFEARRAY(double)* Burrs, 
+                        [out] BSTR* Tagline);
+        [id(0xfffffffc), propget, restricted, hidden]
+        HRESULT _NewEnum([out, retval] IUnknown** ppEnum);
+    };
+
+    [
+      uuid(0F1E2D3C-0000-4000-8000-00000000A005),
+      helpstring("Widget dispatch interface")
+    ]
+    dispinterface Widget {
+        properties:
+            [id(0x00000010), helpcontext(0x00001004)            
+]
+            BSTR Tagline;
+        methods:
+            [id(0x60000000), restricted]
+            void QueryInterface(
+                            [in] GUID* riid, 
+                            [out] void** ppvObj);
+            [id(0x60000001), restricted]
+            unsigned long AddRef();
+            [id(0x60000002), restricted]
+            unsigned long Release();
+            [id(0x60010000), restricted]
+            void GetTypeInfoCount([out] unsigned int* pctinfo);
+            [id(0x60010001), restricted]
+            void GetTypeInfo(
+                            [in] unsigned int itinfo, 
+                            [in] unsigned long lcid, 
+                            [out] void** pptinfo);
+            [id(0x60010002), restricted]
+            void GetIDsOfNames(
+                            [in] GUID* riid, 
+                            [in] char** rgszNames, 
+                            [in] unsigned int cNames, 
+                            [in] unsigned long lcid, 
+                            [out] long* rgdispid);
+            [id(0x60010003), restricted]
+            void Invoke(
+                            [in] long dispidMember, 
+                            [in] GUID* riid, 
+                            [in] unsigned long lcid, 
+                            [in] unsigned short wFlags, 
+                            [in] DISPPARAMS* pdispparams, 
+                            [out] VARIANT* pvarResult, 
+                            [out] EXCEPINFO* pexcepinfo, 
+                            [out] unsigned int* puArgErr);
+            [id(0x00000001), propget, helpstring("Number of spins")]
+            long Count();
+            [id(0x00000001), propput, helpstring("Number of spins")]
+            void Count([in] long rhs);
+            [id(00000000), helpstring("Item by index")]
+            IDispatch* Item([in] VARIANT Notch);
+            [id(0x00000004), propputref]
+            void Keeper([in] IDispatch* rhs);
+            [id(0x00000005), vararg]
+            void Mix([in] SAFEARRAY(VARIANT)* Items);
+            [id(0xfffffdd8), hidden]
+            void Twirl();
+            [id(0x60000003), restricted]
+            void Calibrate();
+    };
+
+    [
+      uuid(0F1E2D3C-0000-4000-8000-00000000A006)
+    ]
+    dispinterface GadgetEvents {
+        interface IGadgetEvents;
+    };
+
+    [
+      dllname("<none>")
+    ]
+    module GadgetLimits {
+        const int MaxGadgets = 64;
+        const double Skew = 1.5;
+    };
+};
