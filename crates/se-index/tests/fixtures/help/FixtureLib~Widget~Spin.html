@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- SYNTHETIC FIXTURE: hand-written, invented content; it mimics only the element, class and id
+     shapes of a generated help page. -->
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+    <!--DXMETADATA start type="FixtureCharset" --><META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8"><!--DXMETADATA end-->
+    <!--DXMETADATA start type="FixtureTitle" format="<b>%%FixtureTitle%%</b>" --><title>Spin Method</title><!--DXMETADATA end-->
+    <script type="text/javascript">var fixture = { markup: "<div class='i-page-title-text'>not a title</div>" };</script>
+    <style>.i-body-content { color: black; }</style>
+</head>
+<body>
+    <div id="i-header-content" class="i-header-content">
+        <img class="logoimage" src="images/fixture-banner.png" border="0"></img>
+        <div class="i-project-title"><!--DXMETADATA start type="FixtureProject" -->Fixture Gadget Library<!--DXMETADATA end--></div>
+        <div class="i-page-title"><div class="i-page-title-text"><!--DXMETADATA start type="FixtureTitle" -->Spin Method<!--DXMETADATA end--></div></div>
+    </div>
+    <div id="i-after-header-content" class="i-after-header-content">
+        <span class="i-toggle-all-sections i-function-link">
+            <label class="i-collapse-all"><!--DXMETADATA start type="FixturePhrase" name="FOLD" -->Fold every section<!--DXMETADATA end--></label>
+            <label class="i-expand-all" style="display: none;">Unfold every section</label>
+        </span><!--DXMETADATA start type="Literal" value="%%fixture:menu%%" --><!--DXMETADATA end -->
+    </div>
+    <div class="i-breadcrumbs-container"><table><tr><td>
+<a href="FixtureLib_P.html">Fixture Gadget Library</a>
+ > <a href="FixtureLib~Widget.html">Widget Object</a>
+ : Spin Method</td></tr></table></div>
+<div id="TurnsPopupContent" class="i-popup-content">
+Popup copy that is not part of the body.
+</div>
+    <div id="i-body-content" class="i-body-content">
+<div class="i-section-heading" id="i-description-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Description</span></div><div id="i-description-section-content" class="i-section-content"><div class="i-description-content">Turns the widget   around its
+    hub &amp; reports the &quot;new&quot; angle.</div></div>
+            <!--DXMETADATA start type="FixtureCode" format="%%fixture:header,caption=$$Fixture_Caption$$%%<pre>%%FixtureCode%%</pre>" --><div class="i-section-heading" id="i-syntax-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Syntax</span></div><div id="i-syntax-section-content" class="i-section-content"><div class=i-language-specific id=Syntax_VB><table class="syntaxtable" width="100%" cellpadding="0" cellspacing="0"><tr><th>Visual Basic</th></tr><tr><td><pre>Public Function Spin( _
+&nbsp;&nbsp;&nbsp;ByVal <i><a class="i-popup-link" id="TurnsPopupLink" data-popup-contentsource="#TurnsPopupContent">Turns</a></i> As Double, _
+&nbsp;&nbsp;&nbsp;Optional ByVal <i><a class="i-popup-link" id="DirectionPopupLink" data-popup-contentsource="#DirectionPopupContent">Direction</a></i> As SpinDirection _
+) As Double</pre></tr></table></div></div>
+<!--DXMETADATA end -->
+<div class="i-section-heading" id="i-parameters-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Parameters</span></div><div id="i-parameters-section-content" class="i-section-content"><dl>
+<dt><I>Turns</I></dt>
+<dd>How many   full turns
+ to make.</dd>
+<dt><I>Direction</I></dt>
+<dd><table><tr><th>Value</th><th>Description</th></tr><tr><td>spinLeft</td><td>Turn to the left</td></tr><tr><td>spinRight</td><td>Turn to the right</td></tr></table></dd>
+</dl></div>
+<div class="i-section-heading" id="i-returns-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Return Type</span></div><div id="i-returns-section-content" class="i-section-content"><div class="i-returns-content">The angle in   degrees.</div></div>
+<div class="i-section-heading" id="i-remarks-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Remarks</span></div><div id="i-remarks-section-content" class="i-section-content"><p>Spinning a <b>locked</b> widget has no effect.</p><p>Call Unlock first.%%fixturenote%%</p></div>
+<div class="i-section-heading" id="i-example-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">Example</span></div><div id="i-example-section-content" class="i-section-content">
+<div class="i-tab-container">
+    <ul>
+        <li class="i-filtered-content-VB.NET">
+			<a href="#i-tab-content-0001">Example (VB.NET)</a>
+		</li>
+        <li class="i-filtered-content-CS">
+			<a href="#i-tab-content-0002">Example (C#)</a>
+		</li>
+    </ul>
+	<div id="i-tab-content-0001" class="i-filtered-content-VB.NET">
+		<pre><span style="color: #0000FF; ">Module</span> Demo
+    &lt;STAThread()&gt; _
+    <span style="color: #0000FF; ">Sub</span> Main()
+        <span style="color: #008000; ">' spin twice
+</span>        Dim angle = widget.Spin(2.0)
+
+        Console.WriteLine(<span style="color: #800000; ">&quot;done&quot;</span>)   
+    <span style="color: #0000FF; ">End Sub</span>
+<span style="color: #0000FF; ">End Module</span>
+</pre>
+	</div>
+	<div id="i-tab-content-0002" class="i-filtered-content-CS">
+		<pre><span style="color: #0000FF; ">class</span> Demo
+{
+	<span style="color: #0000FF; ">static</span> <span style="color: #0000FF; ">void</span> Main()
+	{
+		var angle = widget.Spin(2.0);
+		if (angle &gt; 90 &amp;&amp; angle &lt; 180) { }
+	}
+}</pre>
+	</div>
+</div>
+</div>
+<div class="i-section-heading" id="i-seealso-section-heading"><span class="i-section-heading-icon"><!-- --></span><span class="i-section-heading-text">See Also</span></div><div id="i-seealso-section-content" class="i-section-content"><p id=dxseealsocontent><a href="FixtureLib~Widget.html">Widget Object</a>
+&nbsp;|&nbsp;<a href="FixtureLib~Widget_members.html#top">Widget Members</a>
+&nbsp;|&nbsp;<a href="https://example.invalid/spin.html">Spinning online</a>
+</p>
+</p></div>
+    </div>
+    <div id="i-footer-content" class="i-footer-content">
+        <!--DXMETADATA start type="Variable" name="FixtureNotice" format="<p>%%fixturevar%%</p>" --><!--DXMETADATA end -->
+    </div>
+    <script type="text/javascript">document.write("<p>not body text</p>");</script>
+</body>
+</html>

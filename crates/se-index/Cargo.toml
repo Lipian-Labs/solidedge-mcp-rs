@@ -12,3 +12,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# WHATWG HTML tokenizer for the help pages: MIT, no dependencies of its own.
+html5gum = "0.9.2"

@@ -7,6 +7,9 @@
 //! redistributed.
 //!
 //! - [`idl`]: parses the SDK's IDL files into typed libraries, interfaces, members and enums.
+//! - [`help`]: reads the SDK's extracted HTML help pages, table of contents and sample projects
+//!   into typed data.
 #![forbid(unsafe_code)]
 
+pub mod help;
 pub mod idl;
