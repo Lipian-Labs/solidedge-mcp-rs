@@ -11,5 +11,6 @@ All notable changes to this project are documented in this file. The format is b
 - Repository checks: SPDX headers (`scripts/check-spdx.sh`) and a guard against Siemens-owned material (`scripts/check-no-siemens.sh`).
 - CodeRabbit configuration, issue forms, pull request template, `CONTRIBUTING.md`, `docs/plan.md` and `docs/ci.md`.
 - `se-index`: IDL parser (`se_index::idl`) that reads the SDK's IDL files into typed libraries, interfaces, members, coclasses and enums, with line-numbered diagnostics for skipped constructs and a 64 MiB input cap.
+- `se-index`: help extractor (`se_index::help`) that reads the SDK's HTML help pages, table of contents and sample projects into typed data, with size caps and diagnostics instead of panics.
 
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop
