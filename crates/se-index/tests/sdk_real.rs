@@ -5,8 +5,8 @@
 //! scratch folder under `target/` and removed afterwards.
 //!
 //! ```sh
-//! SE_MCP_INSTALL="C:/Program Files/Siemens/Solid Edge 2026" \
-//! SE_MCP_SDK_ARCHIVES="$USERPROFILE/Downloads" \
+//! SE_MCP_INSTALL=/path/to/install/root \
+//! SE_MCP_SDK_ARCHIVES=/path/to/folder/with/the/downloads \
 //! cargo test --release -p se-index --test sdk_real -- --ignored --nocapture
 //! ```
 //!

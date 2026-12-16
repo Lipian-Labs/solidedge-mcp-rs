@@ -467,12 +467,12 @@ mod programs {
         put(&root, "Beta/Module1.vb", "Module M\r\nEnd Module");
         put(&root, "Beta/.vs/state.cs", "x");
         put(&root, "Beta/Interops/Wrapper.cs", "x");
-        put(&root, "Gamma/native/Main.cpp", "int main() { return 0; }");
-        put(&root, "Gamma/native/Main.h", "#pragma once");
+        put(&root, "Gamma/native/Spinner.cpp", "int main() { return 0; }");
+        put(&root, "Gamma/native/Spinner.h", "#pragma once");
         put(&root, "Gamma/native/resource.h", "#define X 1");
         put(&root, "Gamma/native/Release/x.cpp", "x");
         put(&root, "Gamma/legacy/Form1.frm", "VERSION 5.00");
-        put(&root, "Gamma/legacy/Util.bas", "Attribute VB_Name");
+        put(&root, "Gamma/legacy/Wobble.bas", "Attribute VB_Name");
         put(&root, "Gamma/legacy/Thing.cls", "VERSION 1.0 CLASS");
         put(&root, "Loose.cs", "outside any project");
         put(&root, "Gamma/readme.txt", "not a source, ignored silently");
@@ -504,9 +504,9 @@ mod programs {
                 (ProgramLanguage::VisualBasic, "Beta", "Wide.vb", "hi"),
                 (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Form1.frm", "VERSION 5.00"),
                 (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Thing.cls", "VERSION 1.0 CLASS"),
-                (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Util.bas", "Attribute VB_Name"),
-                (ProgramLanguage::Cpp, "Gamma", "native/Main.cpp", "int main() { return 0; }"),
-                (ProgramLanguage::Cpp, "Gamma", "native/Main.h", "#pragma once"),
+                (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Wobble.bas", "Attribute VB_Name"),
+                (ProgramLanguage::Cpp, "Gamma", "native/Spinner.cpp", "int main() { return 0; }"),
+                (ProgramLanguage::Cpp, "Gamma", "native/Spinner.h", "#pragma once"),
             ]
         );
         let skip = |path: &str, reason| SkippedSample { path: path.into(), reason };
