@@ -5,7 +5,7 @@ name: CI
 # "CI gate", posts, not a job's own check, so it can be pending.
 # - Fast checks (format and clippy on Windows, licences, SPDX headers, the Siemens-content guard)
 #   run on every pull request push. Clippy runs on Windows because the COM code is Windows-only.
-# - Heavy checks (tests on Windows and Linux) wait for the owner's ci-approved label, so
+# - Heavy checks (tests on Windows, the only platform Solid Edge runs on) wait for the owner's ci-approved label, so
 #   CodeRabbit reviews first and runner minutes go to changes the owner has looked at. Adding the
 #   label starts them in this same workflow; every later push runs them too. A push to develop or
 #   main, and a run started by hand, always run everything.
@@ -95,20 +95,15 @@ jobs:
         run: cargo deny check
 
   rust:
-    name: Tests (${{ matrix.os }})
+    name: Tests (Windows)
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # On Linux this also proves se-com still compiles (empty) without COM.
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
