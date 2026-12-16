@@ -18,6 +18,8 @@ All notable changes to this project are documented in this file. The format is b
 - `se-index`: `idl::decode_idl_bytes` exposes the decoder `parse_idl_file` uses (UTF-8, UTF-16 by byte-order mark or zero bytes, else Windows-1252).
 - `se-index`: optional SDK setup (`se_index::sdk`, `zip` with deflate only): locate the SDK home and report its parts, recognise the SDK and sample-programs downloads by structure, install them through a staging folder with zip-slip, link and size checks, decompile the help file with `hh.exe` into a cached folder, and read the sample programs (`help::read_sample_programs`).
 - `se-index`: the SDK setup checks a zip's end record against the entry and central-directory caps before parsing it, never opens pipes or devices, serialises help decompiles per cache folder with a lock, keeps a replaced part's backup when putting it back fails (`SdkError::RestoreFailed`), treats an unlistable home as an error, and removes staging folders a crashed install left behind.
+- `solidedge-mcp`: the command line `index build` (type libraries of the installation, or `--idl` files; optional extracted SDK help folder and samples with `--sdk`), `index stats` and `serve`, with exit codes 0, 1 and 2.
+- `solidedge-mcp`: an MCP server over stdio on `rmcp` with five read-only lookup tools, `se_api_search`, `se_api_type`, `se_api_member`, `se_api_enum` and `se_api_guide`, answering from the local index in compact, paged text.
 
 ### Changed
 
