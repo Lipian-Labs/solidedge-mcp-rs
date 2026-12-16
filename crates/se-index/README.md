@@ -1,6 +1,8 @@
 # se-index
 
-The Solid Edge API index: it parses the IDL files, help pages and samples of the user's own copy of the Solid Edge SDK into a local SQLite full-text database and answers the `se_api_*` lookup tools from it. Phase 1 in [`docs/plan.md`](../../docs/plan.md).
+The Solid Edge API index: a local SQLite full-text database and the queries behind the `se_api_*` lookup tools. Phase 1 in [`docs/plan.md`](../../docs/plan.md).
+
+Signatures come from the installed Solid Edge type libraries, read by `se_com::typelib` into this crate's `idl` model, so an installation is all that is needed; the user's own SDK copy is optional and adds help pages, samples and guides. The IDL parser here reads the SDK's IDL dumps into the same model for cross-platform tests and as the oracle for the type-library reader.
 
 The SDK and the index built from it never enter this repository: the database is built on the user's machine and never committed or shipped. Tests use hand-written synthetic fixtures under `tests/fixtures/`, each marked `SYNTHETIC FIXTURE`; tests that need the real SDK are `#[ignore]`.
 

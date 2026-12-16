@@ -54,6 +54,15 @@ pub use model::{
 /// cap only stops a wrong path from pulling a huge file into memory.
 pub const MAX_IDL_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Decodes the bytes of an IDL file to text, the way [`parse_idl_file`] does: UTF-8 (a byte-order
+/// mark is dropped), UTF-16 LE or BE when a byte-order mark or the zero bytes of ASCII text say so,
+/// and otherwise Windows-1252. Never fails: bytes that fit no encoding read as Windows-1252, and
+/// invalid UTF-16 becomes U+FFFD.
+#[must_use]
+pub fn decode_idl_bytes(bytes: &[u8]) -> String {
+    decode::decode(bytes)
+}
+
 /// Choices for [`parse_idl`] and [`parse_idl_file`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ParseOptions {
