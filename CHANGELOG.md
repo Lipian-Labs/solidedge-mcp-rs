@@ -17,6 +17,7 @@ All notable changes to this project are documented in this file. The format is b
 - `se-com`: the type-library reader refuses oversized metadata with `TypeLibError::TooLarge` (caps on string length, types per library, members per type, parameters per member, interfaces per coclass and total string data per library, all public `MAX_*` constants), and reads a `LocalServer32` path only up to an `.exe` that ends the program token.
 - `se-index`: `idl::decode_idl_bytes` exposes the decoder `parse_idl_file` uses (UTF-8, UTF-16 by byte-order mark or zero bytes, else Windows-1252).
 - `se-index`: optional SDK setup (`se_index::sdk`, `zip` with deflate only): locate the SDK home and report its parts, recognise the SDK and sample-programs downloads by structure, install them through a staging folder with zip-slip, link and size checks, decompile the help file with `hh.exe` into a cached folder, and read the sample programs (`help::read_sample_programs`).
+- `se-index`: the SDK setup checks a zip's end record against the entry and central-directory caps before parsing it, never opens pipes or devices, serialises help decompiles per cache folder with a lock, keeps a replaced part's backup when putting it back fails (`SdkError::RestoreFailed`), treats an unlistable home as an error, and removes staging folders a crashed install left behind.
 
 ### Changed
 
