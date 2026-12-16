@@ -1,0 +1,21 @@
+// SYNTHETIC FIXTURE: a second invented library for the index database tests. It reuses a type
+// name of gizmo.idl so a lookup by that name is ambiguous.
+
+[
+  uuid(7A6B5C4D-0000-4000-8000-00000000C001),
+  version(1.0),
+  helpstring("Other Type Library")
+]
+library OtherLib
+{
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000C002),
+      helpstring("Another gizmo")
+    ]
+    dispinterface Gizmo {
+        properties:
+        methods:
+            [id(0x00000001), helpstring("Folds the other gizmo")]
+            void Fold();
+    };
+};
