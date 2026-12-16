@@ -14,4 +14,8 @@ All notable changes to this project are documented in this file. The format is b
 - `se-index`: help extractor (`se_index::help`) that reads the SDK's HTML help pages, table of contents and sample projects into typed data, with size caps and diagnostics instead of panics.
 - `se-index`: SQLite full-text index (`se_index::db`, `rusqlite` with bundled SQLite and FTS5): an atomic builder that merges parsed signatures with optional help pages, contents and samples, and typed read-only queries for search, types, members, enums, topics, samples and stats.
 
+### Changed
+
+- CI installs a prebuilt `cargo-deny` binary and no longer uses the Docker-based action, whose image pull fails when the runner is rate-limited by Docker Hub.
+
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop
