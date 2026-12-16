@@ -9,7 +9,7 @@ Not affiliated with or endorsed by Siemens. See [Disclaimer](#disclaimer).
 
 ## Status
 
-Early. The repository is a scaffold; phase 1 (the API index) is in progress. Nothing is usable yet. The plan, the decisions and the phases are in [`docs/plan.md`](docs/plan.md).
+Early. Phase 1 works: `index build` builds the API index from your installation and `serve` answers five read-only lookup tools over MCP. Driving a running Solid Edge (phase 2 onwards) is not there yet. The plan, the decisions and the phases are in [`docs/plan.md`](docs/plan.md).
 
 ## Architecture
 
@@ -42,17 +42,45 @@ Nothing Siemens-owned is in this repository or built from it here: the index is 
 
 For contributors: the normal test suite needs no Siemens files. The real-data tests are `#[ignore]` and use Solid Edge and/or an SDK copy through `SE_MCP_INSTALL` and `SE_MCP_SDK` (or `sdk/` at the workspace root, which git ignores). CI refuses any tracked file that could carry Siemens-owned material (`scripts/check-no-siemens.sh`); tests use hand-written synthetic fixtures.
 
-## Planned tools (phase 1)
+## Getting started
+
+Build the binary (it lands in `target/release/solidedge-mcp.exe`):
+
+```sh
+cargo build --release -p solidedge-mcp
+```
+
+Build the index once from your Solid Edge installation, then check what it holds:
+
+```sh
+solidedge-mcp index build
+solidedge-mcp index stats
+```
+
+`index build` finds the installation through `--install <folder>`, `SE_MCP_INSTALL` or the registry, reads every type library in its `Program` folder (a library that fails to read is reported and skipped) and writes the index to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` (`--index <file>` or `SE_MCP_INDEX` to change it). A failed build leaves the previous index in place. To add remarks, examples, guides and samples, pass an already extracted SDK help folder with `--sdk <folder>` (or `SE_MCP_SDK`): the folder holding the `.html` pages and the `.hhc` contents file, or a folder whose `chm_extract` child holds them; `API_Samples\Samples` next to it is read too. Finding the SDK under the installation and extracting its compiled help file are planned (issue #14). Without help every tool still works and says what is missing. `--idl <folder>` builds from IDL files instead of type libraries, on any platform; it is a developer option for tests.
+
+Then let your MCP client start the server over stdio. A generic client configuration (the path is a placeholder):
+
+```json
+{
+  "mcpServers": {
+    "solidedge": {
+      "command": "C:\\path\\to\\solidedge-mcp.exe",
+      "args": ["serve"]
+    }
+  }
+}
+```
+
+The server starts even before the index exists; the tools then answer with the command that builds it, and pick the index up as soon as it is built, without a restart. The tools are read-only, take case-insensitive names and answer in compact text, paged with `offset` when long:
 
 | Tool | What it returns |
 |---|---|
-| `se_api_search` | Ranked full-text matches across types, members, enums and guide pages |
-| `se_api_type` | One interface or class: its members, base interfaces and help summary |
-| `se_api_member` | One method or property: signature, parameters, return type, remarks |
-| `se_api_enum` | One enumeration with its named values |
-| `se_api_guide` | A programming-guide topic, with links to the related types |
-
-Command line: `solidedge-mcp index build`, `solidedge-mcp index stats`, `solidedge-mcp serve`.
+| `se_api_search` | Ranked matches across types, members, enums, enum values, guide topics and samples, one line each |
+| `se_api_type` | One interface or class: kind, library, twin names, description, then its properties, methods and events with signatures |
+| `se_api_member` | One method, property or event: signature, dispatch id, parameters, return type, description, and remarks and examples when help was added |
+| `se_api_enum` | One enumeration with its values, or the constants matching a name or number |
+| `se_api_guide` | The programmer's guide contents, a topic's text, or a sample program (needs the SDK help) |
 
 ## Building
 

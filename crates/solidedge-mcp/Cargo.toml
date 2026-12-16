@@ -16,3 +16,27 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[dependencies]
+# The index: building it and answering the lookup tools.
+se-index = { path = "../se-index" }
+# The official Rust MCP SDK (modelcontextprotocol/rust-sdk), Apache-2.0. Default features are off
+# to leave out chrono, base64 and skill digests: `server` (the handler and tool router),
+# `macros` (`#[tool_router]`, `#[tool]`, `#[tool_handler]`) and `transport-io` (stdio).
+rmcp = { version = "3.15.0", default-features = false, features = ["server", "macros", "transport-io"] }
+# The JSON Schema of the tool inputs, MIT. Already required by rmcp's `server` feature.
+schemars = "1.2.3"
+# Tool inputs are deserialized by rmcp, MIT OR Apache-2.0. Already required by rmcp.
+serde = { version = "1.0.230", features = ["derive"] }
+# The async runtime rmcp runs on, MIT: a single-threaded runtime is plenty for one stdio client.
+tokio = { version = "1.54.2", default-features = false, features = ["rt"] }
+
+[target.'cfg(windows)'.dependencies]
+# Finds the Solid Edge installation and reads its type libraries.
+se-com = { path = "../se-com" }
+
+[dev-dependencies]
+# The client side of rmcp, to drive the server end to end in tests.
+rmcp = { version = "3.15.0", default-features = false, features = ["client", "server", "macros", "transport-io"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "macros", "io-util"] }
