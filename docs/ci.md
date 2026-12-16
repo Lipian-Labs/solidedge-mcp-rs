@@ -19,7 +19,7 @@ flowchart LR
         licences[Licences, SPDX headers,<br/>Siemens-content guard]
     end
     subgraph approved [Only with ci-approved, or on develop and main]
-        rust[Tests<br/>Windows and Linux]
+        rust[Tests<br/>Windows]
     end
     start --> gate
     checks --> gate
@@ -28,8 +28,8 @@ flowchart LR
     gate[CI gate] --> status([Posts the commit status ci:<br/>the one required check])
 ```
 
-- **Fast checks** run on every pull request push: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` on Windows (the COM code is Windows-only), `scripts/check-spdx.sh`, `scripts/check-no-siemens.sh` and `cargo deny check` on Linux.
-- **Heavy checks** run `cargo clippy` and `cargo test --workspace` on both Windows and Linux. On a pull request they wait for the owner's `ci-approved` label; a push to `develop` or `main` and a run started by hand always run them.
+- **Fast checks** run on every pull request push: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` on Windows (the COM code is Windows-only), `scripts/check-spdx.sh`, `scripts/check-no-siemens.sh` and `cargo deny check` (these three compile no Rust and run on a Linux runner).
+- **Heavy checks** run `cargo clippy` and `cargo test --workspace` on Windows. Solid Edge runs only on Windows, so nothing is compiled or tested on another platform. On a pull request they wait for the owner's `ci-approved` label; a push to `develop` or `main` and a run started by hand always run them.
 - Without `ci-approved`, the gate posts `ci` as pending ("the heavy checks wait for the ci-approved label"), not failed. Removing the label reruns the fast checks and puts `ci` back to pending.
 - Any other label starts a run whose jobs all skip, in a concurrency group of its own, so it neither cancels the real run nor posts a status.
 
