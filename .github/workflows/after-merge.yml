@@ -10,6 +10,11 @@ name: CI after a label merge
 # merge: CI, whose green status lets a waiting auto-merge go through, and Merge when approved,
 # which merges at once when everything is already green. After either, if the tip of develop has
 # no CI run, it starts one. It runs this file from the default branch and checks nothing out.
+#
+# The same bot merge does not close the issues the pull request names ("Closes #N") either, with
+# or without permission on issues: GitHub records the link and leaves the issue open. So this
+# also closes them: every issue named by a recently merged pull request that is still open and
+# has never been closed before. An issue someone reopened on purpose is left alone.
 on:
   workflow_run:
     workflows: ["CI", "Merge when approved"]
@@ -32,6 +37,8 @@ jobs:
     permissions:
       actions: write
       contents: read
+      issues: write
+      pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -47,3 +54,35 @@ jobs:
           fi
           echo "develop is at $tip with no CI run; starting one."
           gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref develop
+      - name: Close the issues that merged pull requests name
+        run: |
+          query='query($owner: String!, $name: String!) {
+            repository(owner: $owner, name: $name) {
+              pullRequests(last: 20, states: MERGED, baseRefName: "develop") {
+                nodes {
+                  number
+                  closingIssuesReferences(first: 20) {
+                    nodes {
+                      number
+                      state
+                      timelineItems(itemTypes: CLOSED_EVENT) { totalCount }
+                    }
+                  }
+                }
+              }
+            }
+          }'
+          gh api graphql -f query="$query" \
+            -f owner="${GITHUB_REPOSITORY%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+            --jq '.data.repository.pullRequests.nodes[]
+                  | .number as $pr
+                  | .closingIssuesReferences.nodes[]
+                  | select(.state == "OPEN" and .timelineItems.totalCount == 0)
+                  | "\(.number) \($pr)"' |
+          while read -r issue pr; do
+            echo "Closing #$issue, named by merged pull request #$pr."
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/$issue" \
+              -f state=closed -f state_reason=completed --jq .state
+            gh api "repos/$GITHUB_REPOSITORY/issues/$issue/comments" \
+              -f body="Closed by #$pr." --jq .id
+          done

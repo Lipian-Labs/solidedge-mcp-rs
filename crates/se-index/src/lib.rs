@@ -3,8 +3,10 @@
 //!
 //! It holds the IDL parser, the help-page extractor, the sample-code reader and the SQLite
 //! full-text database they fill, plus the queries behind the `se_api_*` lookup tools. The index is
-//! built on the user's machine from their own copy of the Solid Edge SDK (or type libraries) and is
-//! never committed or redistributed.
+//! built on the user's machine and never committed or redistributed: signatures come from the
+//! installed Solid Edge type libraries (read by `se_com::typelib` into the [`idl`] model), and the
+//! user's own SDK copy, when there is one, only adds help text, examples and guides. The IDL parser
+//! serves cross-platform tests and is the oracle for the type-library reader.
 //!
 //! - [`idl`]: parses the SDK's IDL files into typed libraries, interfaces, members and enums.
 //! - [`help`]: reads the SDK's extracted HTML help pages, table of contents and sample projects

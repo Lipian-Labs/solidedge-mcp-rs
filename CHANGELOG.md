@@ -13,6 +13,14 @@ All notable changes to this project are documented in this file. The format is b
 - `se-index`: IDL parser (`se_index::idl`) that reads the SDK's IDL files into typed libraries, interfaces, members, coclasses and enums, with line-numbered diagnostics for skipped constructs and a 64 MiB input cap.
 - `se-index`: help extractor (`se_index::help`) that reads the SDK's HTML help pages, table of contents and sample projects into typed data, with size caps and diagnostics instead of panics.
 - `se-index`: SQLite full-text index (`se_index::db`, `rusqlite` with bundled SQLite and FTS5): an atomic builder that merges parsed signatures with optional help pages, contents and samples, and typed read-only queries for search, types, members, enums, topics, samples and stats.
+- `se-com`: type-library reader (`se_com::typelib`, Windows only) that reads the automation API from the type libraries of the local Solid Edge installation into the same model as the IDL parser, finds the installation (`SE_MCP_INSTALL` or the registry) and its libraries, including those embedded in DLLs.
+- `se-com`: the type-library reader refuses oversized metadata with `TypeLibError::TooLarge` (caps on string length, types per library, members per type, parameters per member, interfaces per coclass and total string data per library, all public `MAX_*` constants), and reads a `LocalServer32` path only up to an `.exe` that ends the program token.
+- `se-index`: `idl::decode_idl_bytes` exposes the decoder `parse_idl_file` uses (UTF-8, UTF-16 by byte-order mark or zero bytes, else Windows-1252).
 - `se-index`: optional SDK setup (`se_index::sdk`, `zip` with deflate only): locate the SDK home and report its parts, recognise the SDK and sample-programs downloads by structure, install them through a staging folder with zip-slip, link and size checks, decompile the help file with `hh.exe` into a cached folder, and read the sample programs (`help::read_sample_programs`).
+
+### Changed
+
+- CI installs a prebuilt `cargo-deny` binary and no longer uses the Docker-based action, whose image pull fails when the runner is rate-limited by Docker Hub.
+- After a label-driven merge, a workflow closes the issues the pull request names; the bot merge leaves them open by itself.
 
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop

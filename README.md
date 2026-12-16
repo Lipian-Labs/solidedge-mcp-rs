@@ -2,7 +2,7 @@
 
 An open-source [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, written in Rust on the official `rmcp` crate, that lets an AI client work with Siemens Solid Edge in two ways:
 
-- **Look up the Solid Edge automation API** from a search index built locally from your own copy of the Solid Edge SDK.
+- **Look up the Solid Edge automation API** from a search index built locally from your own Solid Edge installation, optionally enriched with your own copy of the Solid Edge SDK.
 - **Drive a running Solid Edge** through late-bound COM: read documents, properties, variables, assemblies and features, and later export, edit and model.
 
 Not affiliated with or endorsed by Siemens. See [Disclaimer](#disclaimer).
@@ -15,7 +15,7 @@ Early. The repository is a scaffold; phase 1 (the API index) is in progress. Not
 
 ```
 MCP client ──stdio──▶ solidedge-mcp (one binary)
-                        ├─ se-index: SQLite full-text index of the API, built from your SDK copy
+                        ├─ se-index: SQLite full-text index of the API, built from your installation (and optional SDK)
                         └─ se-com:   STA worker thread ──late-bound COM (IDispatch)──▶ running Solid Edge
                                        └─ later, fallback only: C# add-in over a named pipe
 ```
@@ -25,15 +25,22 @@ MCP client ──stdio──▶ solidedge-mcp (one binary)
 - Backend B (later, fallback only): a thin .NET Framework 4.8 add-in reached over a named pipe, for what A cannot do well (bulk traversals, main-thread-only calls, events). A measured benchmark decides what routes to it.
 - No tool runs arbitrary code. Permission modes (`SE_MCP_MODE`): `readonly` (default), `engineer`, `full`; an unknown value falls back to `readonly`.
 
-## The SDK is yours, not ours
+## Where the API data comes from
 
-The Solid Edge SDK (IDL files, help pages, samples) is Siemens-owned, so this repository never contains it or anything built from it. The repository ships the indexer; you build the index from your own SDK copy:
+Nothing Siemens-owned is in this repository or built from it here: the index is built on your machine from your own Solid Edge files.
 
-- Place or junction the SDK at `sdk/` in your clone (it is ignored by git), or pass `--sdk <path>`, or set `SE_MCP_SDK`.
+- **Signatures need only Solid Edge.** `index build` reads the type libraries (`.tlb` files and the DLLs that embed one) in `<Solid Edge install>\Program`, which every installation has. There is nothing to download. The installation is found from `SE_MCP_INSTALL` or `--install` (the installation root or its `Program` folder), else from the registry.
+- **The SDK is optional and has one conventional home: `<Solid Edge install>\SDK`.** Solid Edge creates that folder with only a readme that points at the download. Siemens publishes two archives on its support site (a login is needed; this project never downloads or redistributes them): the SDK archive, whose top-level `SDK` folder holds the compiled help file `sesdk.chm`, `API_Samples` and `Advanced`; and the sample-programs archive, a set of project folders with no single root. They add remarks, examples and guides to the signatures. Expected layout:
+  - `<Solid Edge install>\SDK\sesdk.chm`
+  - `<Solid Edge install>\SDK\API_Samples\`
+  - `<Solid Edge install>\SDK\Advanced\`
+  - `<Solid Edge install>\SDK\Sample_Programs\` (the sample-programs archive extracted here)
+- **Lookup order for the SDK:** `--sdk <path>` or `SE_MCP_SDK` (a folder in the layout above, wherever you downloaded or extracted it, or an already extracted help folder), else `<Solid Edge install>\SDK`, else none. With none, every lookup tool still works from the signatures and says that remarks, examples and guides are unavailable and how to add them.
+- **Missing parts are reported, not fatal.** Each part (help file, API samples, sample programs) is detected on its own; `index build` and `index stats` list which parts were found and, for a missing one, say to place it under `<Solid Edge install>\SDK` as above, so every machine looks the same.
+- **Planned (issue #14):** a command `solidedge-mcp sdk install <archive or folder>...` and a matching MCP tool will take the downloaded archives (or extracted folders) you point at, check that they look like the SDK or the sample programs, and extract them into the layout above, falling back to a per-user folder with a clear message when the installation folder is not writable. You can set the SDK up by hand, with the command, or by telling your AI client where the downloads are.
 - The index goes to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` by default; `SE_MCP_INDEX` overrides it.
-- Without the SDK, a later phase reads member signatures from the type libraries Solid Edge installs.
 
-CI refuses any tracked file that could carry Siemens-owned material (`scripts/check-no-siemens.sh`). Tests use hand-written synthetic fixtures.
+For contributors: the normal test suite needs no Siemens files. The real-data tests are `#[ignore]` and use Solid Edge and/or an SDK copy through `SE_MCP_INSTALL` and `SE_MCP_SDK` (or `sdk/` at the workspace root, which git ignores). CI refuses any tracked file that could carry Siemens-owned material (`scripts/check-no-siemens.sh`); tests use hand-written synthetic fixtures.
 
 ## Planned tools (phase 1)
 
@@ -64,6 +71,6 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT l
 
 ## Disclaimer
 
-This project is not affiliated with, endorsed by or sponsored by Siemens. Solid Edge is a trademark or registered trademark of Siemens Industry Software Inc. or its affiliates. You need your own licensed copy of Solid Edge, and of the Solid Edge SDK to build the API index.
+This project is not affiliated with, endorsed by or sponsored by Siemens. Solid Edge is a trademark or registered trademark of Siemens Industry Software Inc. or its affiliates. You need your own licensed copy of Solid Edge; the Solid Edge SDK is optional and, if you use it, must be your own copy too.
 
 Prior art: [solidedge-mcp-server](https://github.com/1337332551-dot/solidedge-mcp-server) (C#, MIT) showed the idea; no code is copied from it.
