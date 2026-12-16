@@ -434,3 +434,115 @@ mod decompile {
         assert!(matches!(err, SdkError::Unsupported { .. }), "{err:?}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sample-programs walker
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod programs {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use se_index::help::{
+        MAX_SAMPLE_BYTES, ProgramLanguage, SampleSkipReason, SkippedSample, read_sample_programs,
+    };
+
+    use super::support::{put, scratch};
+
+    #[test]
+    fn reads_sources_and_skips_the_rest() {
+        let root = scratch("programs");
+        put(&root, "Alpha/Alpha.sln", "invented");
+        put(&root, "Alpha/src/Main.cs", "class Main {}");
+        put(&root, "Alpha/src/Main.Designer.cs", "generated");
+        put(&root, "Alpha/Properties/AssemblyInfo.cs", "generated");
+        put(&root, "Alpha/bin/Debug/Main.cs", "copied output");
+        put(&root, "Alpha/obj/x.cs", "x");
+        put(&root, "Beta/Module1.vb", "Module M\r\nEnd Module");
+        put(&root, "Beta/.vs/state.cs", "x");
+        put(&root, "Beta/Interops/Wrapper.cs", "x");
+        put(&root, "Gamma/native/Main.cpp", "int main() { return 0; }");
+        put(&root, "Gamma/native/Main.h", "#pragma once");
+        put(&root, "Gamma/native/resource.h", "#define X 1");
+        put(&root, "Gamma/native/Release/x.cpp", "x");
+        put(&root, "Gamma/legacy/Form1.frm", "VERSION 5.00");
+        put(&root, "Gamma/legacy/Util.bas", "Attribute VB_Name");
+        put(&root, "Gamma/legacy/Thing.cls", "VERSION 1.0 CLASS");
+        put(&root, "Loose.cs", "outside any project");
+        put(&root, "Gamma/readme.txt", "not a source, ignored silently");
+        // Windows-1252 text, UTF-16 text, and a binary file with a source extension.
+        fs::write(root.join("Beta/Latin.vb"), b"' caf\xE9 \x93quoted\x94").unwrap();
+        fs::write(root.join("Beta/Wide.vb"), b"\xFF\xFEh\0i\0").unwrap();
+        fs::write(root.join("Beta/Fake.vb"), b"MZ\x90\0\x03\0").unwrap();
+        // One byte over the cap.
+        let big = vec![b'a'; usize::try_from(MAX_SAMPLE_BYTES).unwrap() + 1];
+        fs::write(root.join("Beta/Big.vb"), big).unwrap();
+
+        let set = read_sample_programs(&root).unwrap();
+        let files: Vec<(ProgramLanguage, &str, &str, &str)> = set
+            .files
+            .iter()
+            .map(|f| (f.language, f.project.as_str(), f.relative_path.as_str(), f.source.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                (ProgramLanguage::CSharp, "Alpha", "src/Main.cs", "class Main {}"),
+                (
+                    ProgramLanguage::VisualBasic,
+                    "Beta",
+                    "Latin.vb",
+                    "' caf\u{e9} \u{201C}quoted\u{201D}"
+                ),
+                (ProgramLanguage::VisualBasic, "Beta", "Module1.vb", "Module M\r\nEnd Module"),
+                (ProgramLanguage::VisualBasic, "Beta", "Wide.vb", "hi"),
+                (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Form1.frm", "VERSION 5.00"),
+                (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Thing.cls", "VERSION 1.0 CLASS"),
+                (ProgramLanguage::VisualBasic6, "Gamma", "legacy/Util.bas", "Attribute VB_Name"),
+                (ProgramLanguage::Cpp, "Gamma", "native/Main.cpp", "int main() { return 0; }"),
+                (ProgramLanguage::Cpp, "Gamma", "native/Main.h", "#pragma once"),
+            ]
+        );
+        let skip = |path: &str, reason| SkippedSample { path: path.into(), reason };
+        let mut skipped = set.skipped.clone();
+        skipped.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            skipped,
+            vec![
+                skip("Alpha/Properties/AssemblyInfo.cs", SampleSkipReason::Generated),
+                skip("Alpha/bin", SampleSkipReason::BuildOutput),
+                skip("Alpha/obj", SampleSkipReason::BuildOutput),
+                skip("Alpha/src/Main.Designer.cs", SampleSkipReason::Generated),
+                skip("Beta/.vs", SampleSkipReason::BuildOutput),
+                skip(
+                    "Beta/Big.vb",
+                    SampleSkipReason::TooLarge {
+                        size: MAX_SAMPLE_BYTES + 1,
+                        limit: MAX_SAMPLE_BYTES
+                    }
+                ),
+                skip("Beta/Fake.vb", SampleSkipReason::NotText),
+                skip("Beta/Interops", SampleSkipReason::BuildOutput),
+                skip("Gamma/native/Release", SampleSkipReason::BuildOutput),
+                skip("Gamma/native/resource.h", SampleSkipReason::Generated),
+                skip("Loose.cs", SampleSkipReason::OutsideProject),
+            ]
+        );
+        assert_eq!(
+            set.skipped_by_reason(),
+            BTreeMap::from([
+                ("build output", 5),
+                ("generated", 3),
+                ("not text", 1),
+                ("outside a project", 1),
+                ("too large", 1),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_error() {
+        assert!(read_sample_programs(&scratch("programs-missing").join("nope")).is_err());
+    }
+}

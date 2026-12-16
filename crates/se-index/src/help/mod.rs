@@ -12,6 +12,8 @@
 //! - [`parse_toc`] / [`read_toc`] read the table of contents into a flat list with depth and parent,
 //!   which gives topic pages a title and a place in the hierarchy.
 //! - [`read_samples`] reads the sample projects into source files per language and project.
+//! - [`read_sample_programs`] reads the separately downloaded sample programs (one folder per
+//!   project, C#, Visual Basic and C++ sources among build output) the same way.
 //!
 //! HTML is tokenized by `html5gum` (a WHATWG-compliant tokenizer); a small tolerant tree builder
 //! on top of it drops comments (where the documentation generator leaves its template
@@ -26,6 +28,7 @@
 mod dom;
 mod name;
 mod page;
+mod programs;
 mod samples;
 mod text;
 mod toc;
@@ -41,6 +44,7 @@ pub use page::{
     PageContent, PageOutcome, Parameter, PropertyAccess, SkipReason, StructField, TopicDoc,
     parse_page, parse_page_str,
 };
+pub use programs::{ProgramFile, ProgramLanguage, ProgramSet, read_sample_programs};
 pub use samples::{
     MAX_SAMPLE_DEPTH, SampleFile, SampleLanguage, SampleSet, SampleSkipReason, SkippedSample,
     read_samples,

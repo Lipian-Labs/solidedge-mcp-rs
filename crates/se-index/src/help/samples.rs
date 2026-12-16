@@ -65,6 +65,26 @@ pub enum SampleSkipReason {
     },
     /// The file or folder could not be read; the I/O error message.
     Unreadable(String),
+    /// The file is not text (it holds NUL bytes and no UTF-16 byte-order mark). Only
+    /// [`super::read_sample_programs`] reports it.
+    NotText,
+}
+
+impl SampleSkipReason {
+    /// A short label naming the reason without its details, for counting skips by reason.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::BuildOutput => "build output",
+            Self::Generated => "generated",
+            Self::OutsideProject => "outside a project",
+            Self::Link => "link",
+            Self::TooDeep => "too deep",
+            Self::TooLarge { .. } => "too large",
+            Self::Unreadable(_) => "unreadable",
+            Self::NotText => "not text",
+        }
+    }
 }
 
 /// A file or folder left out, with its path relative to the samples folder (`/` separators).
@@ -109,7 +129,9 @@ pub fn read_samples(dir: &Path) -> Result<SampleSet, HelpError> {
     Ok(set)
 }
 
-fn sorted_entries(dir: &Path) -> Result<Vec<(String, PathBuf, fs::FileType)>, HelpError> {
+pub(super) fn sorted_entries(
+    dir: &Path,
+) -> Result<Vec<(String, PathBuf, fs::FileType)>, HelpError> {
     let io = |source| HelpError::Io { path: dir.to_path_buf(), source };
     let mut entries = Vec::new();
     for entry in fs::read_dir(dir).map_err(io)? {
@@ -121,7 +143,7 @@ fn sorted_entries(dir: &Path) -> Result<Vec<(String, PathBuf, fs::FileType)>, He
     Ok(entries)
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub(super) fn relative(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
     rel.components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
