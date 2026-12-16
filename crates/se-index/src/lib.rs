@@ -10,8 +10,11 @@
 //! - [`help`]: reads the SDK's extracted HTML help pages, table of contents and sample projects
 //!   into typed data.
 //! - [`db`]: builds the local SQLite index from those and answers the typed lookup queries.
+//! - [`sdk`]: locates the optional Solid Edge SDK, reports which parts are there, sets it up from
+//!   the archives a user downloaded and decompiles its help file for [`help`].
 #![forbid(unsafe_code)]
 
 pub mod db;
 pub mod help;
 pub mod idl;
+pub mod sdk;
