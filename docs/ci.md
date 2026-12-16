@@ -7,7 +7,7 @@ Four workflows in `.github/workflows/` check and merge changes. Read this before
 | `ci.yml` | pull request, push to `develop` or `main`, by hand | Fast checks on every pull request push; tests once `ci-approved` is on; posts the `ci` commit status | `contents: read`; `statuses: write` in the two jobs that post `ci` |
 | `triage.yml` | pull request from one of this repository's branches, issue | Adds labels by changed paths (`scripts/triage-labels.sh`, from the default branch); keeps `needs-triage` on issues in step | `contents: read`, `pull-requests: write`; `issues: write` for issues |
 | `merge-approved.yml` | a label on a pull request | Turns auto-merge (squash) on when `merge-approved` and `ci-approved` are both there, off otherwise | `contents: write`, `pull-requests: write` |
-| `after-merge.yml` | `ci.yml` or `merge-approved.yml` finishing (`workflow_run`) | Starts `ci.yml` on `develop` when its tip has no run, since a merge by GitHub's bot starts no workflow | `actions: write`, `contents: read` |
+| `after-merge.yml` | `ci.yml` or `merge-approved.yml` finishing (`workflow_run`) | Starts `ci.yml` on `develop` when its tip has no run, since a merge by GitHub's bot starts no workflow; closes the issues that merged pull requests name, which that merge leaves open | `actions: write`, `contents: read`, `issues: write`, `pull-requests: read` |
 
 ## The jobs of `ci.yml`
 
