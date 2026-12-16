@@ -488,7 +488,7 @@ fn an_existing_part_is_kept_unless_replace_is_asked() {
     assert_eq!(
         report.sources[0].skipped,
         vec![
-            SkippedPart { name: "API_Samples".into(), existing: home.join("API_Samples") },
+            SkippedPart { name: "API_Samples".into(), existing: home.join("api_samples") },
             SkippedPart { name: "Readme.txt".into(), existing: home.join("Readme.txt") },
         ]
     );

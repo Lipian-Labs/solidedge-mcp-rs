@@ -194,20 +194,20 @@ fn move_parts(
     Ok(())
 }
 
-/// The entry of `dir` called `name`, ignoring ASCII case, of any kind (links not followed).
+/// The entry of `dir` called `name`, ignoring ASCII case, of any kind (links not followed), with
+/// its name as it is on disk.
 fn existing(dir: &Path, name: &str) -> Option<PathBuf> {
-    let exact = dir.join(name);
-    if fs::symlink_metadata(&exact).is_ok() {
-        return Some(exact);
-    }
-    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+    let mut found: Vec<(bool, PathBuf)> = fs::read_dir(dir)
         .ok()?
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        .map(|e| e.path())
+        .filter_map(|e| {
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            file_name.eq_ignore_ascii_case(name).then(|| (file_name != name, e.path()))
+        })
         .collect();
     found.sort();
-    found.into_iter().next()
+    found.into_iter().next().map(|(_, path)| path)
 }
 
 /// Create the folders `parts` below `root`, refusing to go through a link, junction or file.

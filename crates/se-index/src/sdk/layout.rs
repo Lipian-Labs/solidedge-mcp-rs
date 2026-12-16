@@ -382,23 +382,27 @@ pub(crate) enum Kind {
     File,
 }
 
-/// The child of `dir` called `name` (ignoring ASCII case) of the given kind, links followed.
+/// The child of `dir` called `name` (ignoring ASCII case) of the given kind, links followed. The
+/// path carries the name as it is on disk, so results match on every file system.
 pub(crate) fn child(dir: &Path, name: &str, kind: Kind) -> Option<PathBuf> {
     let matches = |path: &Path| match kind {
         Kind::Dir => path.is_dir(),
         Kind::File => path.is_file(),
     };
-    let exact = dir.join(name);
-    if matches(&exact) {
-        return Some(exact);
-    }
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()?
+    let Ok(entries) = fs::read_dir(dir) else {
+        let exact = dir.join(name);
+        return matches(&exact).then_some(exact);
+    };
+    let mut found: Vec<(bool, PathBuf)> = entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        .map(|e| e.path())
-        .filter(|p| matches(p))
+        .filter_map(|e| {
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            file_name.eq_ignore_ascii_case(name).then(|| (file_name != name, e.path()))
+        })
+        .filter(|(_, p)| matches(p))
         .collect();
-    entries.sort();
-    entries.into_iter().next()
+    // An exact-case match first, then by path.
+    found.sort();
+    found.into_iter().next().map(|(_, path)| path)
 }
