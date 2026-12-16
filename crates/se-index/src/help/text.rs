@@ -90,6 +90,43 @@ fn utf16(bytes: &[u8], word: fn([u8; 2]) -> u16) -> (String, bool) {
     (out, lossy)
 }
 
+/// Decode a source file that may be in any of the encodings sample code is saved in: UTF-8 (with
+/// or without a BOM), UTF-16 with a BOM, or else Windows-1252 (older Visual Basic and C++
+/// sources). `None` when the bytes do not look like text: a NUL byte anywhere, unless the file
+/// starts with a UTF-16 byte-order mark (UTF-16 text is full of zero bytes).
+pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return Some(decode(bytes).0);
+    }
+    if bytes.contains(&0) {
+        return None;
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Some(decode(bytes).0);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        Err(_) => Some(bytes.iter().map(|&b| windows_1252(b)).collect()),
+    }
+}
+
+/// The characters Windows-1252 puts at 0x80..=0x9F; the five unassigned bytes map to the C1
+/// control of the same value, as Windows does.
+const CP1252_HIGH: [char; 32] = [
+    '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}', '\u{8F}',
+    '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}', '\u{178}',
+];
+
+/// One Windows-1252 byte as a character (outside 0x80..=0x9F it is Latin-1).
+fn windows_1252(byte: u8) -> char {
+    byte.checked_sub(0x80)
+        .and_then(|i| CP1252_HIGH.get(usize::from(i)))
+        .copied()
+        .unwrap_or(char::from(byte))
+}
+
 /// Remove template directives such as `%%name%%` or `$$name$$` that a documentation
 /// generator may leave in text: a delimiter pair around a name with no whitespace in it.
 pub(crate) fn scrub_directives(text: &str) -> String {
@@ -389,6 +426,24 @@ mod tests {
         assert_eq!(decode(b"\xFF\xFEh\0i\0"), ("hi".to_owned(), false));
         assert_eq!(decode(b"\xFE\xFF\0h\0i"), ("hi".to_owned(), false));
         assert_eq!(decode(b"a\xFFb"), ("a\u{FFFD}b".to_owned(), true));
+    }
+
+    #[test]
+    fn decodes_source_text() {
+        assert_eq!(decode_text(b"plain").as_deref(), Some("plain"));
+        assert_eq!(decode_text(b"\xEF\xBB\xBFhi").as_deref(), Some("hi"));
+        assert_eq!(decode_text(b"\xFF\xFEh\0i\0").as_deref(), Some("hi"));
+        assert_eq!(decode_text("caf\u{e9}".as_bytes()).as_deref(), Some("caf\u{e9}"));
+        // Windows-1252: e acute, curly quotes, the euro sign and an unassigned byte.
+        assert_eq!(
+            decode_text(b"caf\xE9 \x93q\x94 \x80\x81").as_deref(),
+            Some("caf\u{e9} \u{201C}q\u{201D} \u{20AC}\u{81}")
+        );
+        assert_eq!(decode_text(b"MZ\x90\0\x03"), None);
+        // A NUL byte refuses UTF-8 input with or without a byte-order mark, but not UTF-16.
+        assert_eq!(decode_text(b"a\0b"), None);
+        assert_eq!(decode_text(b"\xEF\xBB\xBFa\0b"), None);
+        assert_eq!(decode_text(b"\xFF\xFEa\0b\0").as_deref(), Some("ab"));
     }
 
     #[test]
