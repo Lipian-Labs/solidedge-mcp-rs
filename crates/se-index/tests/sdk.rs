@@ -289,3 +289,148 @@ fn sample_roots_of_a_home() {
     let empty = scratch("roots-empty");
     assert_eq!(sample_roots(&SdkHome::inspect(&empty)), vec![]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Help decompile cache, with an injected decompiler
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod decompile {
+    use std::cell::Cell;
+    use std::fs::{self, File};
+    use std::path::Path;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use se_index::help::{list_pages, read_toc};
+    use se_index::sdk::{
+        CACHE_MARKER, SdkError, cache_key, contents_file, decompile_help, decompile_help_with,
+    };
+
+    use super::support::{put, scratch};
+
+    /// A stand-in decompiler: writes two invented pages and a contents file into `out`.
+    fn fake(calls: &Cell<u32>) -> impl FnOnce(&Path, &Path) -> Result<(), SdkError> + '_ {
+        move |_chm, out| {
+            calls.set(calls.get().saturating_add(1));
+            put(out, "toc.hhc", "<ul><li><object type=\"text/sitemap\"></object></li></ul>");
+            put(out, "FixtureLib~Widget.html", "<html><title>Widget</title></html>");
+            put(out, "FixtureLib~Widget~Spin.html", "<html><title>Spin</title></html>");
+            Ok(())
+        }
+    }
+
+    fn chm(dir: &Path, text: &str, seconds: u64) -> std::path::PathBuf {
+        let path = dir.join("help.chm");
+        fs::write(&path, text).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH.checked_add(Duration::from_secs(seconds)).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_cache_key_comes_from_size_and_modified_time() {
+        let dir = scratch("key");
+        let path = chm(&dir, "13 bytes long", 1_700_000_000);
+        assert_eq!(cache_key(&path).unwrap(), "help-13-1700000000-000000000");
+    }
+
+    #[test]
+    fn decompiles_once_and_reuses_the_cache() {
+        let dir = scratch("cache");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = Cell::new(0);
+
+        let out = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
+        assert_eq!(out, cache.join("help-8-1700000000-000000000"));
+        assert_eq!(calls.get(), 1);
+        assert!(out.join(CACHE_MARKER).is_file());
+        assert_eq!(list_pages(&out).unwrap().len(), 2);
+        let toc = contents_file(&out).unwrap();
+        assert_eq!(toc, out.join("toc.hhc"));
+        read_toc(&toc).unwrap();
+        // Only the finished folder is left in the cache root.
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+
+        // Unchanged file: the cache is reused and the decompiler not called.
+        assert_eq!(decompile_help_with(&help, &cache, fake(&calls)).unwrap(), out);
+        assert_eq!(calls.get(), 1);
+
+        // Changed file: a new key, decompiled again.
+        let help = chm(&dir, "invented, longer", 1_700_000_100);
+        let again = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
+        assert_eq!(again, cache.join("help-16-1700000100-000000000"));
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn an_incomplete_cache_is_rebuilt() {
+        let dir = scratch("incomplete");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        let target = cache.join("help-8-1700000000-000000000");
+        put(&target, "leftover.html", "half written");
+        let calls = Cell::new(0);
+        let out = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
+        assert_eq!(out, target);
+        assert_eq!(calls.get(), 1);
+        assert!(!target.join("leftover.html").exists());
+        assert!(target.join(CACHE_MARKER).is_file());
+    }
+
+    #[test]
+    fn an_empty_or_failed_decompile_leaves_nothing() {
+        let dir = scratch("empty-output");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+
+        let err = decompile_help_with(&help, &cache, |_, _| Ok(())).unwrap_err();
+        assert!(matches!(&err, SdkError::DecompileEmpty { chm } if *chm == help), "{err:?}");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+
+        // Pages without a contents file are not enough either.
+        let err = decompile_help_with(&help, &cache, |_, out| {
+            put(out, "FixtureLib~Widget.html", "<html></html>");
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+
+        let err = decompile_help_with(&help, &cache, |chm, _| {
+            Err(SdkError::DecompileFailed { chm: chm.to_path_buf(), status: "exit code: 1".into() })
+        })
+        .unwrap_err();
+        assert!(matches!(err, SdkError::DecompileFailed { .. }), "{err:?}");
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_missing_help_file_is_an_io_error() {
+        let dir = scratch("missing-chm");
+        let err = decompile_help(&dir.join("nope.chm"), &dir.join("cache")).unwrap_err();
+        assert!(matches!(err, SdkError::Io { .. }), "{err:?}");
+    }
+
+    /// `hh.exe` exits 0 on a file that is not compiled help and writes nothing; that must come
+    /// back as an empty decompile, not success.
+    #[cfg(windows)]
+    #[test]
+    fn hh_on_a_bad_file_is_an_empty_decompile() {
+        let dir = scratch("hh-bad");
+        let bad = dir.join("bad file.chm");
+        fs::write(&bad, "not compiled help").unwrap();
+        let err = decompile_help(&bad, &dir.join("cache dir")).unwrap_err();
+        assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
+        assert_eq!(fs::read_dir(dir.join("cache dir")).unwrap().count(), 0);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn decompile_needs_windows() {
+        let dir = scratch("unsupported");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let err = decompile_help(&help, &dir.join("cache")).unwrap_err();
+        assert!(matches!(err, SdkError::Unsupported { .. }), "{err:?}");
+    }
+}

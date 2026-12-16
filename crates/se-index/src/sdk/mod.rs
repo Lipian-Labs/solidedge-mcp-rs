@@ -29,14 +29,23 @@
 //! before anything is moved into the home, and writes happen only below the chosen home.
 
 mod archive;
+mod decompile;
 mod install;
 mod layout;
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::help::HelpError;
 
 pub use archive::{SourceKind, identify_source};
+pub use decompile::{
+    CACHE_MARKER, DECOMPILE_TIMEOUT, MAX_HELP_FILE_BYTES, cache_key, contents_file, decompile_help,
+    decompile_help_with,
+};
 pub use install::{
     HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, SkippedPart, SourceReport,
     choose_home, choose_home_with, install_sources,
@@ -209,6 +218,11 @@ pub enum SdkError {
         /// The help file.
         chm: PathBuf,
     },
+    /// Decompiled help pages could not be listed.
+    Help {
+        /// The cause.
+        source: HelpError,
+    },
     /// The operation needs Windows.
     Unsupported {
         /// What was asked for.
@@ -277,6 +291,7 @@ impl fmt::Display for SdkError {
                 "decompiling {} produced no pages or no contents file; is it a compiled help file?",
                 chm.display()
             ),
+            Self::Help { source } => write!(f, "{source}"),
             Self::Unsupported { what } => write!(f, "{what} needs Windows"),
         }
     }
@@ -287,7 +302,16 @@ impl std::error::Error for SdkError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Archive { source, .. } => Some(&**source),
+            Self::Help { source } => Some(source),
             _ => None,
         }
     }
+}
+
+/// A path below `dir` that does not exist yet: `prefix-<pid>-<time>-<counter>`.
+pub(crate) fn unique_path(dir: &Path, prefix: &str) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()))
 }

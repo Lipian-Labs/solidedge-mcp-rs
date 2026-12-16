@@ -4,12 +4,12 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::archive::{Checker, classify, open, plan, safe_components};
 use super::layout::{HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child};
-use super::{MAX_ARCHIVE_ENTRIES, MAX_TOTAL_BYTES, SdkError, SourceKind, UnsafeReason};
+use super::{
+    MAX_ARCHIVE_ENTRIES, MAX_TOTAL_BYTES, SdkError, SourceKind, UnsafeReason, unique_path,
+};
 
 /// How [`install_sources`] treats parts already in the home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -208,14 +208,6 @@ fn existing(dir: &Path, name: &str) -> Option<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().next()
-}
-
-/// A path below `dir` that does not exist yet: `prefix-<pid>-<time>-<counter>`.
-fn unique_path(dir: &Path, prefix: &str) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{prefix}-{}-{nanos}-{n}", std::process::id()))
 }
 
 /// Create the folders `parts` below `root`, refusing to go through a link, junction or file.
