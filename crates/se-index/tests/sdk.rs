@@ -551,6 +551,55 @@ mod decompile {
         assert!(seen > 0, "the watcher never saw the published folder");
     }
 
+    #[test]
+    fn a_help_file_changed_during_the_decompile_is_not_published() {
+        let dir = scratch("changed-during");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        let err = decompile_help_with(&help, &cache, |chm, out| {
+            put(out, "toc.hhc", "<ul></ul>");
+            put(out, "FixtureLib~Widget.html", "<html></html>");
+            // A new version arrives while the decompiler runs: another size.
+            fs::write(chm, "invented, but newer").unwrap();
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(&err, SdkError::SourceChanged { path } if *path == help), "{err:?}");
+        // Nothing published, staging removed; only the old key's lock file remains.
+        assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
+    }
+
+    #[test]
+    fn a_help_file_changed_while_waiting_for_the_lock_is_not_used() {
+        let dir = scratch("changed-waiting");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        // Another caller holds the lock for this key.
+        let held = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(cache.join("help-8-1700000000-000000000.lock"))
+            .unwrap();
+        held.lock().unwrap();
+        let calls = AtomicUsize::new(0);
+        let result = thread::scope(|scope| {
+            let waiter = scope
+                .spawn(|| decompile_help_with(&help, &cache, slow_fake(&calls, Duration::ZERO)));
+            // Let the waiter block on the lock, then change the file and release the lock.
+            thread::sleep(Duration::from_millis(300));
+            fs::write(&help, "invented, but newer").unwrap();
+            drop(held);
+            waiter.join().unwrap()
+        });
+        let err = result.unwrap_err();
+        assert!(matches!(&err, SdkError::SourceChanged { path } if *path == help), "{err:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
+    }
+
     /// A pipe named like a help file is refused without being opened (opening it would block, so
     /// the call runs under a ten-second guard).
     #[cfg(unix)]

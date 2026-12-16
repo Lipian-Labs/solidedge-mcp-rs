@@ -86,6 +86,8 @@ pub enum UnsafeReason {
     Link,
     /// Neither a regular file nor a folder (a pipe, socket or device in a source folder).
     SpecialFile,
+    /// A name this module reserves for its own files in the SDK home (starting with `.se-mcp-`).
+    ReservedName,
     /// A name Windows cannot hold as is: empty after normalising, a control character, a reserved
     /// character or device name, or a component ending in a dot or space.
     InvalidName,
@@ -107,6 +109,7 @@ impl fmt::Display for UnsafeReason {
             Self::ParentDir => f.write_str("`..` component"),
             Self::Link => f.write_str("link"),
             Self::SpecialFile => f.write_str("not a regular file or folder"),
+            Self::ReservedName => f.write_str("name reserved for the SDK setup's own files"),
             Self::InvalidName => f.write_str("name not valid on Windows"),
             Self::Duplicate => f.write_str("duplicate name"),
             Self::CaseCollision => f.write_str("name differs from another only by case"),
@@ -160,6 +163,21 @@ pub enum SdkError {
         /// The cap.
         limit: usize,
     },
+    /// The archive's structure cannot be read one way only: more than one end record, bytes after
+    /// it, data before the archive, or the zip reader opened a different record than the one
+    /// checked. Refused rather than guessed.
+    ArchiveLayout {
+        /// The archive.
+        path: PathBuf,
+        /// What was found.
+        reason: String,
+    },
+    /// The help file changed (size or modified time) while waiting for the cache lock or while it
+    /// was being decompiled; nothing was published. Try again.
+    SourceChanged {
+        /// The help file.
+        path: PathBuf,
+    },
     /// The archive's end record declares a central directory larger than
     /// [`MAX_CENTRAL_DIRECTORY_BYTES`]; it was not parsed.
     CentralDirectoryTooLarge {
@@ -206,8 +224,8 @@ pub enum SdkError {
         /// The SDK home.
         home: PathBuf,
     },
-    /// A folder on the way to a destination is a link, a junction or a file; nothing is written
-    /// through it.
+    /// A folder on the way to a destination is a link, a junction or a file, or the SDK home's
+    /// path climbs out (`..`) of a folder that does not exist yet; nothing is written there.
     UnsafeDestination {
         /// The path that is not a plain folder.
         path: PathBuf,
@@ -290,6 +308,14 @@ impl fmt::Display for SdkError {
             Self::TooManyEntries { path, count, limit } => {
                 write!(f, "{} refused: {count} entries, over the cap of {limit}", path.display())
             }
+            Self::ArchiveLayout { path, reason } => {
+                write!(f, "{} refused: {reason}", path.display())
+            }
+            Self::SourceChanged { path } => write!(
+                f,
+                "{} changed while it was being decompiled; nothing was cached, try again",
+                path.display()
+            ),
             Self::CentralDirectoryTooLarge { path, size, limit } => write!(
                 f,
                 "{} refused: its central directory is {size} bytes, over the {limit}-byte cap",

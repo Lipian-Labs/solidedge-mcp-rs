@@ -104,7 +104,9 @@ pub(crate) fn classify(path: &Path) -> Result<(SourceKind, Option<PathBuf>), Sdk
     match read_names(path) {
         Ok(names) => Ok((classify_names(&names), None)),
         Err(
-            err @ (SdkError::TooManyEntries { .. } | SdkError::CentralDirectoryTooLarge { .. }),
+            err @ (SdkError::TooManyEntries { .. }
+            | SdkError::CentralDirectoryTooLarge { .. }
+            | SdkError::ArchiveLayout { .. }),
         ) => Err(err),
         Err(err) => unknown(format!("{err}; {EXPECTED}")),
     }
@@ -136,8 +138,9 @@ pub(crate) fn open_regular(path: &Path) -> Result<File, SdkError> {
     File::open(path).map_err(|e| SdkError::io(path, e))
 }
 
-/// Open a zip archive: check its end record against the caps first ([`super::eocd`]), then let
-/// the zip reader parse the central directory, then check the count it found.
+/// Open a zip archive: read its end record first ([`super::eocd`]), refusing an ambiguous one
+/// and checking the caps; then let the zip reader parse the central directory; then check that
+/// the reader opened the same record (count, directory start, comment, nothing prepended).
 pub(crate) fn open(path: &Path) -> Result<ZipArchive<File>, SdkError> {
     let mut file = open_regular(path)?;
     let directory = read_directory(&mut file).map_err(|err| match err {
@@ -145,6 +148,14 @@ pub(crate) fn open(path: &Path) -> Result<ZipArchive<File>, SdkError> {
         EocdError::Malformed(what) => {
             SdkError::Archive { path: path.to_path_buf(), source: what.into() }
         }
+        EocdError::Ambiguous => SdkError::ArchiveLayout {
+            path: path.to_path_buf(),
+            reason: "more than one end-of-central-directory record could be read".to_owned(),
+        },
+        EocdError::TrailingBytes => SdkError::ArchiveLayout {
+            path: path.to_path_buf(),
+            reason: "bytes follow the end-of-central-directory record".to_owned(),
+        },
     })?;
     let too_many = |count: u64| SdkError::TooManyEntries {
         path: path.to_path_buf(),
@@ -167,7 +178,34 @@ pub(crate) fn open(path: &Path) -> Result<ZipArchive<File>, SdkError> {
     if archive.len() > MAX_ARCHIVE_ENTRIES {
         return Err(too_many(u64::try_from(archive.len()).unwrap_or(u64::MAX)));
     }
-    Ok(archive)
+    // The zip reader must have opened the record the preflight read: same entry count, same
+    // central directory start, same comment, nothing prepended. It does not expose the directory
+    // size. (Its count drops duplicate names, which `plan` refuses separately.)
+    let count_matches = archive.has_duplicate_names()
+        || u64::try_from(archive.len()).ok() == Some(directory.entries);
+    let mismatch = if !count_matches {
+        Some(format!(
+            "the end record declares {} entries but the zip reader found {}",
+            directory.entries,
+            archive.len()
+        ))
+    } else if archive.offset() != 0 {
+        Some(format!("{} bytes come before the archive", archive.offset()))
+    } else if archive.central_directory_start() != directory.offset {
+        Some(format!(
+            "the end record puts the central directory at {} but the zip reader read it at {}",
+            directory.offset,
+            archive.central_directory_start()
+        ))
+    } else if archive.comment().len() != directory.comment_len {
+        Some("the zip reader read a different end record".to_owned())
+    } else {
+        None
+    };
+    match mismatch {
+        Some(reason) => Err(SdkError::ArchiveLayout { path: path.to_path_buf(), reason }),
+        None => Ok(archive),
+    }
 }
 
 /// The non-empty components of an entry name, split at `/` and `\`.
@@ -355,7 +393,7 @@ pub(crate) fn plan(
         return Err(refuse("(a repeated name)", UnsafeReason::Duplicate));
     }
     let mut entries = Vec::with_capacity(archive.len());
-    let mut checker = Checker::new(path);
+    let mut checker = Checker::new(path, strip.is_some());
     for index in 0..archive.len() {
         let data = archive.by_index_data(index).map_err(|e| zip_err(path, e))?;
         let name = data.name().map_err(|e| zip_err(path, e))?.into_owned();
@@ -399,13 +437,27 @@ pub(crate) fn plan(
 /// caps.
 pub(crate) struct Checker<'a> {
     origin: &'a Path,
+    /// Whether the entries' first components land directly in the SDK home.
+    top_level: bool,
     seen: HashMap<String, String>,
     total: u64,
 }
 
+/// Names starting with this (ignoring case) are reserved for this module's own files in the
+/// SDK home: staging folders, their lock files and ownership markers, backups, write probes.
+pub(crate) const RESERVED_PREFIX: &str = ".se-mcp-";
+
+/// Whether `name` starts with [`RESERVED_PREFIX`], ignoring ASCII case.
+pub(crate) fn is_reserved(name: &str) -> bool {
+    name.get(..RESERVED_PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(RESERVED_PREFIX))
+}
+
 impl<'a> Checker<'a> {
-    pub(crate) fn new(origin: &'a Path) -> Self {
-        Self { origin, seen: HashMap::new(), total: 0 }
+    /// A checker for the entries of `origin`; `top_level` when the entries' first components
+    /// become names directly in the SDK home, which then may not use [`RESERVED_PREFIX`].
+    pub(crate) fn new(origin: &'a Path, top_level: bool) -> Self {
+        Self { origin, top_level, seen: HashMap::new(), total: 0 }
     }
 
     /// Record one entry, refusing a collision or a size over the caps.
@@ -424,6 +476,13 @@ impl<'a> Checker<'a> {
                 path: self.origin.to_path_buf(),
                 entry: name.to_owned(),
                 reason: UnsafeReason::InvalidName,
+            });
+        }
+        if self.top_level && parts.first().is_some_and(|first| is_reserved(first)) {
+            return Err(SdkError::UnsafeEntry {
+                path: self.origin.to_path_buf(),
+                entry: name.to_owned(),
+                reason: UnsafeReason::ReservedName,
             });
         }
         let key = parts.join("/").to_ascii_lowercase();

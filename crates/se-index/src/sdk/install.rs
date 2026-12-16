@@ -76,6 +76,24 @@ pub const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Name prefix of the staging folders (and their lock files) inside an SDK home.
 const STAGING_PREFIX: &str = ".se-mcp-staging";
+/// File inside every staging folder marking it as made by this module; stale-staging cleanup
+/// removes only folders that hold it. Never moved into the home.
+const OWNER_MARKER: &str = ".se-mcp-staging-owner";
+/// Text of [`OWNER_MARKER`].
+const OWNER_TEXT: &[u8] = b"staging folder of the se-index SDK setup\n";
+/// Text of a staging folder's lock file; an orphaned lock file is removed only when it holds it.
+const LOCK_TEXT: &[u8] = b"lock of an se-index SDK setup staging folder\n";
+
+/// Whether the file at `path` holds exactly [`LOCK_TEXT`] (read at most one byte more).
+fn is_our_lock(path: &Path) -> bool {
+    let mut text = Vec::new();
+    let read = File::open(path).and_then(|file| {
+        file.take(u64::try_from(LOCK_TEXT.len()).unwrap_or(0).saturating_add(1))
+            .read_to_end(&mut text)
+    });
+    read.is_ok() && text == LOCK_TEXT
+}
+
 /// Name prefix of the backup a replaced part is moved to while its replacement moves in.
 const BACKUP_PREFIX: &str = ".se-mcp-backup";
 
@@ -155,7 +173,7 @@ fn install_one(
             } else {
                 dir.join(SAMPLE_PROGRAMS)
             };
-            copy_folder(from, &to)
+            copy_folder(from, &to, *kind == SourceKind::SdkFolder)
         }
         SourceKind::HelpFile => copy_help_file(source, &dir.join(HELP_FILE)),
         SourceKind::Unknown { .. } => Ok(()),
@@ -187,7 +205,19 @@ impl Staging {
             .create_new(true)
             .open(&lock_path)
             .map_err(|e| SdkError::io(&lock_path, e))?;
-        if let Err(e) = lock.lock().and_then(|()| fs::create_dir(&dir)) {
+        let made = lock
+            .lock()
+            .and_then(|()| (&lock).write_all(LOCK_TEXT))
+            .and_then(|()| fs::create_dir(&dir))
+            .and_then(|()| {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(dir.join(OWNER_MARKER))?
+                    .write_all(OWNER_TEXT)
+            });
+        if let Err(e) = made {
+            let _ = fs::remove_dir_all(&dir);
             drop(lock);
             let _ = fs::remove_file(&lock_path);
             return Err(SdkError::io(&dir, e));
@@ -211,10 +241,12 @@ fn lock_path_for(dir: &Path) -> PathBuf {
 }
 
 /// Remove staging folders a crashed install left directly in `home`: only folders named with
-/// [`STAGING_PREFIX`] (never links), last modified at least `max_age` ago (the lock file's time
-/// when there is one, else the folder's), and whose lock can be taken right away. Orphaned lock
-/// files of the same age go too. Best effort: anything that cannot be listed, read, locked or
-/// removed is left alone.
+/// [`STAGING_PREFIX`] (never links) that hold this module's ownership marker ([`OWNER_MARKER`]),
+/// last modified at least `max_age` ago (the lock file's time when there is one, else the
+/// folder's), and whose lock can be taken right away. Orphaned lock files of the same age go too,
+/// only when they hold this module's lock text. A folder named like a staging folder without the
+/// marker is never touched. Best effort: anything that cannot be listed, read, locked or removed
+/// is left alone.
 pub(crate) fn remove_stale_staging(home: &Path, max_age: Duration) {
     let Ok(entries) = fs::read_dir(home) else {
         return;
@@ -237,6 +269,12 @@ pub(crate) fn remove_stale_staging(home: &Path, max_age: Duration) {
         };
         let path = entry.path();
         if kind.is_dir() && !kind.is_symlink() {
+            // Only folders this module made: they carry the ownership marker.
+            let owned = fs::symlink_metadata(path.join(OWNER_MARKER))
+                .is_ok_and(|m| m.file_type().is_file());
+            if !owned {
+                continue;
+            }
             let lock_path = lock_path_for(&path);
             let has_lock = fs::symlink_metadata(&lock_path).is_ok_and(|m| m.is_file());
             if !old_enough(if has_lock { &lock_path } else { &path }) {
@@ -257,7 +295,7 @@ pub(crate) fn remove_stale_staging(home: &Path, max_age: Duration) {
             let _ = fs::remove_file(&lock_path);
         } else if kind.is_file() && name.ends_with(".lock") {
             let dir = path.with_file_name(name.trim_end_matches(".lock"));
-            if fs::symlink_metadata(&dir).is_ok() || !old_enough(&path) {
+            if fs::symlink_metadata(&dir).is_ok() || !old_enough(&path) || !is_our_lock(&path) {
                 continue;
             }
             let Ok(lock) = OpenOptions::new().read(true).write(true).open(&path) else {
@@ -285,34 +323,47 @@ fn refuse_overlap(folder: &Path, home: &Path) -> Result<(), SdkError> {
     Ok(())
 }
 
-/// `path` with its longest existing prefix canonicalised and the missing rest applied lexically
-/// (`.` dropped, `..` going up).
+/// `path` resolved for the overlap check without creating anything: walked one component at a
+/// time, every component that exists is canonicalised (links resolved) before the next one is
+/// applied, so `..` after an existing component goes up from where that component really is.
+/// Once a component is missing, the rest is appended as written; a `..` after a missing component
+/// is refused with [`SdkError::UnsafeDestination`], because it can only be resolved by creating
+/// the missing folder (which `create_dir_all` would then leave behind) and its meaning would
+/// depend on the platform (Windows drops `missing\..` by text, Linux needs the folder to exist).
 fn resolve(path: &Path) -> Result<PathBuf, SdkError> {
-    let parts: Vec<Component<'_>> = path.components().collect();
-    for keep in (0..=parts.len()).rev() {
-        let (Some(existing), Some(rest)) = (parts.get(..keep), parts.get(keep..)) else {
-            continue;
-        };
-        let prefix: PathBuf = existing.iter().collect();
-        let prefix = if prefix.as_os_str().is_empty() { PathBuf::from(".") } else { prefix };
-        match fs::canonicalize(&prefix) {
-            Ok(mut real) => {
-                for part in rest {
-                    match part {
-                        Component::ParentDir => {
-                            real.pop();
-                        }
-                        Component::Normal(name) => real.push(name),
-                        Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-                    }
-                }
-                return Ok(real);
+    let mut parts = path.components().peekable();
+    let mut start = PathBuf::new();
+    while let Some(part @ (Component::Prefix(_) | Component::RootDir)) = parts.peek().copied() {
+        start.push(part.as_os_str());
+        parts.next();
+    }
+    if start.as_os_str().is_empty() {
+        start.push(".");
+    }
+    let mut real = fs::canonicalize(&start).map_err(|e| SdkError::io(&start, e))?;
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    for part in parts {
+        match part {
+            Component::CurDir | Component::Prefix(_) | Component::RootDir => {}
+            Component::ParentDir if missing.is_empty() => {
+                real.pop();
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(SdkError::io(&prefix, e)),
+            Component::ParentDir => {
+                return Err(SdkError::UnsafeDestination { path: path.to_path_buf() });
+            }
+            Component::Normal(name) if missing.is_empty() => {
+                let next = real.join(name);
+                match fs::symlink_metadata(&next) {
+                    Ok(_) => real = fs::canonicalize(&next).map_err(|e| SdkError::io(&next, e))?,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push(name),
+                    Err(e) => return Err(SdkError::io(&next, e)),
+                }
+            }
+            Component::Normal(name) => missing.push(name),
         }
     }
-    Err(SdkError::io(path, io::Error::from(io::ErrorKind::NotFound)))
+    real.extend(missing);
+    Ok(real)
 }
 
 /// Move each top-level item of `staging` into `home` with `mover` (a rename; injected so tests
@@ -331,6 +382,9 @@ fn move_parts(
         .map_err(|e| SdkError::io(staging, e))?;
     names.sort();
     for name in names {
+        if name == OWNER_MARKER {
+            continue;
+        }
         let new = staging.join(&name);
         let target = home.join(&name);
         match existing(home, &name)? {
@@ -516,7 +570,7 @@ fn unpack(path: &Path, strip: Option<&str>, target: &Path) -> Result<(), SdkErro
 
 /// Copy a compiled help file to `target`.
 fn copy_help_file(source: &Path, target: &Path) -> Result<(), SdkError> {
-    let mut checker = Checker::new(source);
+    let mut checker = Checker::new(source, false);
     let size = fs::metadata(source).map_err(|e| SdkError::io(source, e))?.len();
     let parts = vec![HELP_FILE.to_owned()];
     checker.add(HELP_FILE, &parts, false, size)?;
@@ -536,8 +590,8 @@ struct FolderEntry {
 
 /// Copy a source folder into `target` with the archive rules: links refused, names checked, the
 /// count and size caps applied before copying and again while copying.
-fn copy_folder(source: &Path, target: &Path) -> Result<(), SdkError> {
-    let entries = walk_folder(source)?;
+fn copy_folder(source: &Path, target: &Path, top_level: bool) -> Result<(), SdkError> {
+    let entries = walk_folder(source, top_level)?;
     ensure_dir(target)?;
     let mut sink = Sink::new(source, target, SdkError::io);
     for entry in entries {
@@ -561,13 +615,13 @@ fn copy_folder(source: &Path, target: &Path) -> Result<(), SdkError> {
 }
 
 /// List a source folder (breadth-first, sorted per folder) with every check applied.
-fn walk_folder(source: &Path) -> Result<Vec<FolderEntry>, SdkError> {
+fn walk_folder(source: &Path, top_level: bool) -> Result<Vec<FolderEntry>, SdkError> {
     let refuse = |rel: &str, reason| SdkError::UnsafeEntry {
         path: source.to_path_buf(),
         entry: rel.to_owned(),
         reason,
     };
-    let mut checker = Checker::new(source);
+    let mut checker = Checker::new(source, top_level);
     let mut out: Vec<FolderEntry> = Vec::new();
     let mut queue = std::collections::VecDeque::from([(source.to_path_buf(), String::new())]);
     while let Some((dir, prefix)) = queue.pop_front() {
@@ -808,25 +862,62 @@ mod tests {
     }
 
     #[test]
-    fn an_old_staging_folder_without_a_lock_is_removed() {
+    fn an_old_owned_staging_folder_without_a_lock_is_removed() {
         let home = scratch("stale-no-lock");
+        // Ours: the ownership marker is inside.
         fs::create_dir(home.join(".se-mcp-staging-9-9-9")).unwrap();
+        fs::write(home.join(".se-mcp-staging-9-9-9").join(OWNER_MARKER), OWNER_TEXT).unwrap();
+        // Named like ours but without the marker: never ours, never removed.
+        fs::create_dir(home.join(".se-mcp-staging-not-ours")).unwrap();
         fs::create_dir(home.join("Advanced")).unwrap();
         // Too young for the real age: kept.
         remove_stale_staging(&home, STALE_STAGING_AGE);
-        assert_eq!(names(&home), vec![".se-mcp-staging-9-9-9", "Advanced"]);
-        // Any age counts as old with a zero limit: removed, and nothing else.
+        assert_eq!(
+            names(&home),
+            vec![".se-mcp-staging-9-9-9", ".se-mcp-staging-not-ours", "Advanced"]
+        );
+        // Any age counts as old with a zero limit: ours is removed, and nothing else.
         remove_stale_staging(&home, Duration::ZERO);
-        assert_eq!(names(&home), vec!["Advanced"]);
+        assert_eq!(names(&home), vec![".se-mcp-staging-not-ours", "Advanced"]);
         fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]
-    fn resolve_goes_through_the_nearest_existing_folder() {
+    fn a_staging_folder_this_module_made_carries_the_marker_and_lock_text() {
+        let home = scratch("staging-made");
+        let staging = Staging::create(&home).unwrap();
+        assert_eq!(fs::read(staging.dir.join(OWNER_MARKER)).unwrap(), OWNER_TEXT);
+        let lock_path = staging.lock_path.clone();
+        staging.finish();
+        assert_eq!(names(&home), Vec::<String>::new());
+        // A leftover lock file with our text is ours; with other text it is not.
+        fs::write(&lock_path, LOCK_TEXT).unwrap();
+        assert!(is_our_lock(&lock_path));
+        fs::write(&lock_path, "something else").unwrap();
+        assert!(!is_our_lock(&lock_path));
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn resolve_walks_existing_folders_and_refuses_dotdot_after_a_missing_one() {
         let base = scratch("resolve");
+        fs::create_dir(base.join("existing")).unwrap();
         let real = fs::canonicalize(&base).unwrap();
+        // Missing folders are appended as written.
         assert_eq!(resolve(&base.join("a").join("b")).unwrap(), real.join("a").join("b"));
-        assert_eq!(resolve(&base.join("a").join("..").join("c")).unwrap(), real.join("c"));
+        // `..` after an existing folder goes up from where it really is.
+        assert_eq!(resolve(&base.join("existing").join("..").join("c")).unwrap(), real.join("c"));
+        // `..` after a missing folder is refused, whatever follows.
+        let climbing = base.join("missing").join("..").join("existing");
+        assert!(matches!(
+            resolve(&climbing),
+            Err(SdkError::UnsafeDestination { path }) if path == climbing
+        ));
+        // The same, relative to the current folder.
+        assert!(matches!(
+            resolve(Path::new("se-index-missing-folder/../x")),
+            Err(SdkError::UnsafeDestination { .. })
+        ));
         fs::remove_dir_all(&base).unwrap();
     }
 }

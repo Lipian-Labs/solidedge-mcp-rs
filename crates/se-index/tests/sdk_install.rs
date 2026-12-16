@@ -895,12 +895,14 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
     let age = |lock: &Path| {
         File::options().write(true).open(lock).unwrap().set_modified(two_hours_ago).unwrap();
     };
-    // Old and unlocked: a crashed install. Removed.
+    // Old and unlocked, with the ownership marker: a crashed install. Removed.
     put(&home, ".se-mcp-staging-1-1-1/partial.txt", "x");
+    put(&home, ".se-mcp-staging-1-1-1/.se-mcp-staging-owner", "x");
     put(&home, ".se-mcp-staging-1-1-1.lock", "");
     age(&home.join(".se-mcp-staging-1-1-1.lock"));
     // Old but locked: an install still running. Kept.
     put(&home, ".se-mcp-staging-2-2-2/partial.txt", "x");
+    put(&home, ".se-mcp-staging-2-2-2/.se-mcp-staging-owner", "x");
     put(&home, ".se-mcp-staging-2-2-2.lock", "");
     age(&home.join(".se-mcp-staging-2-2-2.lock"));
     let held = File::options()
@@ -911,7 +913,12 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
     held.lock().unwrap();
     // Fresh: kept.
     put(&home, ".se-mcp-staging-3-3-3/partial.txt", "x");
+    put(&home, ".se-mcp-staging-3-3-3/.se-mcp-staging-owner", "x");
     put(&home, ".se-mcp-staging-3-3-3.lock", "");
+    // Old and unlocked but without the ownership marker: not made by this module. Kept.
+    put(&home, ".se-mcp-staging-4-4-4/partial.txt", "x");
+    put(&home, ".se-mcp-staging-4-4-4.lock", "");
+    age(&home.join(".se-mcp-staging-4-4-4.lock"));
     // Not ours: never touched, whatever their age.
     put(&home, ".se-mcp-other/partial.txt", "x");
     put(&home, "Readme.txt", "x");
@@ -932,6 +939,8 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
             ".se-mcp-staging-2-2-2.lock",
             ".se-mcp-staging-3-3-3",
             ".se-mcp-staging-3-3-3.lock",
+            ".se-mcp-staging-4-4-4",
+            ".se-mcp-staging-4-4-4.lock",
             "Readme.txt",
         ]
     );
@@ -988,4 +997,149 @@ fn an_unlistable_home_is_an_error_not_an_empty_home() {
     assert!(matches!(&err, SdkError::Io { path, .. } if *path == home), "{err:?}");
     assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "the original");
     assert_eq!(names(&tree(&home)), vec!["sesdk.chm"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ambiguous end records, reserved names, `..` in the home
+// ---------------------------------------------------------------------------------------------
+
+/// A sample-programs archive whose end record carries `comment` (and `trailing` bytes after it).
+#[cfg(test)]
+fn with_comment(comment: &[u8], trailing: &[u8]) -> Vec<u8> {
+    let mut bytes = support::zip_bytes(&programs_entries());
+    let len = bytes.len();
+    bytes.truncate(len.saturating_sub(2)); // the empty comment's length
+    bytes.extend_from_slice(&u16::try_from(comment.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(comment);
+    bytes.extend_from_slice(trailing);
+    bytes
+}
+
+#[test]
+fn an_end_record_hidden_in_the_comment_is_refused() {
+    let dir = scratch("eocd-ambiguous");
+    // The comment is a whole second end record plus one byte: two readings are possible.
+    let mut comment = end_record(1, 46);
+    comment.push(b'!');
+    let path = dir.join("a.zip");
+    fs::write(&path, with_comment(&comment, b"")).unwrap();
+    let reason = "more than one end-of-central-directory record could be read";
+    assert_eq!(
+        identify_source(&path),
+        SourceKind::Unknown { reason: format!("{} refused: {reason}", path.display()) }
+    );
+    let err = install_error(&path, &dir.join("home"));
+    assert!(matches!(&err, SdkError::ArchiveLayout { reason: r, .. } if r == reason), "{err:?}");
+    assert!(!dir.join("home").exists());
+
+    // Bytes after the comment.
+    let trailing = dir.join("trailing.zip");
+    fs::write(&trailing, with_comment(b"", b"!")).unwrap();
+    let err = install_error(&trailing, &dir.join("home"));
+    assert!(
+        matches!(&err, SdkError::ArchiveLayout { reason, .. }
+            if reason == "bytes follow the end-of-central-directory record"),
+        "{err:?}"
+    );
+
+    // Data in front of the archive: the zip reader finds it at an offset; refused after opening.
+    let mut prefixed = b"PK\x03\x04 prepended".to_vec();
+    prefixed.extend(support::zip_bytes(&programs_entries()));
+    let shifted = dir.join("prefixed.zip");
+    fs::write(&shifted, prefixed).unwrap();
+    let err = install_error(&shifted, &dir.join("home"));
+    assert!(matches!(err, SdkError::ArchiveLayout { .. } | SdkError::Archive { .. }), "{err:?}");
+}
+
+#[test]
+fn ordinary_comments_still_open() {
+    let dir = scratch("eocd-comments");
+    // A plain comment.
+    let plain = dir.join("plain.zip");
+    fs::write(&plain, with_comment(b"made by hand", b"")).unwrap();
+    assert_eq!(identify_source(&plain), SourceKind::SampleProgramsArchive);
+    let report = install_sources(&[plain], &dir.join("home"), InstallOptions::default());
+    assert!(report.is_ok(), "{report:?}");
+    // The signature bytes inside a comment, where the bytes after them cannot form a record that
+    // ends within the file (their comment length points past the end): not a second reading.
+    let mut comment = b"see PK\x05\x06".to_vec();
+    comment.extend_from_slice(&[b'x'; 30]);
+    let signature = dir.join("signature.zip");
+    fs::write(&signature, with_comment(&comment, b"")).unwrap();
+    assert_eq!(identify_source(&signature), SourceKind::SampleProgramsArchive);
+}
+
+#[test]
+fn reserved_names_are_refused_where_they_would_land_in_the_home() {
+    let dir = scratch("reserved");
+    let mut entries = sdk_entries();
+    entries.push(file("SDK/.se-mcp-staging-evil/x.txt", b"x"));
+    let archive = write_zip(&dir.join("a.zip"), &entries);
+    let err = install_error(&archive, &dir.join("home"));
+    assert_eq!(
+        unsafe_reason(&err),
+        Some(("SDK/.se-mcp-staging-evil/x.txt", &UnsafeReason::ReservedName)),
+        "{err:?}"
+    );
+    assert!(!dir.join("home").exists());
+
+    // The same in an SDK folder, with another reserved name and other letter case.
+    let sdk = dir.join("unpacked").join("SDK");
+    put(&sdk, "sesdk.chm", "x");
+    put(&sdk, "API_Samples/a.cs", "x");
+    put(&sdk, ".SE-MCP-Backup-x", "x");
+    let err = install_error(&sdk, &dir.join("home"));
+    assert_eq!(unsafe_reason(&err), Some((".SE-MCP-Backup-x", &UnsafeReason::ReservedName)));
+
+    // Below a part the name is harmless and kept.
+    let mut programs = programs_entries();
+    programs.push(file("Alpha/.se-mcp-notes.txt", b"x"));
+    let archive = write_zip(&dir.join("p.zip"), &programs);
+    let home = dir.join("home2");
+    let report = install_sources(&[archive], &home, InstallOptions::default());
+    assert!(report.is_ok(), "{report:?}");
+    assert!(home.join("Sample_Programs").join("Alpha").join(".se-mcp-notes.txt").is_file());
+}
+
+/// `base/new/../alias/destination` with `new` missing and `alias` a link to the source folder:
+/// the home would land inside the source. Refused before anything is created.
+fn dotdot_through_a_link_is_refused(linked: std::io::Result<()>, dir: &Path, programs: &Path) {
+    if linked.is_err() {
+        // Creating links needs a privilege on Windows without developer mode; nothing to test.
+        return;
+    }
+    let home = dir.join("new").join("..").join("alias").join("destination");
+    let err = install_error(programs, &home);
+    assert!(matches!(&err, SdkError::UnsafeDestination { path } if *path == home), "{err:?}");
+    assert!(!dir.join("new").exists());
+    assert!(!programs.join("destination").exists());
+    // An ordinary missing destination still works.
+    let report = install_sources(
+        &[programs.to_path_buf()],
+        &dir.join("fresh").join("home"),
+        InstallOptions::default(),
+    );
+    assert!(report.is_ok(), "{report:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotdot_after_a_missing_folder_is_refused_unix() {
+    let dir = scratch("dotdot-link-unix");
+    let programs = dir.join("programs");
+    put(&programs, "A/A.sln", "x");
+    put(&programs, "B/B.sln", "x");
+    let linked = std::os::unix::fs::symlink(&programs, dir.join("alias"));
+    dotdot_through_a_link_is_refused(linked, &dir, &programs);
+}
+
+#[cfg(windows)]
+#[test]
+fn dotdot_after_a_missing_folder_is_refused_windows() {
+    let dir = scratch("dotdot-link-windows");
+    let programs = dir.join("programs");
+    put(&programs, "A/A.sln", "x");
+    put(&programs, "B/B.sln", "x");
+    let linked = std::os::windows::fs::symlink_dir(&programs, dir.join("alias"));
+    dotdot_through_a_link_is_refused(linked, &dir, &programs);
 }

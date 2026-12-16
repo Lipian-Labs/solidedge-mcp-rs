@@ -108,6 +108,11 @@ pub fn decompile_help(chm: &Path, cache_root: &Path) -> Result<PathBuf, SdkError
 /// the same folder. The lock file stays in the cache root; deleting it could let two callers lock
 /// different files. Waiting for the lock waits for the other caller's decompile.
 ///
+/// The help file's size and modified time (its [`cache_key`]) are read again once the lock is
+/// held and again just before publication; if they changed, nothing is published, the staging
+/// output is removed and [`SdkError::SourceChanged`] is returned. The caller may simply call
+/// again: retrying here could chase a file that is still being written.
+///
 /// A complete folder holds [`CACHE_MARKER`]. The decompiler writes into a fresh staging folder,
 /// which is checked (at least one page and a contents file), gets the marker, and is then renamed
 /// into place, so a published folder is complete the moment it appears. A complete folder is
@@ -166,6 +171,15 @@ fn build_locked(
     key: &str,
     decompile: impl FnOnce(&Path, &Path) -> Result<(), SdkError>,
 ) -> Result<PathBuf, SdkError> {
+    // The key came from the help file before the lock was held: it may have changed since.
+    let unchanged = || -> Result<(), SdkError> {
+        if cache_key(chm)? == key {
+            Ok(())
+        } else {
+            Err(SdkError::SourceChanged { path: chm.to_path_buf() })
+        }
+    };
+    unchanged()?;
     let target = cache_root.join(key);
     if target.join(CACHE_MARKER).is_file() {
         return Ok(target);
@@ -186,7 +200,9 @@ fn build_locked(
             .map_err(|e| SdkError::io(&marker, e))?;
         file.write_all(format!("complete decompile of {key}\n").as_bytes())
             .and_then(|()| file.sync_all())
-            .map_err(|e| SdkError::io(&marker, e))
+            .map_err(|e| SdkError::io(&marker, e))?;
+        // Changed while the decompiler ran: the output may be from another version.
+        unchanged()
     });
     let published =
         built.and_then(|()| fs::rename(&staging, &target).map_err(|e| SdkError::io(&target, e)));
