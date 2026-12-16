@@ -30,6 +30,7 @@
 
 mod archive;
 mod decompile;
+mod eocd;
 mod install;
 mod layout;
 
@@ -47,8 +48,8 @@ pub use decompile::{
     decompile_help_with,
 };
 pub use install::{
-    HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, SkippedPart, SourceReport,
-    choose_home, choose_home_with, install_sources,
+    HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, STALE_STAGING_AGE,
+    SkippedPart, SourceReport, choose_home, choose_home_with, install_sources,
 };
 pub use layout::{
     PartStatus, SampleRoot, SampleRootKind, SdkHome, SdkLocation, SdkPart, SdkSource, SdkStatus,
@@ -67,6 +68,11 @@ pub const MAX_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
 /// downloads unpack to a few hundred megabytes together.
 pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
+/// Largest central directory accepted from one archive, in bytes (64 MiB), checked from the
+/// archive's end record before the directory is parsed. The real downloads' directories are well
+/// under a megabyte.
+pub const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Why an archive entry or a file in a source folder was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnsafeReason {
@@ -78,6 +84,8 @@ pub enum UnsafeReason {
     ParentDir,
     /// A link (a symbolic link entry, or a link or junction in a source folder).
     Link,
+    /// Neither a regular file nor a folder (a pipe, socket or device in a source folder).
+    SpecialFile,
     /// A name Windows cannot hold as is: empty after normalising, a control character, a reserved
     /// character or device name, or a component ending in a dot or space.
     InvalidName,
@@ -98,6 +106,7 @@ impl fmt::Display for UnsafeReason {
             Self::DrivePrefix => f.write_str("drive or stream prefix"),
             Self::ParentDir => f.write_str("`..` component"),
             Self::Link => f.write_str("link"),
+            Self::SpecialFile => f.write_str("not a regular file or folder"),
             Self::InvalidName => f.write_str("name not valid on Windows"),
             Self::Duplicate => f.write_str("duplicate name"),
             Self::CaseCollision => f.write_str("name differs from another only by case"),
@@ -151,6 +160,16 @@ pub enum SdkError {
         /// The cap.
         limit: usize,
     },
+    /// The archive's end record declares a central directory larger than
+    /// [`MAX_CENTRAL_DIRECTORY_BYTES`]; it was not parsed.
+    CentralDirectoryTooLarge {
+        /// The archive.
+        path: PathBuf,
+        /// The declared size in bytes.
+        size: u64,
+        /// The cap in bytes.
+        limit: u64,
+    },
     /// One entry is larger than [`MAX_ENTRY_BYTES`].
     EntryTooLarge {
         /// The archive or source folder.
@@ -192,6 +211,25 @@ pub enum SdkError {
     UnsafeDestination {
         /// The path that is not a plain folder.
         path: PathBuf,
+    },
+    /// Replacing a part failed and putting the original back failed too. The original is kept
+    /// at `backup`, untouched; move it back by hand.
+    RestoreFailed {
+        /// Where the original part was (and should be again).
+        part: PathBuf,
+        /// Where the original part now is.
+        backup: PathBuf,
+        /// Why moving the new part into place failed.
+        cause: io::Error,
+        /// Why moving the original back failed.
+        restore: io::Error,
+    },
+    /// The lock file serialising work on one help cache folder could not be created or locked.
+    CacheLock {
+        /// The lock file.
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
     },
     /// The help decompiler `hh.exe` is not in the Windows folder.
     HelpToolMissing {
@@ -252,6 +290,21 @@ impl fmt::Display for SdkError {
             Self::TooManyEntries { path, count, limit } => {
                 write!(f, "{} refused: {count} entries, over the cap of {limit}", path.display())
             }
+            Self::CentralDirectoryTooLarge { path, size, limit } => write!(
+                f,
+                "{} refused: its central directory is {size} bytes, over the {limit}-byte cap",
+                path.display()
+            ),
+            Self::RestoreFailed { part, backup, cause, restore } => write!(
+                f,
+                "replacing {} failed ({cause}) and putting the original back failed ({restore}); \
+                 the original is kept at {}",
+                part.display(),
+                backup.display()
+            ),
+            Self::CacheLock { path, source } => {
+                write!(f, "cannot lock the help cache with {}: {source}", path.display())
+            }
             Self::EntryTooLarge { path, entry, size, limit } => write!(
                 f,
                 "{} refused: entry `{entry}` is {size} bytes, over the {limit}-byte cap",
@@ -303,6 +356,8 @@ impl std::error::Error for SdkError {
             Self::Io { source, .. } => Some(source),
             Self::Archive { source, .. } => Some(&**source),
             Self::Help { source } => Some(source),
+            Self::RestoreFailed { restore, .. } => Some(restore),
+            Self::CacheLock { source, .. } => Some(source),
             _ => None,
         }
     }

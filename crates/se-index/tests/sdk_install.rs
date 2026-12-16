@@ -3,13 +3,15 @@
 //! at test time in a scratch folder from invented content (no archive or help file is committed);
 //! expected values are written by hand.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use se_index::sdk::{
-    HomeChoice, HomeReason, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES, MAX_ENTRY_BYTES,
-    MAX_TOTAL_BYTES, PlacedPart, SdkError, SkippedPart, SourceKind, UnsafeReason, choose_home,
-    choose_home_with, identify_source, install_sources,
+    HomeChoice, HomeReason, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES,
+    MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError,
+    SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
+    install_sources,
 };
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
@@ -760,4 +762,207 @@ fn an_empty_install_is_ok() {
         install_sources(&[], &scratch("empty-install").join("home"), InstallOptions::default());
     assert!(report.is_ok());
     assert!(report.sources.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// End-record preflight, special files, overlap, occupied names, stale staging
+// ---------------------------------------------------------------------------------------------
+
+/// A classic end-of-central-directory record with nothing before it.
+fn end_record(entries: u16, directory_size: u32) -> Vec<u8> {
+    let mut out = 0x0605_4b50u32.to_le_bytes().to_vec();
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&entries.to_le_bytes());
+    out.extend_from_slice(&entries.to_le_bytes());
+    out.extend_from_slice(&directory_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[test]
+fn an_end_record_over_the_caps_is_refused_before_parsing() {
+    let dir = scratch("eocd-caps");
+    // 60,000 entries claimed, an empty central directory: the zip reader would fail on the
+    // missing headers with an archive error; the preflight refuses it on the count first.
+    let count = dir.join("count.zip");
+    fs::write(&count, end_record(60_000, 0)).unwrap();
+    assert_eq!(
+        identify_source(&count),
+        SourceKind::Unknown {
+            reason: format!("{} refused: 60000 entries, over the cap of 50000", count.display())
+        }
+    );
+    let err = install_error(&count, &dir.join("home"));
+    assert!(
+        matches!(err, SdkError::TooManyEntries { count: 60_000, limit: MAX_ARCHIVE_ENTRIES, .. }),
+        "{err:?}"
+    );
+    assert!(!dir.join("home").exists());
+
+    // A central directory declared at 80 MiB, over the 64 MiB cap.
+    let size = dir.join("size.zip");
+    fs::write(&size, end_record(1, 80 * 1024 * 1024)).unwrap();
+    let err = install_error(&size, &dir.join("home"));
+    assert!(
+        matches!(
+            err,
+            SdkError::CentralDirectoryTooLarge { size: 83_886_080, limit: 67_108_864, .. }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(MAX_CENTRAL_DIRECTORY_BYTES, 67_108_864);
+
+    // Zip64: the classic record holds the sentinels and the zip64 record, found through its
+    // locator, claims 7 million entries. The first four bytes make it look like an archive.
+    let mut bytes = b"PK\x03\x04".to_vec();
+    bytes.extend_from_slice(&0x0606_4b50u32.to_le_bytes()); // zip64 record, at offset 4
+    bytes.extend_from_slice(&44u64.to_le_bytes()); // size of the rest of the record
+    bytes.extend_from_slice(&[45, 0, 45, 0]); // versions
+    bytes.extend_from_slice(&[0; 8]); // disk numbers
+    bytes.extend_from_slice(&7_000_000u64.to_le_bytes()); // entries on this disk
+    bytes.extend_from_slice(&7_000_000u64.to_le_bytes()); // entries
+    bytes.extend_from_slice(&0u64.to_le_bytes()); // directory size
+    bytes.extend_from_slice(&0u64.to_le_bytes()); // directory offset
+    bytes.extend_from_slice(&0x0706_4b50u32.to_le_bytes()); // locator
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&4u64.to_le_bytes()); // where the zip64 record is
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend(end_record(u16::MAX, u32::MAX));
+    let zip64 = dir.join("zip64.zip");
+    fs::write(&zip64, bytes).unwrap();
+    let err = install_error(&zip64, &dir.join("home"));
+    assert!(matches!(err, SdkError::TooManyEntries { count: 7_000_000, .. }), "{err:?}");
+}
+
+#[test]
+fn a_home_inside_a_source_folder_is_refused_before_it_is_created() {
+    let dir = scratch("overlap-missing-home");
+    let programs = dir.join("programs");
+    put(&programs, "A/A.sln", "x");
+    put(&programs, "B/B.sln", "x");
+    for home in [programs.join("new home"), programs.join("deeper").join("home")] {
+        let err = install_error(&programs, &home);
+        assert!(matches!(err, SdkError::Overlap { .. }), "{err:?}");
+        assert!(!home.exists());
+    }
+    assert!(!programs.join("deeper").exists());
+    assert_eq!(names(&tree(&programs)), vec!["A/", "A/A.sln", "B/", "B/B.sln"]);
+}
+
+#[test]
+fn a_file_named_sdk_sends_the_home_to_the_fallback() {
+    let dir = scratch("choose-occupied");
+    let install = dir.join("install");
+    put(&install, "SDK", "a file, not a folder");
+    let fallback = dir.join("fallback");
+    let expected = HomeChoice {
+        path: fallback.clone(),
+        reason: HomeReason::InstallSdkOccupied { path: install.join("SDK") },
+    };
+    assert_eq!(choose_home_with(Some(&install), &fallback, |_| true), expected);
+    assert_eq!(choose_home(Some(&install), &fallback), expected);
+}
+
+#[test]
+fn stale_staging_folders_are_removed_and_live_ones_kept() {
+    let dir = scratch("stale-staging");
+    let home = dir.join("home");
+    let two_hours_ago = SystemTime::now().checked_sub(Duration::from_secs(2 * 60 * 60)).unwrap();
+    let age = |lock: &Path| {
+        File::options().write(true).open(lock).unwrap().set_modified(two_hours_ago).unwrap();
+    };
+    // Old and unlocked: a crashed install. Removed.
+    put(&home, ".se-mcp-staging-1-1-1/partial.txt", "x");
+    put(&home, ".se-mcp-staging-1-1-1.lock", "");
+    age(&home.join(".se-mcp-staging-1-1-1.lock"));
+    // Old but locked: an install still running. Kept.
+    put(&home, ".se-mcp-staging-2-2-2/partial.txt", "x");
+    put(&home, ".se-mcp-staging-2-2-2.lock", "");
+    age(&home.join(".se-mcp-staging-2-2-2.lock"));
+    let held = File::options()
+        .read(true)
+        .write(true)
+        .open(home.join(".se-mcp-staging-2-2-2.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    // Fresh: kept.
+    put(&home, ".se-mcp-staging-3-3-3/partial.txt", "x");
+    put(&home, ".se-mcp-staging-3-3-3.lock", "");
+    // Not ours: never touched, whatever their age.
+    put(&home, ".se-mcp-other/partial.txt", "x");
+    put(&home, "Readme.txt", "x");
+    age(&home.join("Readme.txt"));
+
+    let report = install_sources(&[], &home, InstallOptions::default());
+    assert!(report.is_ok());
+    let mut left: Vec<String> = fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        vec![
+            ".se-mcp-other",
+            ".se-mcp-staging-2-2-2",
+            ".se-mcp-staging-2-2-2.lock",
+            ".se-mcp-staging-3-3-3",
+            ".se-mcp-staging-3-3-3.lock",
+            "Readme.txt",
+        ]
+    );
+    drop(held);
+}
+
+/// A pipe as a source, or inside a source folder, is refused without being opened; opening it
+/// would block for ever (no writer ever comes), so a regression hangs this test.
+#[cfg(unix)]
+#[test]
+fn pipes_are_refused_as_sources_and_inside_them() {
+    let dir = scratch("fifo-sources");
+    let fifo = dir.join("download.zip");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    assert_eq!(identify_source(&fifo), unknown("it is not a regular file or folder"));
+    let err = install_error(&fifo, &dir.join("home"));
+    assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
+
+    let programs = dir.join("programs");
+    put(&programs, "A/A.sln", "x");
+    put(&programs, "B/B.sln", "x");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(programs.join("B").join("pipe.txt"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(identify_source(&programs), SourceKind::SampleProgramsFolder);
+    let err = install_error(&programs, &dir.join("home"));
+    assert_eq!(unsafe_reason(&err), Some(("B/pipe.txt", &UnsafeReason::SpecialFile)), "{err:?}");
+}
+
+/// A home that can be written but not listed: an existing part cannot be seen, so nothing may
+/// be moved in as if it were absent. Root can list anything, so the check is skipped then.
+#[cfg(unix)]
+#[test]
+fn an_unlistable_home_is_an_error_not_an_empty_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("unlistable-home");
+    let home = dir.join("home");
+    put(&home, "sesdk.chm", "the original");
+    let chm = dir.join("new.chm");
+    fs::write(&chm, fake_chm("the replacement")).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o300)).unwrap();
+    let privileged = fs::read_dir(&home).is_ok();
+    let report = (!privileged)
+        .then(|| install_sources(std::slice::from_ref(&chm), &home, InstallOptions::default()));
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
+    let Some(mut report) = report else {
+        return;
+    };
+    let err = report.sources.remove(0).error.expect("an unlistable home must be an error");
+    assert!(matches!(&err, SdkError::Io { path, .. } if *path == home), "{err:?}");
+    assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "the original");
+    assert_eq!(names(&tree(&home)), vec!["sesdk.chm"]);
 }

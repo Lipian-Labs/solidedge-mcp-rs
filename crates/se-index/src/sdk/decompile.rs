@@ -20,8 +20,11 @@
 //! without spaces, `hh.exe` runs there with the arguments `-decompile . <that name>` as separate
 //! arguments (no shell), the copy is deleted afterwards, and the run is bounded by
 //! [`DECOMPILE_TIMEOUT`] (killed when it runs over). The copy also keeps `hh.exe` away from a
-//! read-only installation folder. `hh.exe` is taken from the Windows folder (`%SystemRoot%`),
-//! never from `PATH` or the current folder.
+//! read-only installation folder. `hh.exe` is taken from the Windows folder (`%SystemRoot%`,
+//! else `%windir%`), never from `PATH` or the current folder, and only when that folder is an
+//! absolute path and the tool is a regular file directly inside it. The environment is still
+//! trusted to name the right Windows folder: a process that can set `SystemRoot` for this one
+//! can already run what it likes as the same user, so that is the residual trust.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -99,24 +102,38 @@ pub fn decompile_help(chm: &Path, cache_root: &Path) -> Result<PathBuf, SdkError
 /// [`decompile_help`] with the decompiler injected: `decompile(chm, out)` must fill the existing,
 /// empty folder `out` with the pages and the contents file.
 ///
-/// The cache folder is complete when it holds [`CACHE_MARKER`], written last. A complete folder
-/// is returned without running the decompiler; a folder without the marker (an interrupted run)
-/// is removed and rebuilt. The decompiler writes into a fresh staging folder next to it, which is
-/// checked (at least one page and a contents file) and renamed into place before the marker is
-/// written, so a failed run leaves no folder behind.
+/// Calls for the same cache folder are serialised by an exclusive lock on `cache_root\<key>.lock`
+/// ([`std::fs::File::lock`]), held across the cache check, the removal of an incomplete folder and
+/// the publication, so concurrent callers (threads or processes) run the decompiler once and get
+/// the same folder. The lock file stays in the cache root; deleting it could let two callers lock
+/// different files. Waiting for the lock waits for the other caller's decompile.
+///
+/// A complete folder holds [`CACHE_MARKER`]. The decompiler writes into a fresh staging folder,
+/// which is checked (at least one page and a contents file), gets the marker, and is then renamed
+/// into place, so a published folder is complete the moment it appears. A complete folder is
+/// returned without running the decompiler; a folder without the marker (left by an older version
+/// or a damaged cache) is removed and rebuilt; a failed run leaves no folder behind.
 ///
 /// # Errors
 ///
 /// [`SdkError::Io`] when the help file or the cache cannot be read or written,
-/// [`SdkError::EntryTooLarge`] when the help file is over [`MAX_HELP_FILE_BYTES`],
-/// [`SdkError::DecompileEmpty`] when the output lacks pages or a contents file, and whatever the
-/// decompiler returns.
+/// [`SdkError::NotRecognised`] when the help file is not a regular file,
+/// [`SdkError::EntryTooLarge`] when it is over [`MAX_HELP_FILE_BYTES`],
+/// [`SdkError::CacheLock`] when the lock file cannot be created or locked (nothing is decompiled
+/// then), [`SdkError::DecompileEmpty`] when the output lacks pages or a contents file, and
+/// whatever the decompiler returns.
 pub fn decompile_help_with(
     chm: &Path,
     cache_root: &Path,
     decompile: impl FnOnce(&Path, &Path) -> Result<(), SdkError>,
 ) -> Result<PathBuf, SdkError> {
     let meta = fs::metadata(chm).map_err(|e| SdkError::io(chm, e))?;
+    if !meta.is_file() {
+        return Err(SdkError::NotRecognised {
+            path: chm.to_path_buf(),
+            reason: "it is not a regular file".to_owned(),
+        });
+    }
     if meta.len() > MAX_HELP_FILE_BYTES {
         return Err(SdkError::EntryTooLarge {
             path: chm.to_path_buf(),
@@ -126,12 +143,34 @@ pub fn decompile_help_with(
         });
     }
     let key = cache_key(chm)?;
-    let target = cache_root.join(&key);
+    fs::create_dir_all(cache_root).map_err(|e| SdkError::io(cache_root, e))?;
+    let lock_path = cache_root.join(format!("{key}.lock"));
+    let lock_error = |source| SdkError::CacheLock { path: lock_path.clone(), source };
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(lock_error)?;
+    lock.lock().map_err(lock_error)?;
+    let result = build_locked(chm, cache_root, &key, decompile);
+    drop(lock);
+    result
+}
+
+/// The part of [`decompile_help_with`] that runs under the cache lock.
+fn build_locked(
+    chm: &Path,
+    cache_root: &Path,
+    key: &str,
+    decompile: impl FnOnce(&Path, &Path) -> Result<(), SdkError>,
+) -> Result<PathBuf, SdkError> {
+    let target = cache_root.join(key);
     if target.join(CACHE_MARKER).is_file() {
         return Ok(target);
     }
     remove_any(&target)?;
-    fs::create_dir_all(cache_root).map_err(|e| SdkError::io(cache_root, e))?;
     let staging = unique_path(cache_root, &format!("{key}.partial"));
     fs::create_dir(&staging).map_err(|e| SdkError::io(&staging, e))?;
     let built = decompile(chm, &staging).and_then(|()| {
@@ -139,28 +178,22 @@ pub fn decompile_help_with(
         if pages.is_empty() || contents_file(&staging).is_none() {
             return Err(SdkError::DecompileEmpty { chm: chm.to_path_buf() });
         }
-        Ok(())
+        let marker = staging.join(CACHE_MARKER);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+            .map_err(|e| SdkError::io(&marker, e))?;
+        file.write_all(format!("complete decompile of {key}\n").as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| SdkError::io(&marker, e))
     });
-    if let Err(err) = built {
+    let published =
+        built.and_then(|()| fs::rename(&staging, &target).map_err(|e| SdkError::io(&target, e)));
+    if let Err(err) = published {
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
     }
-    if let Err(e) = fs::rename(&staging, &target) {
-        let _ = fs::remove_dir_all(&staging);
-        // Another process may have completed the same cache in the meantime.
-        if target.join(CACHE_MARKER).is_file() {
-            return Ok(target);
-        }
-        return Err(SdkError::io(&target, e));
-    }
-    let marker = target.join(CACHE_MARKER);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-        .map_err(|e| SdkError::io(&marker, e))?;
-    file.write_all(format!("complete decompile of {key}\n").as_bytes())
-        .map_err(|e| SdkError::io(&marker, e))?;
     Ok(target)
 }
 
@@ -190,15 +223,29 @@ mod hh {
     /// The name the help file is copied to inside the output folder: no spaces, no separators.
     const INPUT_NAME: &str = "se-mcp-input.chm";
 
-    /// `%SystemRoot%\hh.exe`, only when `%SystemRoot%` is an absolute path.
+    /// `hh.exe` in the Windows folder named by `%SystemRoot%` (else `%windir%`). That folder must be
+    /// an absolute path, and the tool must be a regular file (not a link) directly inside it, also
+    /// after resolving links in the folder's own path.
     fn tool() -> Result<PathBuf, SdkError> {
-        let root = env::var_os("SystemRoot").or_else(|| env::var_os("windir"));
-        let path = root.map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join("hh.exe"));
-        match path {
-            Some(path) if path.is_file() => Ok(path),
-            Some(path) => Err(SdkError::HelpToolMissing { path }),
-            None => Err(SdkError::HelpToolMissing { path: PathBuf::from(r"%SystemRoot%\hh.exe") }),
+        let missing = |path: PathBuf| Err(SdkError::HelpToolMissing { path });
+        let Some(windows) = env::var_os("SystemRoot").or_else(|| env::var_os("windir")) else {
+            return missing(PathBuf::from(r"%SystemRoot%\hh.exe"));
+        };
+        let windows = PathBuf::from(windows);
+        let path = windows.join("hh.exe");
+        if !windows.is_absolute() {
+            return missing(path);
         }
+        let is_regular = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        let (Ok(real_windows), Ok(real_path)) =
+            (fs::canonicalize(&windows), fs::canonicalize(&path))
+        else {
+            return missing(path);
+        };
+        if !is_regular || real_path.parent() != Some(real_windows.as_path()) {
+            return missing(path);
+        }
+        Ok(path)
     }
 
     /// Decompile `chm` into the existing, empty folder `out` (see the module documentation).

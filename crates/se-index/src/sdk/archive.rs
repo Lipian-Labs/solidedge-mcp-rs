@@ -4,13 +4,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use zip::{CompressionMethod, ZipArchive};
 
+use super::eocd::{EocdError, read_directory};
 use super::layout::{API_SAMPLES, HELP_FILE, Kind, SDK_DIR, child, has_extension};
-use super::{MAX_ARCHIVE_ENTRIES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, SdkError, UnsafeReason};
+use super::{
+    MAX_ARCHIVE_ENTRIES, MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, SdkError,
+    UnsafeReason,
+};
 
 /// What a source is, from [`identify_source`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,21 +64,29 @@ fn is_project_marker(name: &str) -> bool {
 }
 
 /// Recognise what `path` is by its structure, never by its name: for an archive only the central
-/// directory is read. Anything not recognised comes back as [`SourceKind::Unknown`] with a reason
-/// the user can act on.
+/// directory is read, after its end record passed the caps. Anything not recognised or refused
+/// comes back as [`SourceKind::Unknown`] with a reason the user can act on. Only regular files
+/// and folders are opened; anything else (a pipe, a device) is refused unopened.
 #[must_use]
 pub fn identify_source(path: &Path) -> SourceKind {
-    classify(path).0
+    match classify(path) {
+        Ok((kind, _)) => kind,
+        Err(err) => SourceKind::Unknown { reason: err.to_string() },
+    }
 }
 
-/// [`identify_source`], plus the folder to copy from for a folder source.
-pub(crate) fn classify(path: &Path) -> (SourceKind, Option<PathBuf>) {
-    let unknown = |reason: String| (SourceKind::Unknown { reason }, None);
+/// [`identify_source`], plus the folder to copy from for a folder source. An archive refused by
+/// a cap comes back as that typed error.
+pub(crate) fn classify(path: &Path) -> Result<(SourceKind, Option<PathBuf>), SdkError> {
+    let unknown = |reason: String| Ok((SourceKind::Unknown { reason }, None));
     let Ok(meta) = fs::metadata(path) else {
         return unknown("it does not exist or cannot be read".to_owned());
     };
     if meta.is_dir() {
-        return classify_folder(path);
+        return Ok(classify_folder(path));
+    }
+    if !meta.is_file() {
+        return unknown(format!("it is not a regular file or folder; {EXPECTED}"));
     }
     let mut magic = [0u8; 4];
     let read = File::open(path).and_then(|mut f| f.read_exact(&mut magic));
@@ -82,7 +94,7 @@ pub(crate) fn classify(path: &Path) -> (SourceKind, Option<PathBuf>) {
         return unknown(format!("it is too short or cannot be read; {EXPECTED}"));
     }
     if &magic == CHM_MAGIC {
-        return (SourceKind::HelpFile, None);
+        return Ok((SourceKind::HelpFile, None));
     }
     if !ZIP_MAGICS.contains(&&magic) {
         return unknown(format!(
@@ -90,13 +102,15 @@ pub(crate) fn classify(path: &Path) -> (SourceKind, Option<PathBuf>) {
         ));
     }
     match read_names(path) {
-        Ok(names) => (classify_names(&names), None),
+        Ok(names) => Ok((classify_names(&names), None)),
+        Err(
+            err @ (SdkError::TooManyEntries { .. } | SdkError::CentralDirectoryTooLarge { .. }),
+        ) => Err(err),
         Err(err) => unknown(format!("{err}; {EXPECTED}")),
     }
 }
 
-/// The entry names of a zip archive, from its central directory only. The entry cap is applied
-/// when installing, so an oversized archive is still recognised and then refused with the cap.
+/// The entry names of a zip archive, from its central directory only.
 fn read_names(path: &Path) -> Result<Vec<String>, SdkError> {
     let archive = open(path)?;
     archive
@@ -109,10 +123,51 @@ fn zip_err(path: &Path, source: zip::result::ZipError) -> SdkError {
     SdkError::Archive { path: path.to_path_buf(), source: Box::new(source) }
 }
 
-/// Open a zip archive (reads its central directory).
+/// Open `path` for reading only when it is a regular file (links followed): a pipe or device
+/// would block or misbehave on open.
+pub(crate) fn open_regular(path: &Path) -> Result<File, SdkError> {
+    let meta = fs::metadata(path).map_err(|e| SdkError::io(path, e))?;
+    if !meta.is_file() {
+        return Err(SdkError::NotRecognised {
+            path: path.to_path_buf(),
+            reason: "it is not a regular file".to_owned(),
+        });
+    }
+    File::open(path).map_err(|e| SdkError::io(path, e))
+}
+
+/// Open a zip archive: check its end record against the caps first ([`super::eocd`]), then let
+/// the zip reader parse the central directory, then check the count it found.
 pub(crate) fn open(path: &Path) -> Result<ZipArchive<File>, SdkError> {
-    let file = File::open(path).map_err(|e| SdkError::io(path, e))?;
-    ZipArchive::new(file).map_err(|e| zip_err(path, e))
+    let mut file = open_regular(path)?;
+    let directory = read_directory(&mut file).map_err(|err| match err {
+        EocdError::Io(e) => SdkError::io(path, e),
+        EocdError::Malformed(what) => {
+            SdkError::Archive { path: path.to_path_buf(), source: what.into() }
+        }
+    })?;
+    let too_many = |count: u64| SdkError::TooManyEntries {
+        path: path.to_path_buf(),
+        count: usize::try_from(count).unwrap_or(usize::MAX),
+        limit: MAX_ARCHIVE_ENTRIES,
+    };
+    if directory.entries > u64::try_from(MAX_ARCHIVE_ENTRIES).unwrap_or(u64::MAX) {
+        return Err(too_many(directory.entries));
+    }
+    if directory.size > MAX_CENTRAL_DIRECTORY_BYTES {
+        return Err(SdkError::CentralDirectoryTooLarge {
+            path: path.to_path_buf(),
+            size: directory.size,
+            limit: MAX_CENTRAL_DIRECTORY_BYTES,
+        });
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|e| SdkError::io(path, e))?;
+    let archive = ZipArchive::new(file).map_err(|e| zip_err(path, e))?;
+    // The record may lie; the reader's own count is checked too.
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(too_many(u64::try_from(archive.len()).unwrap_or(u64::MAX)));
+    }
+    Ok(archive)
 }
 
 /// The non-empty components of an entry name, split at `/` and `\`.

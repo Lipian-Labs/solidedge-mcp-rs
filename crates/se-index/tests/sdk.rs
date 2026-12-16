@@ -298,7 +298,10 @@ fn sample_roots_of_a_home() {
 mod decompile {
     use std::cell::Cell;
     use std::fs::{self, File};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
     use std::time::{Duration, UNIX_EPOCH};
 
     use se_index::help::{list_pages, read_toc};
@@ -317,6 +320,21 @@ mod decompile {
             put(out, "FixtureLib~Widget~Spin.html", "<html><title>Spin</title></html>");
             Ok(())
         }
+    }
+
+    /// The names in a cache root, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The folders in a cache root.
+    fn folders(dir: &Path) -> usize {
+        fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count()
     }
 
     fn chm(dir: &Path, text: &str, seconds: u64) -> std::path::PathBuf {
@@ -349,8 +367,11 @@ mod decompile {
         let toc = contents_file(&out).unwrap();
         assert_eq!(toc, out.join("toc.hhc"));
         read_toc(&toc).unwrap();
-        // Only the finished folder is left in the cache root.
-        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+        // Only the finished folder and its lock file are left in the cache root.
+        assert_eq!(
+            names(&cache),
+            vec!["help-8-1700000000-000000000", "help-8-1700000000-000000000.lock"]
+        );
 
         // Unchanged file: the cache is reused and the decompiler not called.
         assert_eq!(decompile_help_with(&help, &cache, fake(&calls)).unwrap(), out);
@@ -386,7 +407,7 @@ mod decompile {
 
         let err = decompile_help_with(&help, &cache, |_, _| Ok(())).unwrap_err();
         assert!(matches!(&err, SdkError::DecompileEmpty { chm } if *chm == help), "{err:?}");
-        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
 
         // Pages without a contents file are not enough either.
         let err = decompile_help_with(&help, &cache, |_, out| {
@@ -395,21 +416,127 @@ mod decompile {
         })
         .unwrap_err();
         assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
-        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
 
         let err = decompile_help_with(&help, &cache, |chm, _| {
             Err(SdkError::DecompileFailed { chm: chm.to_path_buf(), status: "exit code: 1".into() })
         })
         .unwrap_err();
         assert!(matches!(err, SdkError::DecompileFailed { .. }), "{err:?}");
-        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
     }
 
     #[test]
     fn a_missing_help_file_is_an_io_error() {
         let dir = scratch("missing-chm");
+        let called = Cell::new(false);
+        let err = decompile_help_with(&dir.join("nope.chm"), &dir.join("cache"), |_, _| {
+            called.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, SdkError::Io { .. }), "{err:?}");
+        assert!(!called.get());
+        assert!(!dir.join("cache").exists());
+    }
+
+    /// The real wrapper checks the file before running `hh.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_wrapper_reports_a_missing_help_file() {
+        let dir = scratch("missing-chm-hh");
         let err = decompile_help(&dir.join("nope.chm"), &dir.join("cache")).unwrap_err();
         assert!(matches!(err, SdkError::Io { .. }), "{err:?}");
+    }
+
+    /// Writes the fake pages after a pause, counting calls, so concurrent callers overlap.
+    fn slow_fake(
+        calls: &AtomicUsize,
+        pause: Duration,
+    ) -> impl FnOnce(&Path, &Path) -> Result<(), SdkError> + '_ {
+        move |_chm, out| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(pause);
+            put(out, "toc.hhc", "<ul></ul>");
+            put(out, "FixtureLib~Widget.html", "<html><title>Widget</title></html>");
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn concurrent_callers_decompile_once() {
+        let dir = scratch("concurrent");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = AtomicUsize::new(0);
+        let start = Barrier::new(8);
+        let results: Vec<PathBuf> = thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        decompile_help_with(
+                            &help,
+                            &cache,
+                            slow_fake(&calls, Duration::from_millis(100)),
+                        )
+                        .unwrap()
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let expected = cache.join("help-8-1700000000-000000000");
+        assert!(results.iter().all(|r| *r == expected), "{results:?}");
+        assert!(expected.join(CACHE_MARKER).is_file());
+        assert_eq!(
+            names(&cache),
+            vec!["help-8-1700000000-000000000", "help-8-1700000000-000000000.lock"]
+        );
+    }
+
+    #[test]
+    fn a_published_folder_always_holds_the_marker() {
+        let dir = scratch("published");
+        let help = chm(&dir, "invented", 1_700_000_000);
+        let cache = dir.join("cache");
+        let target = cache.join("help-8-1700000000-000000000");
+        let calls = AtomicUsize::new(0);
+        let done = AtomicBool::new(false);
+        let (seen, out) = thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut seen = 0usize;
+                while !done.load(Ordering::SeqCst) {
+                    if target.exists() {
+                        assert!(target.join(CACHE_MARKER).is_file(), "published without marker");
+                        seen = seen.saturating_add(1);
+                    }
+                }
+                seen
+            });
+            let out =
+                decompile_help_with(&help, &cache, slow_fake(&calls, Duration::from_millis(200)))
+                    .unwrap();
+            // Give the watcher a look at the published folder before stopping it.
+            thread::sleep(Duration::from_millis(50));
+            done.store(true, Ordering::SeqCst);
+            (watcher.join().unwrap(), out)
+        });
+        assert_eq!(out, target);
+        assert!(seen > 0, "the watcher never saw the published folder");
+    }
+
+    /// A pipe named like a help file is refused without being opened (opening it would block).
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_not_a_help_file() {
+        let dir = scratch("fifo-chm");
+        let fifo = dir.join("help.chm");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success());
+        let err = decompile_help_with(&fifo, &dir.join("cache"), |_, _| Ok(())).unwrap_err();
+        assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
     }
 
     /// `hh.exe` exits 0 on a file that is not compiled help and writes nothing; that must come
@@ -427,7 +554,7 @@ mod decompile {
         fs::write(&bad, "not compiled help").unwrap();
         let err = decompile_help(&bad, &dir.join("cache dir")).unwrap_err();
         assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
-        assert_eq!(fs::read_dir(dir.join("cache dir")).unwrap().count(), 0);
+        assert_eq!(folders(&dir.join("cache dir")), 0);
     }
 
     #[cfg(not(windows))]
@@ -549,5 +676,46 @@ mod programs {
     #[test]
     fn a_missing_folder_is_an_error() {
         assert!(read_sample_programs(&scratch("programs-missing").join("nope")).is_err());
+    }
+
+    /// A pipe named like a source file is skipped without being opened; opening it would block
+    /// for ever (no writer ever comes), so a regression hangs this test rather than failing it.
+    #[cfg(unix)]
+    #[test]
+    fn pipes_named_like_sources_are_skipped() {
+        let root = scratch("programs-fifo");
+        put(&root, "Alpha/Alpha.sln", "invented");
+        put(&root, "Alpha/Real.cs", "class Real {}");
+        let status =
+            std::process::Command::new("mkfifo").arg(root.join("Alpha/Pipe.cs")).status().unwrap();
+        assert!(status.success());
+        let set = read_sample_programs(&root).unwrap();
+        let files: Vec<&str> = set.files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(files, vec!["Real.cs"]);
+        assert_eq!(
+            set.skipped,
+            vec![SkippedSample {
+                path: "Alpha/Pipe.cs".into(),
+                reason: SampleSkipReason::NotAFile
+            }]
+        );
+
+        // The API samples reader skips it the same way.
+        let samples = scratch("samples-fifo");
+        put(&samples, "cs/Spin/Spin.cs", "class Spin {}");
+        let status = std::process::Command::new("mkfifo")
+            .arg(samples.join("cs/Spin/Pipe.cs"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let set = se_index::help::read_samples(&samples).unwrap();
+        assert_eq!(set.files.len(), 1);
+        assert_eq!(
+            set.skipped,
+            vec![SkippedSample {
+                path: "cs/Spin/Pipe.cs".into(),
+                reason: SampleSkipReason::NotAFile
+            }]
+        );
     }
 }

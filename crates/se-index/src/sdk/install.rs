@@ -3,10 +3,11 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-use super::archive::{Checker, classify, open, plan, safe_components};
-use super::layout::{HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child};
+use super::archive::{Checker, classify, open, open_regular, plan, safe_components};
+use super::layout::{HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child, child_any};
 use super::{
     MAX_ARCHIVE_ENTRIES, MAX_TOTAL_BYTES, SdkError, SourceKind, UnsafeReason, unique_path,
 };
@@ -69,6 +70,15 @@ impl InstallReport {
     }
 }
 
+/// How old a staging folder left in an SDK home must be before [`install_sources`] removes it
+/// (one hour), when no running install holds its lock.
+pub const STALE_STAGING_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Name prefix of the staging folders (and their lock files) inside an SDK home.
+const STAGING_PREFIX: &str = ".se-mcp-staging";
+/// Name prefix of the backup a replaced part is moved to while its replacement moves in.
+const BACKUP_PREFIX: &str = ".se-mcp-backup";
+
 /// Unpack or copy each source into the SDK home `home`, which is created when missing.
 ///
 /// - The SDK archive or an SDK folder: the contents of its `SDK` folder go into `home`
@@ -77,24 +87,39 @@ impl InstallReport {
 /// - A compiled help file: to `home\sesdk.chm`.
 ///
 /// Each source is first unpacked into a staging folder inside `home` with every entry checked
-/// (no absolute paths, drive prefixes, `..`, links, duplicate or case-colliding names, nothing
-/// over the caps, sizes enforced while streaming) and only then moved into place part by part,
-/// so a refused or failed source leaves the home as it was. A part already in the home is
-/// skipped unless `options.replace` is set; then the old part is moved aside, the new one moved
-/// in, and the old one deleted (put back if the move fails). Nothing is written outside `home`.
+/// (no absolute paths, drive prefixes, `..`, links, special files, duplicate or case-colliding
+/// names, nothing over the caps, sizes enforced while streaming) and only then moved into place
+/// part by part, so a refused or failed source leaves the home as it was. A part already in the
+/// home is skipped unless `options.replace` is set; then the old part is moved to a backup next
+/// to it, the new one moved in, and the backup deleted. If the new part cannot be moved in, the
+/// backup is moved back; if that fails too, the backup is left where it is and
+/// [`SdkError::RestoreFailed`] says where. A folder source that contains the home or lies inside
+/// it is refused before anything is created. Nothing is written outside `home`.
+///
+/// Staging folders left behind by an install that crashed are removed first: only folders named
+/// like this function's own staging folders, directly in `home`, older than
+/// [`STALE_STAGING_AGE`] and whose lock no running install holds.
 #[must_use]
 pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions) -> InstallReport {
+    remove_stale_staging(home, STALE_STAGING_AGE);
     let mut report = InstallReport::default();
     for source in sources {
-        let (kind, folder) = classify(source);
+        let classified = classify(source);
+        let kind = match &classified {
+            Ok((kind, _)) => kind.clone(),
+            Err(err) => SourceKind::Unknown { reason: err.to_string() },
+        };
         let mut entry = SourceReport {
             source: source.clone(),
-            kind: kind.clone(),
+            kind,
             placed: Vec::new(),
             skipped: Vec::new(),
             error: None,
         };
-        if let Err(err) = install_one(source, &kind, folder.as_deref(), home, options, &mut entry) {
+        let result = classified.and_then(|(kind, folder)| {
+            install_one(source, &kind, folder.as_deref(), home, options, &mut entry)
+        });
+        if let Err(err) = result {
             entry.error = Some(err);
         }
         report.sources.push(entry);
@@ -113,40 +138,144 @@ fn install_one(
     if let SourceKind::Unknown { reason } = kind {
         return Err(SdkError::NotRecognised { path: source.to_path_buf(), reason: reason.clone() });
     }
-    let created_home = !home.exists();
-    fs::create_dir_all(home).map_err(|e| SdkError::io(home, e))?;
     if let Some(folder) = folder {
         refuse_overlap(folder, home)?;
     }
-    let staging = unique_path(home, ".se-mcp-staging");
-    fs::create_dir(&staging).map_err(|e| SdkError::io(&staging, e))?;
+    let created_home = fs::symlink_metadata(home).is_err();
+    fs::create_dir_all(home).map_err(|e| SdkError::io(home, e))?;
+    let staging = Staging::create(home)?;
+    let dir = staging.dir.clone();
     let filled = match kind {
-        SourceKind::SdkArchive => unpack(source, Some(SDK_DIR), &staging),
-        SourceKind::SampleProgramsArchive => unpack(source, None, &staging.join(SAMPLE_PROGRAMS)),
+        SourceKind::SdkArchive => unpack(source, Some(SDK_DIR), &dir),
+        SourceKind::SampleProgramsArchive => unpack(source, None, &dir.join(SAMPLE_PROGRAMS)),
         SourceKind::SdkFolder | SourceKind::SampleProgramsFolder => {
             let from = folder.unwrap_or(source);
             let to = if *kind == SourceKind::SdkFolder {
-                staging.clone()
+                dir.clone()
             } else {
-                staging.join(SAMPLE_PROGRAMS)
+                dir.join(SAMPLE_PROGRAMS)
             };
             copy_folder(from, &to)
         }
-        SourceKind::HelpFile => copy_help_file(source, &staging.join(HELP_FILE)),
+        SourceKind::HelpFile => copy_help_file(source, &dir.join(HELP_FILE)),
         SourceKind::Unknown { .. } => Ok(()),
     };
-    let result = filled.and_then(|()| move_parts(&staging, home, options, report));
-    let _ = fs::remove_dir_all(&staging);
+    let result =
+        filled.and_then(|()| move_parts(&dir, home, options, report, &mut |a, b| fs::rename(a, b)));
+    staging.finish();
     if result.is_err() && created_home && report.placed.is_empty() {
         let _ = fs::remove_dir(home);
     }
     result
 }
 
-/// Refuse a source folder that contains the home or lies inside it.
+/// A staging folder inside the home, with a sibling lock file held while it is in use so that
+/// [`remove_stale_staging`] never removes it from under a running install.
+struct Staging {
+    dir: PathBuf,
+    lock_path: PathBuf,
+    lock: File,
+}
+
+impl Staging {
+    fn create(home: &Path) -> Result<Self, SdkError> {
+        let dir = unique_path(home, STAGING_PREFIX);
+        let lock_path = lock_path_for(&dir);
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+            .map_err(|e| SdkError::io(&lock_path, e))?;
+        if let Err(e) = lock.lock().and_then(|()| fs::create_dir(&dir)) {
+            drop(lock);
+            let _ = fs::remove_file(&lock_path);
+            return Err(SdkError::io(&dir, e));
+        }
+        Ok(Self { dir, lock_path, lock })
+    }
+
+    /// Remove the folder, then release and remove the lock.
+    fn finish(self) {
+        let _ = fs::remove_dir_all(&self.dir);
+        drop(self.lock);
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+/// The lock file of a staging folder: the folder's name plus `.lock`, next to it.
+fn lock_path_for(dir: &Path) -> PathBuf {
+    let mut name = dir.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".lock");
+    dir.with_file_name(name)
+}
+
+/// Remove staging folders a crashed install left directly in `home`: only folders named with
+/// [`STAGING_PREFIX`] (never links), last modified at least `max_age` ago (the lock file's time
+/// when there is one, else the folder's), and whose lock can be taken right away. Orphaned lock
+/// files of the same age go too. Best effort: anything that cannot be listed, read, locked or
+/// removed is left alone.
+pub(crate) fn remove_stale_staging(home: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    let old_enough = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|time| SystemTime::now().duration_since(time).ok())
+            .is_some_and(|age| age >= max_age)
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(STAGING_PREFIX) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() && !kind.is_symlink() {
+            let lock_path = lock_path_for(&path);
+            let has_lock = fs::symlink_metadata(&lock_path).is_ok_and(|m| m.is_file());
+            if !old_enough(if has_lock { &lock_path } else { &path }) {
+                continue;
+            }
+            if !has_lock {
+                let _ = fs::remove_dir_all(&path);
+                continue;
+            }
+            let Ok(lock) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+                continue;
+            };
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            let _ = fs::remove_dir_all(&path);
+            drop(lock);
+            let _ = fs::remove_file(&lock_path);
+        } else if kind.is_file() && name.ends_with(".lock") {
+            let dir = path.with_file_name(name.trim_end_matches(".lock"));
+            if fs::symlink_metadata(&dir).is_ok() || !old_enough(&path) {
+                continue;
+            }
+            let Ok(lock) = OpenOptions::new().read(true).write(true).open(&path) else {
+                continue;
+            };
+            if lock.try_lock().is_ok() {
+                drop(lock);
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Refuse a source folder that contains the home or lies inside it. The home may not exist yet:
+/// it is resolved through its nearest existing ancestor, so nothing is created before the check.
 fn refuse_overlap(folder: &Path, home: &Path) -> Result<(), SdkError> {
     let a = fs::canonicalize(folder).map_err(|e| SdkError::io(folder, e))?;
-    let b = fs::canonicalize(home).map_err(|e| SdkError::io(home, e))?;
+    let b = resolve(home)?;
     if a.starts_with(&b) || b.starts_with(&a) {
         return Err(SdkError::Overlap {
             source_path: folder.to_path_buf(),
@@ -156,12 +285,44 @@ fn refuse_overlap(folder: &Path, home: &Path) -> Result<(), SdkError> {
     Ok(())
 }
 
-/// Move each top-level item of `staging` into `home`.
+/// `path` with its longest existing prefix canonicalised and the missing rest applied lexically
+/// (`.` dropped, `..` going up).
+fn resolve(path: &Path) -> Result<PathBuf, SdkError> {
+    let parts: Vec<Component<'_>> = path.components().collect();
+    for keep in (0..=parts.len()).rev() {
+        let (Some(existing), Some(rest)) = (parts.get(..keep), parts.get(keep..)) else {
+            continue;
+        };
+        let prefix: PathBuf = existing.iter().collect();
+        let prefix = if prefix.as_os_str().is_empty() { PathBuf::from(".") } else { prefix };
+        match fs::canonicalize(&prefix) {
+            Ok(mut real) => {
+                for part in rest {
+                    match part {
+                        Component::ParentDir => {
+                            real.pop();
+                        }
+                        Component::Normal(name) => real.push(name),
+                        Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+                    }
+                }
+                return Ok(real);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(SdkError::io(&prefix, e)),
+        }
+    }
+    Err(SdkError::io(path, io::Error::from(io::ErrorKind::NotFound)))
+}
+
+/// Move each top-level item of `staging` into `home` with `mover` (a rename; injected so tests
+/// can make it fail).
 fn move_parts(
     staging: &Path,
     home: &Path,
     options: InstallOptions,
     report: &mut SourceReport,
+    mover: &mut dyn FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), SdkError> {
     let mut names: Vec<String> = fs::read_dir(staging)
         .map_err(|e| SdkError::io(staging, e))?
@@ -172,21 +333,26 @@ fn move_parts(
     for name in names {
         let new = staging.join(&name);
         let target = home.join(&name);
-        match existing(home, &name) {
+        match existing(home, &name)? {
             Some(old) if !options.replace => {
                 report.skipped.push(SkippedPart { name, existing: old });
             }
             Some(old) => {
-                let aside = unique_path(staging, ".old");
-                fs::rename(&old, &aside).map_err(|e| SdkError::io(&old, e))?;
-                if let Err(e) = fs::rename(&new, &target) {
-                    let _ = fs::rename(&aside, &old);
-                    return Err(SdkError::io(&target, e));
+                let backup = unique_path(home, &format!("{BACKUP_PREFIX}-{name}"));
+                mover(&old, &backup).map_err(|e| SdkError::io(&old, e))?;
+                if let Err(cause) = mover(&new, &target) {
+                    return match mover(&backup, &old) {
+                        Ok(()) => Err(SdkError::io(&target, cause)),
+                        Err(restore) => {
+                            Err(SdkError::RestoreFailed { part: old, backup, cause, restore })
+                        }
+                    };
                 }
+                remove_any(&backup);
                 report.placed.push(PlacedPart { name, path: target, replaced: true });
             }
             None => {
-                fs::rename(&new, &target).map_err(|e| SdkError::io(&target, e))?;
+                mover(&new, &target).map_err(|e| SdkError::io(&target, e))?;
                 report.placed.push(PlacedPart { name, path: target, replaced: false });
             }
         }
@@ -194,20 +360,34 @@ fn move_parts(
     Ok(())
 }
 
+/// Remove a file, link or folder (links not followed); best effort.
+fn remove_any(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            let _ = fs::remove_dir_all(path);
+        }
+        Ok(_) => {
+            let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
+        }
+        Err(_) => {}
+    }
+}
+
 /// The entry of `dir` called `name`, ignoring ASCII case, of any kind (links not followed), with
-/// its name as it is on disk.
-fn existing(dir: &Path, name: &str) -> Option<PathBuf> {
-    let mut found: Vec<(bool, PathBuf)> = fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let file_name = e.file_name();
-            let file_name = file_name.to_string_lossy();
-            file_name.eq_ignore_ascii_case(name).then(|| (file_name != name, e.path()))
-        })
-        .collect();
+/// its name as it is on disk (an exact-case match first). A listing that fails is an error, never
+/// "absent": only a complete listing without a match means the part is not there.
+fn existing(dir: &Path, name: &str) -> Result<Option<PathBuf>, SdkError> {
+    let mut found: Vec<(bool, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| SdkError::io(dir, e))? {
+        let entry = entry.map_err(|e| SdkError::io(dir, e))?;
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        if file_name.eq_ignore_ascii_case(name) {
+            found.push((file_name != name, entry.path()));
+        }
+    }
     found.sort();
-    found.into_iter().next().map(|(_, path)| path)
+    Ok(found.into_iter().next().map(|(_, path)| path))
 }
 
 /// Create the folders `parts` below `root`, refusing to go through a link, junction or file.
@@ -340,7 +520,7 @@ fn copy_help_file(source: &Path, target: &Path) -> Result<(), SdkError> {
     let size = fs::metadata(source).map_err(|e| SdkError::io(source, e))?.len();
     let parts = vec![HELP_FILE.to_owned()];
     checker.add(HELP_FILE, &parts, false, size)?;
-    let file = File::open(source).map_err(|e| SdkError::io(source, e))?;
+    let file = open_regular(source)?;
     let root = target.parent().unwrap_or(target);
     Sink::new(source, root, SdkError::io).file(HELP_FILE, &parts, size, file)
 }
@@ -364,6 +544,15 @@ fn copy_folder(source: &Path, target: &Path) -> Result<(), SdkError> {
         if entry.is_dir {
             ensure_dirs(target, &entry.parts)?;
             continue;
+        }
+        // Checked again right before opening: a file swapped for a pipe since the walk would block.
+        let is_file = fs::symlink_metadata(&entry.path).is_ok_and(|m| m.file_type().is_file());
+        if !is_file {
+            return Err(SdkError::UnsafeEntry {
+                path: source.to_path_buf(),
+                entry: entry.rel,
+                reason: UnsafeReason::SpecialFile,
+            });
         }
         let file = File::open(&entry.path).map_err(|e| SdkError::io(&entry.path, e))?;
         sink.file(&entry.rel, &entry.parts, entry.size, file)?;
@@ -406,6 +595,9 @@ fn walk_folder(source: &Path) -> Result<Vec<FolderEntry>, SdkError> {
             if kind.is_symlink() {
                 return Err(refuse(&rel, UnsafeReason::Link));
             }
+            if !kind.is_dir() && !kind.is_file() {
+                return Err(refuse(&rel, UnsafeReason::SpecialFile));
+            }
             let parts = safe_components(&rel).map_err(|reason| refuse(&rel, reason))?;
             let is_dir = kind.is_dir();
             let size = if is_dir {
@@ -446,6 +638,12 @@ pub enum HomeReason {
         /// The folder that was tested.
         tested: PathBuf,
     },
+    /// Something that is not a folder (a file, or a link to nothing) already has the name
+    /// `<install root>\SDK`, so the per-user fallback is used.
+    InstallSdkOccupied {
+        /// What occupies the name.
+        path: PathBuf,
+    },
     /// No install root was given, so the per-user fallback is used.
     NoInstallRoot,
 }
@@ -478,6 +676,9 @@ pub fn choose_home_with(
             }
         }
         None => {
+            if let Some(path) = child_any(root, SDK_DIR) {
+                return fallback(HomeReason::InstallSdkOccupied { path });
+            }
             if root.is_dir() && writable(root) {
                 HomeChoice { path: root.join(SDK_DIR), reason: HomeReason::InstallRootWritable }
             } else {
@@ -497,5 +698,135 @@ fn probe_writable(dir: &Path) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh scratch folder in the system temp folder.
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("se-index-install-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn report() -> SourceReport {
+        SourceReport {
+            source: PathBuf::from("source"),
+            kind: SourceKind::HelpFile,
+            placed: Vec::new(),
+            skipped: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// A home with an original help file and a staging folder holding its replacement.
+    fn setup(name: &str) -> (PathBuf, PathBuf) {
+        let home = scratch(name);
+        fs::write(home.join("sesdk.chm"), "original").unwrap();
+        let staging = home.join(".se-mcp-staging-test");
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("sesdk.chm"), "replacement").unwrap();
+        (home, staging)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_backup_and_says_where() {
+        let (home, staging) = setup("restore-fails");
+        let mut calls = 0u32;
+        // The first move (original to backup) works; moving the replacement in and moving the
+        // backup back both fail.
+        let mut mover = |from: &Path, to: &Path| {
+            calls = calls.saturating_add(1);
+            if calls == 1 { fs::rename(from, to) } else { Err(io::Error::other("injected")) }
+        };
+        let options = InstallOptions { replace: true };
+        let err = move_parts(&staging, &home, options, &mut report(), &mut mover).unwrap_err();
+        let SdkError::RestoreFailed { part, backup, cause, restore } = err else {
+            panic!("expected RestoreFailed, got {err:?}");
+        };
+        assert_eq!(part, home.join("sesdk.chm"));
+        assert_eq!(backup.parent(), Some(home.as_path()));
+        let backup_name = backup.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(backup_name.starts_with(".se-mcp-backup-sesdk.chm-"), "{backup_name}");
+        assert_eq!(cause.to_string(), "injected");
+        assert_eq!(restore.to_string(), "injected");
+        // The caller then removes its staging folder; the backup is outside it and survives.
+        fs::remove_dir_all(&staging).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), "original");
+        assert_eq!(names(&home), vec![backup_name]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_failed_move_puts_the_original_back() {
+        let (home, staging) = setup("move-fails");
+        let mut calls = 0u32;
+        // Only moving the replacement in fails.
+        let mut mover = |from: &Path, to: &Path| {
+            calls = calls.saturating_add(1);
+            if calls == 2 { Err(io::Error::other("injected")) } else { fs::rename(from, to) }
+        };
+        let options = InstallOptions { replace: true };
+        let err = move_parts(&staging, &home, options, &mut report(), &mut mover).unwrap_err();
+        assert!(matches!(&err, SdkError::Io { path, .. } if *path == home.join("sesdk.chm")));
+        assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "original");
+        assert_eq!(names(&home), vec![".se-mcp-staging-test", "sesdk.chm"]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_successful_replace_leaves_no_backup() {
+        let (home, staging) = setup("replace-works");
+        let mut report = report();
+        let options = InstallOptions { replace: true };
+        move_parts(&staging, &home, options, &mut report, &mut |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "replacement");
+        assert_eq!(names(&home), vec![".se-mcp-staging-test", "sesdk.chm"]);
+        assert_eq!(
+            report.placed,
+            vec![PlacedPart {
+                name: "sesdk.chm".into(),
+                path: home.join("sesdk.chm"),
+                replaced: true
+            }]
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn an_old_staging_folder_without_a_lock_is_removed() {
+        let home = scratch("stale-no-lock");
+        fs::create_dir(home.join(".se-mcp-staging-9-9-9")).unwrap();
+        fs::create_dir(home.join("Advanced")).unwrap();
+        // Too young for the real age: kept.
+        remove_stale_staging(&home, STALE_STAGING_AGE);
+        assert_eq!(names(&home), vec![".se-mcp-staging-9-9-9", "Advanced"]);
+        // Any age counts as old with a zero limit: removed, and nothing else.
+        remove_stale_staging(&home, Duration::ZERO);
+        assert_eq!(names(&home), vec!["Advanced"]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn resolve_goes_through_the_nearest_existing_folder() {
+        let base = scratch("resolve");
+        let real = fs::canonicalize(&base).unwrap();
+        assert_eq!(resolve(&base.join("a").join("b")).unwrap(), real.join("a").join("b"));
+        assert_eq!(resolve(&base.join("a").join("..").join("c")).unwrap(), real.join("c"));
+        fs::remove_dir_all(&base).unwrap();
     }
 }

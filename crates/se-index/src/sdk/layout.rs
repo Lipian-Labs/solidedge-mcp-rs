@@ -299,7 +299,7 @@ impl SdkHome {
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("chm"));
-            let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let parent = parent_or_dot(path);
             if is_chm { (parent, Some(path.to_path_buf())) } else { (path.to_path_buf(), None) }
         } else if path.is_dir() && !holds_any_part(path) {
             match child(path, SDK_DIR, Kind::Dir) {
@@ -330,6 +330,14 @@ impl SdkHome {
         let parts =
             SdkPart::ALL.iter().map(|&part| PartStatus { part, path: found(part) }).collect();
         SdkStatus { home, parts }
+    }
+}
+
+/// The folder `path` is in; `.` for a bare file name, whose parent is empty.
+fn parent_or_dot(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
     }
 }
 
@@ -405,4 +413,34 @@ pub(crate) fn child(dir: &Path, name: &str, kind: Kind) -> Option<PathBuf> {
     // An exact-case match first, then by path.
     found.sort();
     found.into_iter().next().map(|(_, path)| path)
+}
+
+/// The entry of `dir` called `name` (ignoring ASCII case) of any kind, links not followed. When
+/// `dir` cannot be listed, only the exact name is looked at.
+pub(crate) fn child_any(dir: &Path, name: &str) -> Option<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        let exact = dir.join(name);
+        return fs::symlink_metadata(&exact).is_ok().then_some(exact);
+    };
+    let mut found: Vec<(bool, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let file_name = e.file_name();
+            let file_name = file_name.to_string_lossy();
+            file_name.eq_ignore_ascii_case(name).then(|| (file_name != name, e.path()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next().map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_file_name_lives_in_the_current_folder() {
+        assert_eq!(parent_or_dot(Path::new("sesdk.chm")), PathBuf::from("."));
+        assert_eq!(parent_or_dot(Path::new("sdk/sesdk.chm")), PathBuf::from("sdk"));
+    }
 }
