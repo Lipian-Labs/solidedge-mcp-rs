@@ -83,10 +83,16 @@ jobs:
         run: bash scripts/check-spdx.sh
       - name: No Siemens-owned material tracked
         run: bash scripts/check-no-siemens.sh
-      - name: cargo deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # A prebuilt binary, not the Docker-based action: that one pulls its image from Docker Hub on
+      # every run and fails whenever the shared runner's address is rate-limited there.
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny
+      - name: cargo deny
+        run: cargo deny check
 
   rust:
     name: Tests (${{ matrix.os }})
