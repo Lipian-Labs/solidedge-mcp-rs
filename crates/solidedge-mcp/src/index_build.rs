@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! `index build`: read the signatures (type libraries, or IDL files), optionally add an extracted
+//! help folder and samples, and write the index; plus the human-readable reports of `index build`
+//! and `index stats`.
+//!
+//! The build is atomic: [`IndexBuilder`] writes a temporary file next to the target and renames it
+//! over the target only when everything succeeded, so a failed build leaves an existing index as
+//! it was.
+//!
+//! # Provenance
+//!
+//! The index records where it came from in its `meta` table: the source kind (`type libraries` or
+//! `idl`), the tool version, the build time (UTC, RFC 3339), and the full path of the signature
+//! source and of the help folder ([`META_SOURCE_PATH`], [`META_HELP_PATH`]). The index is local to
+//! the user and never shared, so full paths are kept there for `index stats`; the MCP tools never
+//! print metadata or paths.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use se_index::db::{
+    BuildReport, DbError, IndexBuilder, IndexStats, META_BUILT_AT, META_SOURCE_KIND,
+    META_TOOL_VERSION, UnmatchReason,
+};
+use se_index::help::{
+    HelpError, PageKind, PageOutcome, list_pages, read_page, read_samples, read_toc,
+};
+use se_index::idl::{Library, ParseOptions, parse_idl_file};
+
+use crate::paths::{HelpSources, last_component};
+
+/// Metadata key: the full path the signatures were read from (local to the user).
+pub const META_SOURCE_PATH: &str = "source_path";
+/// Metadata key: the full path of the extracted help folder, when one was added.
+pub const META_HELP_PATH: &str = "help_path";
+/// Metadata key: the full path of the samples folder, when one was added.
+pub const META_SAMPLES_PATH: &str = "samples_path";
+/// `source_kind` for type libraries.
+pub const SOURCE_TYPE_LIBRARIES: &str = "type libraries";
+/// `source_kind` for IDL files.
+pub const SOURCE_IDL: &str = "idl";
+
+/// The line printed when no help was added.
+pub const NO_HELP_NOTE: &str = "No help was added: remarks, examples, guides and samples are \
+    unavailable; signatures and one-line descriptions work. To add them, rebuild with --sdk \
+    <extracted help folder> (or set SE_MCP_SDK).";
+
+/// Where the signatures come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignatureSource {
+    /// The type libraries of an installation's `Program` folder (Windows only).
+    TypeLibraries {
+        /// The `Program` folder.
+        program: PathBuf,
+    },
+    /// The `*.idl` files directly in a folder (developer option, every platform).
+    Idl {
+        /// The folder.
+        dir: PathBuf,
+    },
+}
+
+/// Everything a build needs, resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildPlan {
+    /// The index file to write.
+    pub index: PathBuf,
+    /// The signatures.
+    pub signatures: SignatureSource,
+    /// The optional help enrichment.
+    pub help: Option<HelpSources>,
+}
+
+/// A library that was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryRead {
+    /// The file name it came from (last path component only).
+    pub file: String,
+    /// The library name.
+    pub name: String,
+    /// How many types it defines.
+    pub types: usize,
+}
+
+/// A file that was left out, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    /// The file name (last path component only).
+    pub file: String,
+    /// Why.
+    pub reason: String,
+}
+
+/// What the help step read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HelpSummary {
+    /// Help pages parsed and added.
+    pub pages: usize,
+    /// Help pages that could not be read or parsed.
+    pub pages_skipped: Vec<Skipped>,
+    /// Entries of the table of contents, when one was read.
+    pub toc_entries: Option<usize>,
+    /// Sample files added.
+    pub samples: usize,
+    /// Sample files or folders left out (build output, generated files, unreadable).
+    pub samples_skipped: usize,
+}
+
+/// What a build did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuildSummary {
+    /// `type libraries` or `idl`.
+    pub source_kind: &'static str,
+    /// Libraries read, in order.
+    pub libraries: Vec<LibraryRead>,
+    /// Files left out.
+    pub skipped: Vec<Skipped>,
+    /// Constructs the IDL parser skipped, in all files.
+    pub idl_diagnostics: usize,
+    /// The help step, when help was given.
+    pub help: Option<HelpSummary>,
+    /// The builder's report.
+    pub report: BuildReport,
+    /// The index written.
+    pub index: PathBuf,
+    /// Its size in bytes.
+    pub index_bytes: u64,
+    /// The whole build, reading included.
+    pub elapsed: Duration,
+}
+
+/// Why a build failed. An existing index is left untouched in every case.
+#[derive(Debug)]
+pub enum BuildError {
+    /// Type libraries can only be read on Windows.
+    TypeLibrariesNeedWindows,
+    /// A folder could not be listed.
+    ListFolder {
+        /// The folder.
+        path: PathBuf,
+        /// What went wrong.
+        reason: String,
+    },
+    /// The folder holds no signature files.
+    NoSignatureFiles {
+        /// The folder.
+        path: PathBuf,
+        /// What was looked for.
+        what: &'static str,
+    },
+    /// Every signature file failed to read.
+    NoLibraryRead {
+        /// The files that failed, with the reasons.
+        skipped: Vec<Skipped>,
+    },
+    /// The folder for the index could not be created.
+    CreateDir {
+        /// The folder.
+        path: PathBuf,
+        /// The cause.
+        source: std::io::Error,
+    },
+    /// Help files could not be read.
+    Help(HelpError),
+    /// The index could not be written.
+    Db(DbError),
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TypeLibrariesNeedWindows => f.write_str(
+                "reading type libraries needs Windows with Solid Edge installed; on other \
+                 platforms build from IDL files with --idl <folder> (a developer option)",
+            ),
+            Self::ListFolder { path, reason } => {
+                write!(f, "cannot list {}: {reason}", path.display())
+            }
+            Self::NoSignatureFiles { path, what } => {
+                write!(f, "no {what} found in {}", path.display())
+            }
+            Self::NoLibraryRead { skipped } => {
+                write!(f, "none of the {} signature files could be read", skipped.len())?;
+                for s in skipped.iter().take(5) {
+                    write!(f, "; {}: {}", s.file, s.reason)?;
+                }
+                Ok(())
+            }
+            Self::CreateDir { path, source } => {
+                write!(f, "cannot create {}: {source}", path.display())
+            }
+            Self::Help(err) => write!(f, "reading the help failed: {err}"),
+            Self::Db(err) => write!(f, "writing the index failed: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CreateDir { source, .. } => Some(source),
+            Self::Help(err) => Some(err),
+            Self::Db(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<DbError> for BuildError {
+    fn from(err: DbError) -> Self {
+        Self::Db(err)
+    }
+}
+
+/// The libraries read and the files skipped.
+struct Signatures {
+    libraries: Vec<(String, Library)>,
+    skipped: Vec<Skipped>,
+    diagnostics: usize,
+}
+
+/// Run a build. `progress` receives one line at a time (the caller sends it to stderr or drops
+/// it).
+///
+/// # Errors
+///
+/// [`BuildError`]; an existing index is left as it was.
+pub fn build(plan: &BuildPlan, progress: &mut dyn FnMut(&str)) -> Result<BuildSummary, BuildError> {
+    let started = Instant::now();
+    let (source_kind, source_path, signatures) = match &plan.signatures {
+        SignatureSource::Idl { dir } => (SOURCE_IDL, dir, read_idl_dir(dir, progress)?),
+        SignatureSource::TypeLibraries { program } => {
+            (SOURCE_TYPE_LIBRARIES, program, read_type_libraries(program, progress)?)
+        }
+    };
+    let Signatures { libraries, mut skipped, diagnostics } = signatures;
+    let libraries = dedupe(libraries, &mut skipped);
+    if libraries.is_empty() {
+        return Err(BuildError::NoLibraryRead { skipped });
+    }
+
+    if let Some(parent) = plan.index.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|source| BuildError::CreateDir { path: parent.to_path_buf(), source })?;
+    }
+    progress(&format!("writing the index to {}", plan.index.display()));
+    let mut builder = IndexBuilder::create(&plan.index)?;
+    let mut read = Vec::with_capacity(libraries.len());
+    for (file, library) in &libraries {
+        builder.add_library(library)?;
+        read.push(LibraryRead {
+            file: file.clone(),
+            name: library.name.clone(),
+            types: library.types.len(),
+        });
+    }
+    builder.set_meta(META_SOURCE_KIND, source_kind)?;
+    builder.set_meta(META_SOURCE_PATH, &source_path.display().to_string())?;
+    builder.set_meta(META_TOOL_VERSION, env!("CARGO_PKG_VERSION"))?;
+    builder.set_meta(META_BUILT_AT, &rfc3339_utc(SystemTime::now()))?;
+
+    let help = add_help(
+        &mut builder,
+        plan.help.as_ref().and_then(|h| h.pages.as_deref()),
+        plan.help.as_ref().and_then(|h| h.contents.as_deref()),
+        plan.help.as_ref().and_then(|h| h.samples.as_deref()),
+        progress,
+    )?;
+
+    progress("linking help to signatures and building the search index");
+    let report = builder.finish()?;
+    let index_bytes = fs::metadata(&plan.index).map_or(0, |m| m.len());
+    Ok(BuildSummary {
+        source_kind,
+        libraries: read,
+        skipped,
+        idl_diagnostics: diagnostics,
+        help,
+        report,
+        index: plan.index.clone(),
+        index_bytes,
+        elapsed: started.elapsed(),
+    })
+}
+
+/// Drop libraries that are the same library (name, uuid and version) as an earlier one, which
+/// happens when a library is found both as a file and through its registration.
+fn dedupe(libraries: Vec<(String, Library)>, skipped: &mut Vec<Skipped>) -> Vec<(String, Library)> {
+    let mut seen: BTreeMap<(String, String, String), String> = BTreeMap::new();
+    let mut out = Vec::with_capacity(libraries.len());
+    for (file, library) in libraries {
+        let key = (
+            library.name.to_ascii_lowercase(),
+            library.uuid.clone().unwrap_or_default().to_ascii_lowercase(),
+            library.version.clone().unwrap_or_default(),
+        );
+        if let Some(first) = seen.get(&key) {
+            skipped.push(Skipped { file, reason: format!("the same library as {first}") });
+            continue;
+        }
+        seen.insert(key, file.clone());
+        out.push((file, library));
+    }
+    out
+}
+
+fn read_idl_dir(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Signatures, BuildError> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| BuildError::ListFolder { path: dir.to_path_buf(), reason: e.to_string() })?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("idl")))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(BuildError::NoSignatureFiles { path: dir.to_path_buf(), what: "*.idl files" });
+    }
+    let mut out = Signatures { libraries: Vec::new(), skipped: Vec::new(), diagnostics: 0 };
+    for path in &files {
+        let file = last_component(path);
+        progress(&format!("reading {file}"));
+        match parse_idl_file(path, &ParseOptions::default()) {
+            Ok(parsed) => {
+                out.diagnostics = out.diagnostics.saturating_add(parsed.diagnostics.len());
+                for library in parsed.libraries {
+                    out.libraries.push((file.clone(), library));
+                }
+            }
+            Err(err) => out.skipped.push(Skipped { file, reason: err.to_string() }),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(windows)]
+fn read_type_libraries(
+    program: &Path,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Signatures, BuildError> {
+    let files = se_com::typelib::discover_type_libraries(program, &[]).map_err(|e| {
+        BuildError::ListFolder { path: program.to_path_buf(), reason: e.to_string() }
+    })?;
+    if files.is_empty() {
+        return Err(BuildError::NoSignatureFiles {
+            path: program.to_path_buf(),
+            what: "type libraries",
+        });
+    }
+    let total = files.len();
+    let mut out = Signatures { libraries: Vec::new(), skipped: Vec::new(), diagnostics: 0 };
+    for (n, path) in files.iter().enumerate() {
+        let file = last_component(path);
+        progress(&format!("reading {file} ({}/{total})", n.saturating_add(1)));
+        match se_com::typelib::read_type_library(path) {
+            Ok(library) => out.libraries.push((file, library)),
+            Err(err) => out.skipped.push(Skipped { file, reason: err.to_string() }),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(windows))]
+fn read_type_libraries(
+    _program: &Path,
+    _progress: &mut dyn FnMut(&str),
+) -> Result<Signatures, BuildError> {
+    Err(BuildError::TypeLibrariesNeedWindows)
+}
+
+/// How often the help step reports progress, in pages.
+const PROGRESS_EVERY: usize = 2000;
+
+/// THE HELP SEAM. Adds the optional help enrichment: the extracted help pages and contents file,
+/// and the sample sources. Each part is optional; with none, nothing is added and `None` is
+/// returned.
+///
+/// Today the caller passes an already extracted help folder (`--sdk` / `SE_MCP_SDK`). Locating
+/// the SDK under the installation, unpacking its archives and decompiling its compiled help file
+/// will produce the same three paths and call this function unchanged.
+///
+/// # Errors
+///
+/// [`BuildError::Help`] when the pages folder cannot be listed or the samples folder cannot be
+/// read; a single page or sample that fails is counted and skipped instead.
+pub fn add_help(
+    builder: &mut IndexBuilder,
+    pages: Option<&Path>,
+    contents: Option<&Path>,
+    samples: Option<&Path>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Option<HelpSummary>, BuildError> {
+    if pages.is_none() && contents.is_none() && samples.is_none() {
+        return Ok(None);
+    }
+    let mut summary = HelpSummary::default();
+    if let Some(dir) = pages {
+        let builder_meta = dir.display().to_string();
+        builder.set_meta(META_HELP_PATH, &builder_meta)?;
+        let files = list_pages(dir).map_err(BuildError::Help)?;
+        let total = files.len();
+        progress(&format!("reading {total} help pages"));
+        for (n, path) in files.iter().enumerate() {
+            if n > 0 && n % PROGRESS_EVERY == 0 {
+                progress(&format!("  {n}/{total} help pages"));
+            }
+            match read_page(path) {
+                Ok(PageOutcome::Parsed(page)) => {
+                    builder.add_help_page(&page)?;
+                    summary.pages = summary.pages.saturating_add(1);
+                }
+                Ok(PageOutcome::Skipped { file_name, reason }) => {
+                    summary
+                        .pages_skipped
+                        .push(Skipped { file: file_name, reason: format!("{reason:?}") });
+                }
+                Err(err) => summary
+                    .pages_skipped
+                    .push(Skipped { file: last_component(path), reason: err.to_string() }),
+            }
+        }
+    }
+    if let Some(file) = contents {
+        progress("reading the table of contents");
+        let toc = read_toc(file).map_err(BuildError::Help)?;
+        builder.set_toc(&toc)?;
+        summary.toc_entries = Some(toc.entries.len());
+    }
+    if let Some(dir) = samples {
+        progress("reading the samples");
+        builder.set_meta(META_SAMPLES_PATH, &dir.display().to_string())?;
+        let set = read_samples(dir).map_err(BuildError::Help)?;
+        for sample in &set.files {
+            builder.add_sample(sample)?;
+        }
+        summary.samples = set.files.len();
+        summary.samples_skipped = set.skipped.len();
+    }
+    Ok(Some(summary))
+}
+
+/// `time` as `YYYY-MM-DDTHH:MM:SSZ` (UTC). Times before 1970 or past year 9999 read as the epoch.
+#[must_use]
+pub fn rfc3339_utc(time: SystemTime) -> String {
+    let secs = time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    civil(secs).unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned())
+}
+
+/// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's `civil_from_days`).
+fn civil(secs: u64) -> Option<String> {
+    let days = secs.checked_div(86_400)?;
+    let rem = secs.checked_rem(86_400)?;
+    let (hour, minute, second) =
+        (rem.checked_div(3600)?, rem.checked_rem(3600)?.checked_div(60)?, rem.checked_rem(60)?);
+    let z = days.checked_add(719_468)?;
+    let era = z.checked_div(146_097)?;
+    let doe = z.checked_sub(era.checked_mul(146_097)?)?;
+    let yoe = doe
+        .checked_sub(doe.checked_div(1460)?)?
+        .checked_add(doe.checked_div(36_524)?)?
+        .checked_sub(doe.checked_div(146_096)?)?
+        .checked_div(365)?;
+    let doy = doe.checked_sub(
+        yoe.checked_mul(365)?
+            .checked_add(yoe.checked_div(4)?)?
+            .checked_sub(yoe.checked_div(100)?)?,
+    )?;
+    let mp = doy.checked_mul(5)?.checked_add(2)?.checked_div(153)?;
+    let day =
+        doy.checked_sub(mp.checked_mul(153)?.checked_add(2)?.checked_div(5)?)?.checked_add(1)?;
+    let month = if mp < 10 { mp.checked_add(3)? } else { mp.checked_sub(9)? };
+    let year = yoe.checked_add(era.checked_mul(400)?)?.checked_add(u64::from(month <= 2))?;
+    if year > 9999 {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"))
+}
+
+/// A byte count for people: `812 KiB`, `14.2 MiB`.
+#[must_use]
+pub fn human_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    if bytes < KIB {
+        format!("{bytes} bytes")
+    } else if bytes < MIB {
+        format!("{} KiB", bytes.checked_div(KIB).unwrap_or(0))
+    } else {
+        let tenths = bytes.saturating_mul(10).checked_div(MIB).unwrap_or(0);
+        format!(
+            "{}.{} MiB",
+            tenths.checked_div(10).unwrap_or(0),
+            tenths.checked_rem(10).unwrap_or(0)
+        )
+    }
+}
+
+fn kind_name(kind: PageKind) -> &'static str {
+    match kind {
+        PageKind::Library => "library pages",
+        PageKind::Type => "type pages",
+        PageKind::Members => "member-list pages",
+        PageKind::Member => "member pages",
+        PageKind::Topic => "topic pages",
+    }
+}
+
+/// The report `index build` prints on stdout.
+#[must_use]
+pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
+    let r = &summary.report;
+    let mut lines = vec![format!("Index built from {}.", summary.source_kind)];
+    lines.push(format!("Libraries read: {}", summary.libraries.len()));
+    for lib in &summary.libraries {
+        lines.push(format!("  {} ({}): {} types", lib.name, lib.file, lib.types));
+    }
+    if !summary.skipped.is_empty() {
+        lines.push(format!("Skipped: {}", summary.skipped.len()));
+        for s in &summary.skipped {
+            lines.push(format!("  {}: {}", s.file, s.reason));
+        }
+    }
+    if summary.idl_diagnostics > 0 {
+        lines.push(format!("IDL constructs skipped by the parser: {}", summary.idl_diagnostics));
+    }
+    lines.push(format!(
+        "Types: {}  Members: {}  Parameters: {}  Enum values: {}  Constants: {}",
+        r.rows_in("types"),
+        r.rows_in("members"),
+        r.rows_in("params"),
+        r.rows_in("enum_values"),
+        r.rows_in("constants"),
+    ));
+    match &summary.help {
+        None => lines.push(NO_HELP_NOTE.to_owned()),
+        Some(help) => {
+            lines.push(format!(
+                "Help pages read: {} (skipped {})",
+                help.pages,
+                help.pages_skipped.len()
+            ));
+            for (kind, m) in &r.pages {
+                lines.push(format!(
+                    "  {}: {} matched, {} unmatched",
+                    kind_name(*kind),
+                    m.matched,
+                    m.unmatched
+                ));
+            }
+            let mut reasons: BTreeMap<UnmatchReason, u64> = BTreeMap::new();
+            for u in &r.unmatched {
+                let n = reasons.entry(u.reason).or_default();
+                *n = n.saturating_add(1);
+            }
+            if !reasons.is_empty() {
+                let text: Vec<String> =
+                    reasons.iter().map(|(reason, n)| format!("{} {n}", reason.as_str())).collect();
+                lines.push(format!(
+                    "  unmatched pages stay searchable as help-only ({})",
+                    text.join(", ")
+                ));
+            }
+            lines.push(format!("Guide topics: {}", r.rows_in("topics")));
+            match help.toc_entries {
+                Some(n) => lines.push(format!("Table of contents entries: {n}")),
+                None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
+            }
+            lines.push(format!(
+                "Samples: {} files (left out {})",
+                help.samples, help.samples_skipped
+            ));
+            if help.samples == 0 {
+                lines.push("No samples folder (API_Samples/Samples) was found.".to_owned());
+            }
+        }
+    }
+    lines.push(format!("Index: {} ({})", summary.index.display(), human_size(summary.index_bytes)));
+    lines.push(format!("Time: {:.1?}", summary.elapsed));
+    lines
+}
+
+/// The report `index stats` prints on stdout.
+#[must_use]
+pub fn stats_lines(path: &Path, size: u64, stats: &IndexStats) -> Vec<String> {
+    let mut lines = vec![
+        format!("Index: {} ({})", path.display(), human_size(size)),
+        format!("Schema version: {}", stats.schema_version),
+    ];
+    for (key, value) in &stats.meta {
+        if key != "schema_version" {
+            lines.push(format!("{key}: {value}"));
+        }
+    }
+    lines.push("Rows:".to_owned());
+    for (table, n) in &stats.rows {
+        lines.push(format!("  {table:<20} {n}"));
+    }
+    if stats.has_help {
+        lines.push(format!(
+            "Help pages: {} matched to signatures, {} help-only",
+            stats.matched_help_pages, stats.unmatched_help_pages
+        ));
+        if !stats.missing.is_empty() {
+            lines.push(format!("Missing: {}", stats.missing.join(", ")));
+        }
+    } else {
+        lines.push(NO_HELP_NOTE.to_owned());
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_dates() {
+        let at = |secs| rfc3339_utc(UNIX_EPOCH + Duration::from_secs(secs));
+        assert_eq!(at(0), "1970-01-01T00:00:00Z");
+        // 2000-02-29: a leap day in a century leap year.
+        assert_eq!(at(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(at(951_868_800), "2000-03-01T00:00:00Z");
+        // One second before 2025-01-01.
+        assert_eq!(at(1_735_689_599), "2024-12-31T23:59:59Z");
+        assert_eq!(at(1_735_689_600 + 3_723), "2025-01-01T01:02:03Z");
+        // Out of range: no date rather than a panic.
+        assert_eq!(civil(u64::MAX), None);
+        assert_eq!(civil(253_402_300_800), None);
+        assert_eq!(civil(253_402_300_799).as_deref(), Some("9999-12-31T23:59:59Z"));
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(human_size(0), "0 bytes");
+        assert_eq!(human_size(1023), "1023 bytes");
+        assert_eq!(human_size(2048), "2 KiB");
+        assert_eq!(human_size(1024 * 1024), "1.0 MiB");
+        assert_eq!(human_size(15 * 1024 * 1024 / 10 + 1), "1.5 MiB");
+    }
+
+    #[test]
+    fn duplicates_are_skipped() {
+        let lib = |name: &str, uuid: &str| Library {
+            name: name.to_owned(),
+            uuid: Some(uuid.to_owned()),
+            version: Some("1.0".to_owned()),
+            ..Library::default()
+        };
+        let mut skipped = Vec::new();
+        let kept = dedupe(
+            vec![
+                ("a.tlb".to_owned(), lib("FixtureLib", "AAAA")),
+                ("b.dll".to_owned(), lib("fixturelib", "aaaa")),
+                ("c.tlb".to_owned(), lib("FixtureLib", "BBBB")),
+            ],
+            &mut skipped,
+        );
+        let files: Vec<&str> = kept.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(files, ["a.tlb", "c.tlb"]);
+        assert_eq!(
+            skipped,
+            [Skipped { file: "b.dll".to_owned(), reason: "the same library as a.tlb".to_owned() }]
+        );
+    }
+}
