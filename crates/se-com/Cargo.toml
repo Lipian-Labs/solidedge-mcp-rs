@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "se-com"
-description = "Late-bound COM (IDispatch) access to a running Solid Edge from a dedicated STA thread. Windows only; empty elsewhere."
+description = "COM access to Solid Edge: reads the automation API from the installed type libraries, and later drives a running Solid Edge late-bound from a dedicated STA thread. Windows only; empty elsewhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,3 +12,17 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The data model the type-library reader fills (`se_index::idl`), shared with the IDL parser. Only
+# the Windows-only reader uses it, so other platforms do not build it for this crate.
+se-index = { path = "../se-index" }
+# Microsoft's Windows API bindings, MIT OR Apache-2.0. Only the OLE Automation type-library
+# interfaces, COM initialisation and the registry reads that find the installation.
+windows = { version = "0.101.0", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_Variant",
+] }
