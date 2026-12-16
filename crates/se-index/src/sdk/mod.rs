@@ -28,12 +28,19 @@
 //! caps ([`MAX_ARCHIVE_ENTRIES`], [`MAX_ENTRY_BYTES`], [`MAX_TOTAL_BYTES`]) refuse the whole source
 //! before anything is moved into the home, and writes happen only below the chosen home.
 
+mod archive;
+mod install;
 mod layout;
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+pub use archive::{SourceKind, identify_source};
+pub use install::{
+    HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, SkippedPart, SourceReport,
+    choose_home, choose_home_with, install_sources,
+};
 pub use layout::{
     PartStatus, SampleRoot, SampleRootKind, SdkHome, SdkLocation, SdkPart, SdkSource, SdkStatus,
     sample_roots,
@@ -207,6 +214,12 @@ pub enum SdkError {
         /// What was asked for.
         what: &'static str,
     },
+}
+
+impl SdkError {
+    fn io(path: &Path, source: io::Error) -> Self {
+        Self::Io { path: path.to_path_buf(), source }
+    }
 }
 
 impl fmt::Display for SdkError {
