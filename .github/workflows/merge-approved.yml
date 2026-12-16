@@ -25,12 +25,8 @@ jobs:
     if: github.event.label.name == 'merge-approved'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # issues: write is for the merge itself: GitHub closes the issues a pull request names
-    # ("Closes #N") as the account that merged it, here this token. Without it the pull request
-    # merges and its issues stay open.
     permissions:
       contents: write
-      issues: write
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
