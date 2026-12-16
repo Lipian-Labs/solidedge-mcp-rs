@@ -32,7 +32,7 @@ use std::time::Instant;
 use se_com::typelib::{discover_type_libraries, find_install_dir, read_type_library};
 use se_index::idl::{
     Coclass, Enum, Interface, InterfaceKind, Library, Member, MemberKind, ParseOptions, TypeDef,
-    parse_idl_file,
+    decode_idl_bytes, parse_idl_file,
 };
 
 const MIDL_STAMP: &str = "Created by MIDL version ";
@@ -45,9 +45,20 @@ fn sdk_root() -> Option<PathBuf> {
     root.is_dir().then_some(root)
 }
 
-/// The MIDL stamp in `bytes`: the printable text from [`MIDL_STAMP`] to the first quote, line
-/// break or control character.
-fn midl_stamp(bytes: &[u8]) -> Option<String> {
+/// The MIDL stamp in the decoded text of an IDL dump: the text from [`MIDL_STAMP`] to the first
+/// quote, line break or control character. Working on decoded text means a dump saved as UTF-16
+/// (or with a byte-order mark) yields the same stamp as an ASCII one.
+fn idl_midl_stamp(text: &str) -> Option<String> {
+    let start = text.find(MIDL_STAMP)?;
+    let stamp: String =
+        text.get(start..)?.chars().take_while(|&c| !c.is_control() && c != '"').collect();
+    Some(stamp.trim().to_owned())
+}
+
+/// The MIDL stamp in the bytes of a binary type library (a `.tlb` file or a module embedding one),
+/// where the custom attribute is stored as single-byte text: the printable ASCII run from
+/// [`MIDL_STAMP`] to the first quote, line break or control byte.
+fn binary_midl_stamp(bytes: &[u8]) -> Option<String> {
     let needle = MIDL_STAMP.as_bytes();
     let start = bytes.windows(needle.len()).position(|w| w == needle)?;
     let text: Vec<u8> = bytes
@@ -366,7 +377,7 @@ fn type_libraries_match_the_sdk_idl_dumps() {
     for file in &files {
         let parsed = parse_idl_file(file, &ParseOptions::default())
             .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
-        let idl_stamp = midl_stamp(&std::fs::read(file).unwrap());
+        let idl_stamp = idl_midl_stamp(&decode_idl_bytes(&std::fs::read(file).unwrap()));
         for idl in &parsed.libraries {
             let candidates: Vec<&(PathBuf, Library)> =
                 installed.iter().filter(|(_, l)| l.name == idl.name).collect();
@@ -385,7 +396,8 @@ fn type_libraries_match_the_sdk_idl_dumps() {
                     idl.name, idl.uuid, idl.version, tlb.uuid, tlb.version
                 );
             }
-            let tlb_stamp = std::fs::read(library_file(path)).ok().and_then(|b| midl_stamp(&b));
+            let tlb_stamp =
+                std::fs::read(library_file(path)).ok().and_then(|b| binary_midl_stamp(&b));
             let same = idl_stamp.is_some() && idl_stamp == tlb_stamp;
             builds.push(format!(
                 "{}: {} (idl {:?} / installed {:?})",
@@ -425,4 +437,24 @@ fn type_libraries_match_the_sdk_idl_dumps() {
     }
     assert!(unmatched.is_empty(), "{} IDL libraries have no installed library", unmatched.len());
     assert_eq!(same_build.total(), 0, "a library from the same build differs from its IDL dump");
+}
+
+/// Synthetic stamp text; runs everywhere on Windows, needs no Siemens files.
+#[test]
+fn midl_stamp_is_found_in_decoded_utf16_and_in_binary_bytes() {
+    let ascii = "custom(0, \"Created by MIDL version 1.2.3 at Thu Jan 01 00:00:00 1970\r\n\")";
+    let expected = Some("Created by MIDL version 1.2.3 at Thu Jan 01 00:00:00 1970".to_owned());
+
+    let mut utf16 = vec![0xFF, 0xFE];
+    utf16.extend(ascii.encode_utf16().flat_map(u16::to_le_bytes));
+    // Raw UTF-16 bytes hide the stamp from a byte search; the decoded text does not.
+    assert_eq!(binary_midl_stamp(&utf16), None);
+    assert_eq!(idl_midl_stamp(&decode_idl_bytes(&utf16)), expected);
+    assert_eq!(idl_midl_stamp(&decode_idl_bytes(ascii.as_bytes())), expected);
+
+    let mut binary = b"MSFT\x02\x00\x01\x00\x00\x07".to_vec();
+    binary.extend_from_slice(&ascii.as_bytes()[ascii.find("Created").unwrap()..]);
+    binary.extend_from_slice(b"\x00\x00");
+    assert_eq!(binary_midl_stamp(&binary), expected);
+    assert_eq!(idl_midl_stamp("no stamp here"), None);
 }

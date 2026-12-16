@@ -20,8 +20,9 @@ use windows::core::{BSTR, GUID, PCWSTR};
 
 use super::com::{ComApartment, FuncDesc, LibAttr, TypeAttr, VarDesc};
 use super::convert::{
-    self, Owner, RawFunc, RawParam, RawType, RawValue, format_guid, help_string, is_null_guid,
-    paramflag, typeflag, vt,
+    self, MAX_INTERFACES_PER_COCLASS, MAX_LIBRARY_STRING_BYTES, MAX_MEMBERS_PER_TYPE,
+    MAX_PARAMS_PER_MEMBER, MAX_TYPES_PER_LIBRARY, OverCap, Owner, RawFunc, RawParam, RawType,
+    RawValue, StringBudget, format_guid, help_string, is_null_guid, paramflag, typeflag, vt,
 };
 use super::error::TypeLibError;
 
@@ -49,31 +50,9 @@ struct Docs {
     help: Option<String>,
 }
 
-fn bstr_string(bstr: &BSTR) -> String {
-    String::from_utf16_lossy(bstr)
-}
-
 fn guid_text(guid: &GUID) -> Option<String> {
     let GUID { data1, data2, data3, data4 } = *guid;
     (!is_null_guid(data1, data2, data3, data4)).then(|| format_guid(data1, data2, data3, data4))
-}
-
-fn type_docs(info: &ITypeInfo, memid: i32) -> windows::core::Result<Docs> {
-    let mut name = BSTR::new();
-    let mut doc = BSTR::new();
-    let mut context = 0u32;
-    // SAFETY: every out pointer points at a live local; the BSTRs the call fills are owned and
-    // freed by their `BSTR` values.
-    unsafe {
-        info.GetDocumentation(
-            memid,
-            Some(&raw mut name),
-            Some(&raw mut doc),
-            &raw mut context,
-            None,
-        )
-    }?;
-    Ok(Docs { name: bstr_string(&name), help: help_string(bstr_string(&doc)) })
 }
 
 struct Reader<'a> {
@@ -84,6 +63,8 @@ struct Reader<'a> {
     /// The imported libraries in first-seen order, and their GUIDs.
     imports: Vec<String>,
     import_guids: HashSet<GUID>,
+    /// Every string copied out of the library is counted here.
+    budget: StringBudget,
 }
 
 impl<'a> Reader<'a> {
@@ -95,7 +76,70 @@ impl<'a> Reader<'a> {
                 source,
             })?
             .guid;
-        Ok(Self { path, lib, own_guid, imports: Vec::new(), import_guids: HashSet::new() })
+        Ok(Self {
+            path,
+            lib,
+            own_guid,
+            imports: Vec::new(),
+            import_guids: HashSet::new(),
+            budget: StringBudget::new(MAX_LIBRARY_STRING_BYTES),
+        })
+    }
+
+    fn too_large(&self, context: &dyn Fn() -> String, over: OverCap) -> TypeLibError {
+        TypeLibError::TooLarge {
+            path: self.path.to_path_buf(),
+            context: format!("{}: {}", context(), over.what),
+            size: over.size,
+            limit: over.limit,
+        }
+    }
+
+    /// Checks a count against its cap before it is looped over or allocated for.
+    fn check(
+        &self,
+        what: &'static str,
+        size: u64,
+        limit: u64,
+        context: &dyn Fn() -> String,
+    ) -> Result<(), TypeLibError> {
+        convert::within(what, size, limit).map_err(|over| self.too_large(context, over))
+    }
+
+    /// Copies a string out of COM memory (a `BSTR` derefs to its units without copying) through
+    /// the library's [`StringBudget`], which checks the caps first.
+    fn text(
+        &mut self,
+        units: &[u16],
+        context: &dyn Fn() -> String,
+    ) -> Result<String, TypeLibError> {
+        let copied = self.budget.copy(units);
+        copied.map_err(|over| self.too_large(context, over))
+    }
+
+    /// The name and help string of a type (`MEMBERID_NIL`) or of one of its members.
+    fn docs(
+        &mut self,
+        info: &ITypeInfo,
+        memid: i32,
+        context: &dyn Fn() -> String,
+    ) -> Result<Docs, TypeLibError> {
+        let mut name = BSTR::new();
+        let mut doc = BSTR::new();
+        let mut help_context = 0u32;
+        // SAFETY: every out pointer points at a live local; the BSTRs the call fills are owned and
+        // freed by their `BSTR` values.
+        unsafe {
+            info.GetDocumentation(
+                memid,
+                Some(&raw mut name),
+                Some(&raw mut doc),
+                &raw mut help_context,
+                None,
+            )
+        }
+        .map_err(self.fail(context))?;
+        Ok(Docs { name: self.text(&name, context)?, help: help_string(self.text(&doc, context)?) })
     }
 
     /// Turns a COM failure into [`TypeLibError::Read`]; `context` is only built on failure.
@@ -131,10 +175,15 @@ impl<'a> Reader<'a> {
             )
         }
         .map_err(self.fail(|| "library documentation".to_owned()))?;
+        let lib_context = || "library documentation".to_owned();
+        let lib_name = self.text(&name, &lib_context)?;
+        let lib_help = help_string(self.text(&doc, &lib_context)?);
 
         // SAFETY: `lib` is a live interface; the call only returns a count.
         let count = unsafe { self.lib.GetTypeInfoCount() };
-        let mut types = Vec::new();
+        let library = || "library".to_owned();
+        self.check("types", u64::from(count), MAX_TYPES_PER_LIBRARY, &library)?;
+        let mut types = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
         for index in 0..count {
             // SAFETY: `index` is below the count the library reported.
             let info = unsafe { self.lib.GetTypeInfo(index) }
@@ -142,20 +191,26 @@ impl<'a> Reader<'a> {
             types.push(self.type_def(index, &info)?);
         }
         Ok(Library {
-            name: bstr_string(&name),
+            name: lib_name,
             uuid: guid_text(&self.own_guid),
             version: Some(format!("{major}.{minor}")),
-            help_string: help_string(bstr_string(&doc)),
+            help_string: lib_help,
             imports: std::mem::take(&mut self.imports),
             types,
         })
     }
 
     fn type_def(&mut self, index: u32, info: &ITypeInfo) -> Result<TypeDef, TypeLibError> {
-        let docs = type_docs(info, MEMBERID_NIL).map_err(self.fail(|| format!("type {index}")))?;
+        let docs = self.docs(info, MEMBERID_NIL, &|| format!("type {index}"))?;
         let type_name = docs.name.clone();
         let where_ = |what: &str| format!("type {index} ({type_name}): {what}");
         let attr = TypeAttr::of(info).map_err(self.fail(|| where_("attributes")))?;
+        let members = u64::from(attr.cFuncs).saturating_add(u64::from(attr.cVars));
+        self.check("members", members, MAX_MEMBERS_PER_TYPE, &|| where_("type"))?;
+        let interfaces = u64::from(attr.cImplTypes);
+        self.check("implemented interfaces", interfaces, MAX_INTERFACES_PER_COCLASS, &|| {
+            where_("type")
+        })?;
         let uuid = guid_text(&attr.guid);
         let bits = attr.wTypeFlags;
         let kind = attr.typekind;
@@ -228,6 +283,8 @@ impl<'a> Reader<'a> {
         where_: &dyn Fn(&str) -> String,
     ) -> Result<TypeDef, TypeLibError> {
         let attr = TypeAttr::of(info).map_err(self.fail(|| where_("attributes")))?;
+        let members = u64::from(attr.cFuncs).saturating_add(u64::from(attr.cVars));
+        self.check("members", members, MAX_MEMBERS_PER_TYPE, &|| where_("vtable side"))?;
         let base = if attr.cImplTypes == 0 {
             None
         } else {
@@ -276,7 +333,7 @@ impl<'a> Reader<'a> {
     ) -> Result<Member, TypeLibError> {
         let context = || where_(&format!("variable {index}"));
         let desc = VarDesc::of(info, index).map_err(self.fail(context))?;
-        let docs = type_docs(info, desc.memid).map_err(self.fail(context))?;
+        let docs = self.docs(info, desc.memid, &context)?;
         let ty = self.raw_type(info, &desc.elemdescVar.tdesc, 0, &context())?;
         Ok(Member {
             name: docs.name,
@@ -298,6 +355,8 @@ impl<'a> Reader<'a> {
     ) -> Result<RawFunc, TypeLibError> {
         let context = || where_(&format!("function {index}"));
         let desc = FuncDesc::of(info, index).map_err(self.fail(context))?;
+        let declared = u64::try_from(desc.cParams).unwrap_or(0);
+        self.check("parameters", declared, MAX_PARAMS_PER_MEMBER, &context)?;
         let count = usize::try_from(desc.cParams).unwrap_or(0);
         let elems: &[ELEMDESC] = if count == 0 || desc.lprgelemdescParam.is_null() {
             &[]
@@ -314,11 +373,15 @@ impl<'a> Reader<'a> {
         unsafe { info.GetNames(desc.memid, &mut names, &raw mut got) }
             .map_err(self.fail(context))?;
         let got = usize::try_from(got).unwrap_or(0);
-        let mut filled = names.iter().take(got).map(bstr_string);
+        let mut filled = Vec::with_capacity(got.min(names.len()));
+        for bstr in names.iter().take(got) {
+            filled.push(self.text(bstr, &context)?);
+        }
+        let mut filled = filled.into_iter();
         let name = filled.next().unwrap_or_default();
         let param_names: Vec<String> = filled.collect();
         let param_names = convert::name_params(desc.invkind.0, count, &param_names);
-        let help = type_docs(info, desc.memid).map_err(self.fail(context))?.help;
+        let help = self.docs(info, desc.memid, &context)?.help;
 
         let mut params = Vec::with_capacity(count);
         for (elem, name) in elems.iter().zip(param_names) {
@@ -331,7 +394,8 @@ impl<'a> Reader<'a> {
             {
                 // SAFETY: with PARAMFLAG_FHASDEFAULT the non-null `pparamdescex` points at a
                 // PARAMDESCEX owned by the FUNCDESC, alive while `desc` is.
-                Some(raw_value(unsafe { &(*paramdesc.pparamdescex).varDefaultValue }))
+                let value = unsafe { &(*paramdesc.pparamdescex).varDefaultValue };
+                Some(raw_value(value, &mut self.budget).map_err(|o| self.too_large(&context, o))?)
             } else {
                 None
             };
@@ -360,8 +424,9 @@ impl<'a> Reader<'a> {
         for index in 0..u32::from(count) {
             let context = || where_(&format!("value {index}"));
             let desc = VarDesc::of(info, index).map_err(self.fail(context))?;
-            let docs = type_docs(info, desc.memid).map_err(self.fail(context))?;
-            let value = const_value(&desc)
+            let docs = self.docs(info, desc.memid, &context)?;
+            let value = const_value(&desc, &mut self.budget)
+                .map_err(|over| self.too_large(&context, over))?
                 .as_ref()
                 .and_then(convert::enum_value)
                 .ok_or_else(|| self.malformed(format!("{}: not an integer constant", context())))?;
@@ -380,8 +445,11 @@ impl<'a> Reader<'a> {
         for index in 0..u32::from(count) {
             let context = || where_(&format!("constant {index}"));
             let desc = VarDesc::of(info, index).map_err(self.fail(context))?;
-            let Some(value) = const_value(&desc) else { continue };
-            let docs = type_docs(info, desc.memid).map_err(self.fail(context))?;
+            let value = const_value(&desc, &mut self.budget);
+            let Some(value) = value.map_err(|over| self.too_large(&context, over))? else {
+                continue;
+            };
+            let docs = self.docs(info, desc.memid, &context)?;
             let ty = self.raw_type(info, &desc.elemdescVar.tdesc, 0, &context())?;
             let value = convert::render_value(&value)
                 .ok_or_else(|| self.malformed(format!("{}: value has no IDL form", context())))?;
@@ -433,7 +501,7 @@ impl<'a> Reader<'a> {
         // SAFETY: `href` came from this type info's descriptions.
         let target =
             unsafe { info.GetRefTypeInfo(href) }.map_err(self.fail(|| context.to_owned()))?;
-        let name = type_docs(&target, MEMBERID_NIL).map_err(self.fail(|| context.to_owned()))?.name;
+        let name = self.docs(&target, MEMBERID_NIL, &|| context.to_owned())?.name;
         self.note_import(&target);
         Ok(name)
     }
@@ -463,8 +531,8 @@ impl<'a> Reader<'a> {
             )
         }
         .ok()
-        .and_then(|path| {
-            let text = bstr_string(&path);
+        .and_then(|path| self.budget.copy(&path).ok())
+        .and_then(|text| {
             let text = text.trim_end_matches('\0');
             PathBuf::from(text).file_name().map(|f| f.to_string_lossy().into_owned())
         });
@@ -487,7 +555,8 @@ impl<'a> Reader<'a> {
                 if !ok {
                     return;
                 }
-                bstr_string(&name)
+                let Ok(name) = self.budget.copy(&name) else { return };
+                name
             }
         };
         self.imports.push(name);
@@ -547,28 +616,29 @@ impl<'a> Reader<'a> {
 }
 
 /// The value of a `VAR_CONST` variable; `None` for any other kind.
-fn const_value(desc: &VarDesc<'_>) -> Option<RawValue> {
+fn const_value(desc: &VarDesc<'_>, budget: &mut StringBudget) -> Result<Option<RawValue>, OverCap> {
     if desc.varkind != VAR_CONST {
-        return None;
+        return Ok(None);
     }
     // SAFETY: for VAR_CONST the `lpvarValue` arm of the union is in use.
     let value = unsafe { desc.Anonymous.lpvarValue };
     if value.is_null() {
-        return None;
+        return Ok(None);
     }
     // SAFETY: non-null and owned by the VARDESC, which `desc` keeps alive.
-    Some(raw_value(unsafe { &*value }))
+    raw_value(unsafe { &*value }, budget).map(Some)
 }
 
-/// Copies a constant out of a `VARIANT` without taking ownership of anything in it.
-fn raw_value(variant: &VARIANT) -> RawValue {
+/// Copies a constant out of a `VARIANT` without taking ownership of anything in it. A string goes
+/// through `budget`, which checks its length before copying it.
+fn raw_value(variant: &VARIANT, budget: &mut StringBudget) -> Result<RawValue, OverCap> {
     // SAFETY: the `Anonymous` arm of the outer union is the tagged VARIANT layout that every
     // VARIANT shares (`DECIMAL` overlays it without moving `vt`); reading `vt` is always valid.
     let tagged = unsafe { &variant.Anonymous.Anonymous };
     let value = &tagged.Anonymous;
     // SAFETY: each arm reads only the union field the `vt` tag says is in use. The BSTR is read
     // through a shared reference and not dropped: it still belongs to the variant's owner.
-    unsafe {
+    Ok(unsafe {
         match tagged.vt.0 {
             vt::EMPTY | vt::NULL => RawValue::Empty,
             vt::I1 => RawValue::Int(i64::from(value.cVal)),
@@ -582,8 +652,8 @@ fn raw_value(variant: &VARIANT) -> RawValue {
             vt::UI8 => RawValue::UInt(value.ullVal),
             vt::R4 => RawValue::Float(f64::from(value.fltVal)),
             vt::R8 => RawValue::Float(value.dblVal),
-            vt::BSTR => RawValue::Str(bstr_string(&value.bstrVal)),
+            vt::BSTR => RawValue::Str(budget.copy(&value.bstrVal)?),
             other => RawValue::Other(other),
         }
-    }
+    })
 }

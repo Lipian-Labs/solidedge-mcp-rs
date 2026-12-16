@@ -93,6 +93,78 @@ pub(crate) mod impltypeflag {
     pub(crate) const RESTRICTED: i32 = 0x4;
 }
 
+/// The longest single string copied out of a type library (a name, help string, string constant
+/// or default value), in UTF-16 code units: 64 Ki. Real help strings stay in the low thousands.
+pub const MAX_STRING_UNITS: u64 = 64 * 1024;
+
+/// The most type descriptions read from one library: 64 Ki. Real libraries hold a few thousand at
+/// most.
+pub const MAX_TYPES_PER_LIBRARY: u64 = 64 * 1024;
+
+/// The most members (functions plus variables, enum values or module constants) read from one
+/// type description: 16 Ki.
+pub const MAX_MEMBERS_PER_TYPE: u64 = 16 * 1024;
+
+/// The most parameters read for one function: 1 Ki. Automation calls use a few dozen at most.
+pub const MAX_PARAMS_PER_MEMBER: u64 = 1024;
+
+/// The most interfaces read for one coclass: 1 Ki.
+pub const MAX_INTERFACES_PER_COCLASS: u64 = 1024;
+
+/// The most string data copied out of one library, counted as UTF-16 bytes (two per code unit)
+/// over every string the reader copies: 256 MiB, far above the tens of MiB a large library needs.
+pub const MAX_LIBRARY_STRING_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A count or size over one of the caps above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OverCap {
+    /// What was counted, for example `parameters of a member`.
+    pub(crate) what: &'static str,
+    /// The size found.
+    pub(crate) size: u64,
+    /// The cap it broke.
+    pub(crate) limit: u64,
+}
+
+/// Checks a count or size against its cap before anything is read or allocated for it.
+pub(crate) fn within(what: &'static str, size: u64, limit: u64) -> Result<(), OverCap> {
+    if size > limit { Err(OverCap { what, size, limit }) } else { Ok(()) }
+}
+
+/// The running total of string data copied out of one library, against
+/// [`MAX_LIBRARY_STRING_BYTES`] (or another limit in tests).
+#[derive(Debug)]
+pub(crate) struct StringBudget {
+    used: u64,
+    limit: u64,
+}
+
+impl StringBudget {
+    /// A budget of `limit` UTF-16 bytes.
+    pub(crate) fn new(limit: u64) -> Self {
+        Self { used: 0, limit }
+    }
+
+    /// The UTF-16 bytes copied so far.
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> u64 {
+        self.used
+    }
+
+    /// Copies one string, after checking its length against [`MAX_STRING_UNITS`] and the running
+    /// total against the budget. Every string the reader copies out of COM memory goes through
+    /// here; `units` is borrowed (a `BSTR` derefs to its UTF-16 units without copying), so nothing
+    /// is copied before both checks pass. Unpaired surrogates become U+FFFD.
+    pub(crate) fn copy(&mut self, units: &[u16]) -> Result<String, OverCap> {
+        let len = u64::try_from(units.len()).unwrap_or(u64::MAX);
+        within("string length (UTF-16 units)", len, MAX_STRING_UNITS)?;
+        let total = self.used.saturating_add(len.saturating_mul(2));
+        within("string data in the library (UTF-16 bytes)", total, self.limit)?;
+        self.used = total;
+        Ok(String::from_utf16_lossy(units))
+    }
+}
+
 /// The `IUnknown` and `IDispatch` members dropped as plumbing when `restricted`, as the IDL parser
 /// does by default.
 const PLUMBING: [&str; 7] = [
@@ -431,6 +503,57 @@ mod tests {
             params,
             help: Some("Does a thing.".to_owned()),
         }
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn caps_reject_only_what_is_over_the_limit() {
+        assert_eq!(within("things", 0, 3), Ok(()));
+        assert_eq!(within("things", 3, 3), Ok(()));
+        assert_eq!(within("things", 4, 3), Err(OverCap { what: "things", size: 4, limit: 3 }));
+        assert_eq!(within("x", u64::MAX, MAX_TYPES_PER_LIBRARY).unwrap_err().size, u64::MAX);
+        // An `i16` parameter count and a `u16` member or interface count can exceed their caps.
+        assert!(within("p", u64::from(i16::MAX.unsigned_abs()), MAX_PARAMS_PER_MEMBER).is_err());
+        assert!(within("m", u64::from(u16::MAX), MAX_MEMBERS_PER_TYPE).is_err());
+        assert!(within("i", u64::from(u16::MAX), MAX_INTERFACES_PER_COCLASS).is_err());
+    }
+
+    #[test]
+    fn string_budget_copies_and_counts_utf16_bytes() {
+        let mut budget = StringBudget::new(1_000);
+        assert_eq!(budget.copy(&utf16("Gadget")).as_deref(), Ok("Gadget"));
+        assert_eq!(budget.used(), 12);
+        assert_eq!(budget.copy(&[]).as_deref(), Ok(""));
+        assert_eq!(budget.used(), 12);
+        // An unpaired surrogate is replaced, not an error.
+        assert_eq!(budget.copy(&[0x61, 0xD800]).as_deref(), Ok("a\u{FFFD}"));
+        assert_eq!(budget.used(), 16);
+    }
+
+    #[test]
+    fn string_budget_refuses_a_long_string_before_copying() {
+        let mut budget = StringBudget::new(u64::MAX);
+        let cap = usize::try_from(MAX_STRING_UNITS).unwrap();
+        assert!(budget.copy(&vec![0x41; cap]).is_ok());
+        let error = budget.copy(&vec![0x41; cap + 1]).unwrap_err();
+        assert_eq!(error.size, MAX_STRING_UNITS + 1);
+        assert_eq!(error.limit, MAX_STRING_UNITS);
+        // The refused string is not counted.
+        assert_eq!(budget.used(), MAX_STRING_UNITS * 2);
+    }
+
+    #[test]
+    fn string_budget_refuses_the_string_that_crosses_the_total() {
+        let mut budget = StringBudget::new(10);
+        assert!(budget.copy(&utf16("abcd")).is_ok());
+        let error = budget.copy(&utf16("xyz")).unwrap_err();
+        assert_eq!(error, OverCap { what: error.what, size: 14, limit: 10 });
+        assert_eq!(budget.used(), 8);
+        assert!(budget.copy(&utf16("x")).is_ok());
+        assert_eq!(budget.used(), 10);
     }
 
     #[test]

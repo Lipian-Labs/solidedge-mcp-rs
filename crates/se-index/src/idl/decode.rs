@@ -65,6 +65,14 @@ mod tests {
     }
 
     #[test]
+    fn public_decoder_reads_bom_utf8_utf16le_and_cp1252() {
+        use crate::idl::decode_idl_bytes;
+        assert_eq!(decode_idl_bytes(b"\xEF\xBB\xBFlibrary \xC3\xA9"), "library \u{e9}");
+        assert_eq!(decode_idl_bytes(b"\xFF\xFEl\x00i\x00b\x00\xE9\x00"), "lib\u{e9}");
+        assert_eq!(decode_idl_bytes(b"caf\xE9 \x93q\x94"), "caf\u{e9} \u{201C}q\u{201D}");
+    }
+
+    #[test]
     fn utf16_by_bom_and_by_zero_bytes() {
         assert_eq!(decode(b"\xFF\xFEa\x00b\x00"), "ab");
         assert_eq!(decode(b"\xFE\xFF\x00a\x00b"), "ab");

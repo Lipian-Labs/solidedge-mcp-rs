@@ -47,6 +47,10 @@ mod reader;
 
 use std::path::{Path, PathBuf};
 
+pub use convert::{
+    MAX_INTERFACES_PER_COCLASS, MAX_LIBRARY_STRING_BYTES, MAX_MEMBERS_PER_TYPE,
+    MAX_PARAMS_PER_MEMBER, MAX_STRING_UNITS, MAX_TYPES_PER_LIBRARY,
+};
 pub use error::TypeLibError;
 use se_index::idl::Library;
 
@@ -65,7 +69,8 @@ pub const INSTALL_ENV: &str = install::INSTALL_ENV;
 /// [`TypeLibError::ComInit`] when COM cannot be initialised, [`TypeLibError::Load`] when the file
 /// is missing or holds no type library, [`TypeLibError::Read`] when a description cannot be read
 /// (for example a referenced library that is not registered), and [`TypeLibError::Malformed`] when
-/// a description breaks the format's rules.
+/// a description breaks the format's rules, and [`TypeLibError::TooLarge`] when a count or string
+/// is over one of the caps (`MAX_*` in this module), which are checked before anything is copied.
 pub fn read_type_library(path: &Path) -> Result<Library, TypeLibError> {
     reader::read(path)
 }

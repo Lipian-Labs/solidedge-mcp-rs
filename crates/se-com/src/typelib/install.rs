@@ -131,18 +131,34 @@ fn reg_default_string(parent: HKEY, subkey: &str) -> Option<String> {
     None
 }
 
-/// The executable path at the start of a `LocalServer32` command line: the quoted part when it is
-/// quoted, otherwise everything up to and including `.exe`, otherwise up to the first space.
+/// The executable path at the start of a `LocalServer32` command line.
+///
+/// A quoted path is everything up to the closing quote. An unquoted one may hold spaces, so it runs
+/// to the first `.exe` (any case) that ends a token: at the end of the line or before whitespace.
+/// An `.exe` inside the path (a folder named `x.exe\`) is skipped. Without such an `.exe`, the
+/// path is the first whitespace-separated token.
 pub(crate) fn server_executable(command: &str) -> Option<PathBuf> {
     let command = command.trim();
-    let path = if let Some(rest) = command.strip_prefix('"') {
-        rest.split('"').next().unwrap_or(rest)
-    } else if let Some(end) = command.to_ascii_lowercase().find(".exe") {
-        command.get(..end.checked_add(4)?)?
-    } else {
-        command.split_whitespace().next().unwrap_or("")
+    let quoted = command.strip_prefix('"').and_then(|rest| rest.split_once('"'));
+    let path = match quoted {
+        Some((inside, _)) => inside,
+        None => {
+            let unquoted = command.strip_prefix('"').unwrap_or(command);
+            exe_prefix(unquoted).or_else(|| unquoted.split_whitespace().next()).unwrap_or("")
+        }
     };
     (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// The prefix of `command` up to and including the first `.exe` (any case) that ends a token.
+fn exe_prefix(command: &str) -> Option<&str> {
+    // ASCII lower-casing keeps every byte offset, so offsets found in `lower` index `command`.
+    let lower = command.to_ascii_lowercase();
+    lower.match_indices(".exe").find_map(|(start, suffix)| {
+        let end = start.checked_add(suffix.len())?;
+        let at_boundary = command.get(end..)?.chars().next().is_none_or(char::is_whitespace);
+        if at_boundary { command.get(..end) } else { None }
+    })
 }
 
 /// `true` for a CLSID in registry form, `{8-4-4-4-12}` hex digits.
@@ -351,28 +367,57 @@ pub(crate) fn discover_type_libraries(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Component;
+
     use super::*;
 
     #[test]
-    fn server_executable_from_command_lines() {
+    fn server_executable_table() {
+        let cases: [(&str, Option<&str>); 13] = [
+            // Short 8.3 path plus an argument, the shape the registry really holds.
+            (
+                r"C:\PROGRA~1\Vendor\APP~1\Program\Tool.exe /automation",
+                Some(r"C:\PROGRA~1\Vendor\APP~1\Program\Tool.exe"),
+            ),
+            // A folder whose name ends in `.exe` is not the executable.
+            (
+                r"D:\vendor.exe\Program\Tool.exe /automation",
+                Some(r"D:\vendor.exe\Program\Tool.exe"),
+            ),
+            (r"D:\a.exe\b.EXE\Tool.exe", Some(r"D:\a.exe\b.EXE\Tool.exe")),
+            // Quoted, with arguments, and with a quoted folder named `.exe`.
+            (
+                r#""C:\Program Files\Some App\Program\Tool.exe" /automation -x"#,
+                Some(r"C:\Program Files\Some App\Program\Tool.exe"),
+            ),
+            (r#""D:\odd.exe dir\Tool.exe" /automation"#, Some(r"D:\odd.exe dir\Tool.exe")),
+            // Unquoted with spaces.
+            (
+                r"C:\Program Files\Some App\Program\Tool.exe /automation",
+                Some(r"C:\Program Files\Some App\Program\Tool.exe"),
+            ),
+            // Trailing whitespace, tab separator.
+            ("C:\\Some App\\Tool.exe   \t ", Some(r"C:\Some App\Tool.exe")),
+            ("C:\\Some App\\Tool.exe\t/automation", Some(r"C:\Some App\Tool.exe")),
+            // Upper-case extension.
+            (
+                r"C:\Program Files\Some App\Program\Tool.EXE",
+                Some(r"C:\Program Files\Some App\Program\Tool.EXE"),
+            ),
+            // No `.exe` at all, or only inside the path: the first token.
+            (r"C:\tools\server.com -x", Some(r"C:\tools\server.com")),
+            (r"C:\tools.exe\server -x", Some(r"C:\tools.exe\server")),
+            ("   ", None),
+            (r#""""#, None),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(server_executable(command), expected.map(PathBuf::from), "{command:?}");
+        }
+        // An unterminated quote is read as an unquoted command.
         assert_eq!(
-            server_executable(r"C:\PROGRA~1\Vendor\APP~1\Program\Tool.exe /automation"),
-            Some(PathBuf::from(r"C:\PROGRA~1\Vendor\APP~1\Program\Tool.exe"))
+            server_executable(r#""C:\Some App\Tool.exe /automation"#),
+            Some(PathBuf::from(r"C:\Some App\Tool.exe"))
         );
-        assert_eq!(
-            server_executable(r#""C:\Program Files\Some App\Program\Tool.exe" /automation"#),
-            Some(PathBuf::from(r"C:\Program Files\Some App\Program\Tool.exe"))
-        );
-        assert_eq!(
-            server_executable(r"C:\Program Files\Some App\Program\Tool.EXE"),
-            Some(PathBuf::from(r"C:\Program Files\Some App\Program\Tool.EXE"))
-        );
-        assert_eq!(
-            server_executable(r"C:\tools\server.com -x"),
-            Some(PathBuf::from(r"C:\tools\server.com"))
-        );
-        assert_eq!(server_executable("   "), None);
-        assert_eq!(server_executable(r#""""#), None);
     }
 
     #[test]
@@ -435,15 +480,60 @@ mod tests {
         }
     }
 
+    /// The canonical spelling of an existing folder, worked out here without the code under test:
+    /// `std::fs::canonicalize`, then the `\\?\` prefix removed by hand.
+    fn canonical_by_hand(path: &Path) -> PathBuf {
+        let canonical = std::fs::canonicalize(path).unwrap();
+        let text = canonical.to_str().unwrap();
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+    }
+
     #[test]
     fn program_dir_accepts_the_root_or_the_program_folder() {
         let scratch = Scratch::new("program");
         let root = scratch.0.join("Install");
         let program = root.join("Program");
         std::fs::create_dir_all(&program).unwrap();
-        assert_eq!(program_dir(&root), Some(long_path(&program)));
-        assert_eq!(program_dir(&program), Some(long_path(&program)));
+        let expected = canonical_by_hand(&scratch.0).join("Install").join("Program");
+        assert_eq!(program_dir(&root), Some(expected.clone()));
+        assert_eq!(program_dir(&program), Some(expected.clone()));
+        let found = program_dir(&root).unwrap();
+        let tail: Vec<_> = found.components().rev().take(2).collect();
+        assert_eq!(
+            tail,
+            [Component::Normal("Program".as_ref()), Component::Normal("Install".as_ref())]
+        );
+        assert!(found.components().all(|c| !c.as_os_str().to_string_lossy().contains('~')));
         assert_eq!(program_dir(&root.join("missing")), None);
+    }
+
+    /// The 8.3 short form of `path`, from `GetShortPathNameW`.
+    fn short_path(path: &Path) -> PathBuf {
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let long = wide(path.to_str().unwrap());
+        let mut buffer = vec![0u16; 1024];
+        // SAFETY: `long` is NUL-terminated; the binding passes `buffer`'s length as its capacity.
+        let len = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut buffer)) };
+        let len = usize::try_from(len).unwrap();
+        assert!(len > 0 && len < buffer.len(), "GetShortPathNameW failed for {}", path.display());
+        PathBuf::from(String::from_utf16(&buffer[..len]).unwrap())
+    }
+
+    #[test]
+    fn long_path_expands_a_real_short_path() {
+        let scratch = Scratch::new("short");
+        let long = scratch.0.join("A Folder With A Long Name").join("Another Long Folder Name");
+        std::fs::create_dir_all(&long).unwrap();
+        let short = short_path(&long);
+        if short == long {
+            // 8.3 names are disabled on this volume: there is no short spelling to expand.
+            println!("8.3 names disabled for {}; nothing to expand", long.display());
+            return;
+        }
+        let expected = canonical_by_hand(&scratch.0)
+            .join("A Folder With A Long Name")
+            .join("Another Long Folder Name");
+        assert_eq!(long_path(&short), expected);
     }
 
     #[test]

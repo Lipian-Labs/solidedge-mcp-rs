@@ -26,3 +26,7 @@ windows = { version = "0.101.0", features = [
   "Win32_System_Registry",
   "Win32_System_Variant",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Tests only: `GetShortPathNameW`, to give the long-path test a real 8.3 short path.
+windows = { version = "0.101.0", features = ["Win32_Storage_FileSystem"] }

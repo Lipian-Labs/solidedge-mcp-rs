@@ -39,6 +39,19 @@ pub enum TypeLibError {
         /// What was wrong and where.
         context: String,
     },
+    /// The library holds a count or string over one of the reader's caps
+    /// ([`MAX_STRING_UNITS`](super::MAX_STRING_UNITS) and the others). Checked before anything is
+    /// read or allocated for it.
+    TooLarge {
+        /// The library file.
+        path: PathBuf,
+        /// Where in the library, and what was counted.
+        context: String,
+        /// The size found.
+        size: u64,
+        /// The cap.
+        limit: u64,
+    },
     /// A folder could not be listed.
     Io {
         /// The folder that failed.
@@ -56,7 +69,7 @@ impl TypeLibError {
             Self::ComInit { source } | Self::Load { source, .. } | Self::Read { source, .. } => {
                 Some(source.code().0)
             }
-            Self::Malformed { .. } | Self::Io { .. } => None,
+            Self::Malformed { .. } | Self::TooLarge { .. } | Self::Io { .. } => None,
         }
     }
 }
@@ -82,6 +95,11 @@ impl fmt::Display for TypeLibError {
             Self::Malformed { path, context } => {
                 write!(f, "malformed type library {}: {context}", path.display())
             }
+            Self::TooLarge { path, context, size, limit } => write!(
+                f,
+                "type library {} is over a size cap: {context} is {size}, the limit is {limit}",
+                path.display()
+            ),
             Self::Io { path, .. } => write!(f, "cannot list folder {}", path.display()),
         }
     }
@@ -94,7 +112,7 @@ impl Error for TypeLibError {
                 Some(source)
             }
             Self::Io { source, .. } => Some(source),
-            Self::Malformed { .. } => None,
+            Self::Malformed { .. } | Self::TooLarge { .. } => None,
         }
     }
 }
