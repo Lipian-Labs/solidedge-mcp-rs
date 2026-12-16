@@ -20,5 +20,6 @@ All notable changes to this project are documented in this file. The format is b
 ### Changed
 
 - CI installs a prebuilt `cargo-deny` binary and no longer uses the Docker-based action, whose image pull fails when the runner is rate-limited by Docker Hub.
+- The label-driven merge may close issues, so a merged pull request closes the issues it names.
 
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop
