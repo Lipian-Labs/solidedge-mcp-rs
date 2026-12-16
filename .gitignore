@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Siemens Solid Edge SDK (local junction, proprietary - never commit)
+/sdk
+/sdk/
+
+# Locally built API index (derived from Siemens documentation - never commit)
+/data/
+*.db
+*.db-wal
+*.db-shm
+
+# Planning notes
+/.hermes/
+
+# Rust
+/target/
+
+# .NET
+bin/
+obj/
+.vs/
+*.user
+
+# OS / editors
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/

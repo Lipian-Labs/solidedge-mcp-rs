@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# CodeRabbit settings (V2): https://docs.coderabbit.ai/reference/configuration
+# Review guidance lives as Markdown in .coderabbit/instructions/. No custom pre-merge checks: CI and
+# the branch rules gate merges.
+language: en-US
+
+reviews:
+  profile: assertive
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    # Stacked pull requests target other branches, not only develop.
+    base_branches:
+      - ".*"
+  # Labels that need judgement. Path-based ones (module:*, documentation, licence, area:ci) come
+  # from the Triage labels workflow (scripts/triage-labels.sh). CodeRabbit never adds ci-approved,
+  # merge-approved, needs-triage or priority:* labels: those are the owner's.
+  suggested_labels: true
+  auto_apply_labels: true
+  labeling_instructions:
+    - label: bug
+      instructions: Apply when the pull request fixes behaviour that was wrong (a crash, a wrong result, a failing check), not when it adds something new.
+    - label: enhancement
+      instructions: Apply when the pull request adds a tool, a command, a capability or API coverage that did not exist before.
+    - label: licence
+      instructions: Apply when the pull request changes SPDX headers, licence notices, NOTICE, the licence texts or dependency licences, even outside the usual files; also when it touches how SDK-derived data (the API index, its builder, fixtures) is handled, or anything that could bring Siemens-owned text or binaries into the repository.
+  path_filters:
+    - "!Cargo.lock"
+    - "!LICENSE-*"
+    - "!target/**"
+
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - "CONTRIBUTING.md"
+
+chat:
+  auto_reply: true

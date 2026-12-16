@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: CI
+
+# One required check, `ci`, gathers every job below. It is a commit status that the last job,
+# "CI gate", posts, not a job's own check, so it can be pending.
+# - Fast checks (format and clippy on Windows, licences, SPDX headers, the Siemens-content guard)
+#   run on every pull request push. Clippy runs on Windows because the COM code is Windows-only.
+# - Heavy checks (tests on Windows and Linux) wait for the owner's ci-approved label, so
+#   CodeRabbit reviews first and runner minutes go to changes the owner has looked at. Adding the
+#   label starts them in this same workflow; every later push runs them too. A push to develop or
+#   main, and a run started by hand, always run everything.
+# - Without ci-approved, `ci` stays pending ("waiting for ci-approved") once the fast checks pass, so
+#   a pull request can't merge on the fast checks alone. Pending, not failed: GitHub emails the owner
+#   about every failed run, and waiting for a review is not a failure.
+# - GitHub can't filter label events by label name, so adding or removing any other label
+#   (merge-approved, CodeRabbit's, the triage ones) starts a run whose jobs all skip. It gets a
+#   concurrency group of its own so it never cancels the real run, and it posts nothing: the commit's
+#   `ci` status stays what the real run set.
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    # unlabeled: removing ci-approved reruns the fast checks and puts ci back to pending.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push or ci-approved replaces a pull request's running CI; another label's run is alone.
+  group: ci-${{ github.event_name == 'pull_request' && 'pull-request' || 'branch' }}-${{ github.ref }}${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved' && format('-ignored-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  start:
+    # Every real run marks `ci` pending first, so a commit never keeps an earlier result while
+    # this run decides: above all after ci-approved is removed, when an old success could
+    # otherwise let auto-merge go ahead.
+    name: Mark ci pending
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Post ci as pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=ci \
+            -f description="Checks are running" -f target_url="$RUN_URL" > /dev/null
+
+  checks:
+    name: Format and clippy (fast, Windows)
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  licences:
+    name: Licences, SPDX headers and Siemens content
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: SPDX header on every source file
+        run: bash scripts/check-spdx.sh
+      - name: No Siemens-owned material tracked
+        run: bash scripts/check-no-siemens.sh
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  rust:
+    name: Tests (${{ matrix.os }})
+    if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # On Linux this also proves se-com still compiles (empty) without COM.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --workspace
+
+  gate:
+    # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
+    name: CI gate
+    needs: [start, checks, licences, rust]
+    # Not on a cancelled run (a newer push or ci-approved replaced it), so it can't overwrite the
+    # newer run's status; not on a run another label started.
+    if: ${{ !cancelled() && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To post the `ci` commit status.
+      statuses: write
+    steps:
+      - name: Check every job and post ci
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          APPROVED: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # post STATE DESCRIPTION: sets this commit's `ci` status (a description holds 140 characters).
+          post() {
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$1" -f context=ci \
+              -f description="${2:0:140}" -f target_url="$RUN_URL" > /dev/null
+          }
+          result() { jq -r --arg job "$1" '.[$job].result' <<<"$NEEDS"; }
+          failed=""
+          for job in start checks licences; do
+            [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
+          done
+          if [ "$APPROVED" = true ]; then
+            for job in rust; do
+              [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
+            done
+          fi
+          if [ -n "$failed" ]; then
+            post failure "Jobs that did not pass:$failed"
+            echo "::error title=CI failed::Jobs that did not pass:$failed"
+            exit 1
+          fi
+          if [ "$APPROVED" != true ]; then
+            msg="Fast checks passed; the heavy checks wait for the ci-approved label"
+            post pending "$msg"
+            echo "$msg (add it once CodeRabbit's review is done)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          post success "Every job passed"
+          echo "Every job passed." >> "$GITHUB_STEP_SUMMARY"

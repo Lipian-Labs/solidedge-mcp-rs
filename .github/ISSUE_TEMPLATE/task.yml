@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: Task
+description: A piece of planned work from docs/plan.md.
+title: "Task: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: plan
+    attributes:
+      label: Plan section
+      description: Link to the phase or decision in docs/plan.md.
+      placeholder: https://github.com/Lipian-Labs/solidedge-mcp-rs/blob/develop/docs/plan.md#phase-1-api-index
+    validations:
+      required: true
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Crate
+      options:
+        - se-index
+        - se-com
+        - solidedge-mcp
+        - addin
+        - repository
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: What it does
+      description: The behaviour, in your own words. This becomes the spec for the pull request.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: How it will be verified
+      description: Tests with synthetic fixtures, an `#[ignore]` test against the real SDK, a manual check against a running Solid Edge.
+  - type: checkboxes
+    id: siemens
+    attributes:
+      label: Siemens content
+      options:
+        - label: No Siemens-owned files or text are added to the repository
+          required: true

@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Repository scaffold: Cargo workspace with placeholder crates `se-index`, `se-com` and `solidedge-mcp`, workspace lints, pinned toolchain, `MIT OR Apache-2.0` licence files.
+- CI with a single `ci` status gated by the `ci-approved` label, label triage, label-driven auto-merge and a follow-up CI run after label merges.
+- Repository checks: SPDX headers (`scripts/check-spdx.sh`) and a guard against Siemens-owned material (`scripts/check-no-siemens.sh`).
+- CodeRabbit configuration, issue forms, pull request template, `CONTRIBUTING.md`, `docs/plan.md` and `docs/ci.md`.
+
+[Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop

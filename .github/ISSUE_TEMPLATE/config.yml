@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+blank_issues_enabled: true
+contact_links:
+  - name: The plan (decisions, phases)
+    url: https://github.com/Lipian-Labs/solidedge-mcp-rs/blob/develop/docs/plan.md
+    about: Decisions live in docs/plan.md; issues track the work and link to it.

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "solidedge-mcp"
+description = "MCP server (stdio) for Siemens Solid Edge: API lookup from a local index and live automation over COM."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "solidedge-mcp"
+path = "src/main.rs"
+
+[lints]
+workspace = true

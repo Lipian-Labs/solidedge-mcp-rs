@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[workspace]
+resolver = "3"
+members = ["crates/se-index", "crates/se-com", "crates/solidedge-mcp"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+authors = ["The solidedge-mcp-rs contributors"]
+repository = "https://github.com/Lipian-Labs/solidedge-mcp-rs"
+publish = false
+
+[workspace.lints.rust]
+# Denied, not forbidden, so `se-com` can opt its COM modules in (see its lib.rs). `se-index` and
+# `solidedge-mcp` forbid it outright with `#![forbid(unsafe_code)]`.
+unsafe_code = "deny"
+missing_docs = "warn"
+
+# Never crash: no panicking shortcuts outside tests (clippy.toml allows them in tests).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+dbg_macro = "deny"
+# stdout carries the MCP protocol: a stray print corrupts it. Logging goes through a logger.
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
