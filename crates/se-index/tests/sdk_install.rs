@@ -246,12 +246,35 @@ mod support {
         let mut report = install_sources(&[source.to_path_buf()], home, InstallOptions::default());
         report.sources.remove(0).error.expect("the source should be refused")
     }
+
+    /// Make a named pipe with `mkfifo`.
+    #[cfg(unix)]
+    pub(crate) fn mkfifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo").arg(path).status().unwrap();
+        assert!(status.success(), "mkfifo {} failed: {status}", path.display());
+    }
+
+    /// Run `f` on its own thread and fail if it takes more than ten seconds, so a regression that
+    /// opens a pipe (which blocks for ever with no writer) fails the test instead of hanging it.
+    /// The stuck thread is left behind; the test process ends anyway.
+    #[cfg(unix)]
+    pub(crate) fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(f());
+        });
+        receive
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("blocked: something opened the pipe")
+    }
 }
 
 use support::{
     dir_entry, fake_chm, file, folder, hostile, install_error, names, programs_entries, put,
     scratch, sdk_entries, tree, write_zip,
 };
+#[cfg(unix)]
+use support::{mkfifo, within};
 
 // ---------------------------------------------------------------------------------------------
 // Recognition
@@ -916,29 +939,29 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
 }
 
 /// A pipe as a source, or inside a source folder, is refused without being opened; opening it
-/// would block for ever (no writer ever comes), so a regression hangs this test.
+/// would block for ever (no writer ever comes), so every call runs under a ten-second guard.
 #[cfg(unix)]
 #[test]
 fn pipes_are_refused_as_sources_and_inside_them() {
     let dir = scratch("fifo-sources");
     let fifo = dir.join("download.zip");
-    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    assert_eq!(identify_source(&fifo), unknown("it is not a regular file or folder"));
-    let err = install_error(&fifo, &dir.join("home"));
+    mkfifo(&fifo);
+    let source = fifo.clone();
+    let kind = within(move || identify_source(&source));
+    assert_eq!(kind, unknown("it is not a regular file or folder"));
+    let home = dir.join("home");
+    let err = within(move || install_error(&fifo, &home));
     assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
 
     let programs = dir.join("programs");
     put(&programs, "A/A.sln", "x");
     put(&programs, "B/B.sln", "x");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(programs.join("B").join("pipe.txt"))
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert_eq!(identify_source(&programs), SourceKind::SampleProgramsFolder);
-    let err = install_error(&programs, &dir.join("home"));
+    mkfifo(&programs.join("B").join("pipe.txt"));
+    let source = programs.clone();
+    let kind = within(move || identify_source(&source));
+    assert_eq!(kind, SourceKind::SampleProgramsFolder);
+    let home = dir.join("home");
+    let err = within(move || install_error(&programs, &home));
     assert_eq!(unsafe_reason(&err), Some(("B/pipe.txt", &UnsafeReason::SpecialFile)), "{err:?}");
 }
 
