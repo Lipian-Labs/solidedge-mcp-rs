@@ -13,5 +13,6 @@ All notable changes to this project are documented in this file. The format is b
 - `se-index`: IDL parser (`se_index::idl`) that reads the SDK's IDL files into typed libraries, interfaces, members, coclasses and enums, with line-numbered diagnostics for skipped constructs and a 64 MiB input cap.
 - `se-index`: help extractor (`se_index::help`) that reads the SDK's HTML help pages, table of contents and sample projects into typed data, with size caps and diagnostics instead of panics.
 - `se-index`: SQLite full-text index (`se_index::db`, `rusqlite` with bundled SQLite and FTS5): an atomic builder that merges parsed signatures with optional help pages, contents and samples, and typed read-only queries for search, types, members, enums, topics, samples and stats.
+- `se-index`: optional SDK setup (`se_index::sdk`, `zip` with deflate only): locate the SDK home and report its parts, recognise the SDK and sample-programs downloads by structure, install them through a staging folder with zip-slip, link and size checks, decompile the help file with `hh.exe` into a cached folder, and read the sample programs (`help::read_sample_programs`).
 
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop

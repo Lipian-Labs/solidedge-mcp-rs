@@ -417,6 +417,11 @@ mod decompile {
     #[cfg(windows)]
     #[test]
     fn hh_on_a_bad_file_is_an_empty_decompile() {
+        let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+        if !windows.is_some_and(|w| w.join("hh.exe").is_file()) {
+            // No help tool on this machine (some server images lack it); nothing to observe.
+            return;
+        }
         let dir = scratch("hh-bad");
         let bad = dir.join("bad file.chm");
         fs::write(&bad, "not compiled help").unwrap();
