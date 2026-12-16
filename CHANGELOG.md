@@ -16,6 +16,8 @@ All notable changes to this project are documented in this file. The format is b
 - `se-com`: type-library reader (`se_com::typelib`, Windows only) that reads the automation API from the type libraries of the local Solid Edge installation into the same model as the IDL parser, finds the installation (`SE_MCP_INSTALL` or the registry) and its libraries, including those embedded in DLLs.
 - `se-com`: the type-library reader refuses oversized metadata with `TypeLibError::TooLarge` (caps on string length, types per library, members per type, parameters per member, interfaces per coclass and total string data per library, all public `MAX_*` constants), and reads a `LocalServer32` path only up to an `.exe` that ends the program token.
 - `se-index`: `idl::decode_idl_bytes` exposes the decoder `parse_idl_file` uses (UTF-8, UTF-16 by byte-order mark or zero bytes, else Windows-1252).
+- `solidedge-mcp`: the command line `index build` (type libraries of the installation, or `--idl` files; optional extracted SDK help folder and samples with `--sdk`), `index stats` and `serve`, with exit codes 0, 1 and 2.
+- `solidedge-mcp`: an MCP server over stdio on `rmcp` with five read-only lookup tools, `se_api_search`, `se_api_type`, `se_api_member`, `se_api_enum` and `se_api_guide`, answering from the local index in compact, paged text.
 
 ### Changed
 
