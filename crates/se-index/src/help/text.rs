@@ -92,16 +92,17 @@ fn utf16(bytes: &[u8], word: fn([u8; 2]) -> u16) -> (String, bool) {
 
 /// Decode a source file that may be in any of the encodings sample code is saved in: UTF-8 (with
 /// or without a BOM), UTF-16 with a BOM, or else Windows-1252 (older Visual Basic and C++
-/// sources). `None` when the bytes do not look like text: a NUL byte outside UTF-16.
+/// sources). `None` when the bytes do not look like text: a NUL byte anywhere, unless the file
+/// starts with a UTF-16 byte-order mark (UTF-16 text is full of zero bytes).
 pub(crate) fn decode_text(bytes: &[u8]) -> Option<String> {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF])
-        || bytes.starts_with(&[0xFF, 0xFE])
-        || bytes.starts_with(&[0xFE, 0xFF])
-    {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
         return Some(decode(bytes).0);
     }
     if bytes.contains(&0) {
         return None;
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Some(decode(bytes).0);
     }
     match std::str::from_utf8(bytes) {
         Ok(text) => Some(text.to_owned()),
@@ -439,6 +440,10 @@ mod tests {
             Some("caf\u{e9} \u{201C}q\u{201D} \u{20AC}\u{81}")
         );
         assert_eq!(decode_text(b"MZ\x90\0\x03"), None);
+        // A NUL byte refuses UTF-8 input with or without a byte-order mark, but not UTF-16.
+        assert_eq!(decode_text(b"a\0b"), None);
+        assert_eq!(decode_text(b"\xEF\xBB\xBFa\0b"), None);
+        assert_eq!(decode_text(b"\xFF\xFEa\0b\0").as_deref(), Some("ab"));
     }
 
     #[test]

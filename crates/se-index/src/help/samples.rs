@@ -68,6 +68,8 @@ pub enum SampleSkipReason {
     /// The file is not text (it holds NUL bytes and no UTF-16 byte-order mark). Only
     /// [`super::read_sample_programs`] reports it.
     NotText,
+    /// Not a regular file (a pipe, socket or device named like a source file); never opened.
+    NotAFile,
 }
 
 impl SampleSkipReason {
@@ -83,6 +85,7 @@ impl SampleSkipReason {
             Self::TooLarge { .. } => "too large",
             Self::Unreadable(_) => "unreadable",
             Self::NotText => "not text",
+            Self::NotAFile => "not a regular file",
         }
     }
 }
@@ -189,6 +192,10 @@ fn walk(
             }
             let inner = project.unwrap_or((name.as_str(), path.as_path()));
             walk(root, &path, Some(inner), depth.saturating_add(1), set);
+        } else if !file_type.is_file() {
+            if SampleLanguage::from_path(&path).is_some() {
+                skip(set, &path, SampleSkipReason::NotAFile);
+            }
         } else if let Some(language) = SampleLanguage::from_path(&path) {
             let Some((project, project_dir)) = project else {
                 skip(set, &path, SampleSkipReason::OutsideProject);

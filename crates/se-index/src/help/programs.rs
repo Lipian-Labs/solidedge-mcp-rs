@@ -93,7 +93,8 @@ fn is_generated(name: &str) -> bool {
 /// `.cs`, `.vb`, `.cpp`, `.h`, `.bas`, `.frm` and `.cls` files are read; build-output and IDE
 /// folders (`bin`, `obj`, `.vs`, `Debug`, `Release`, `interops`), generated files (designer,
 /// `AssemblyInfo`, `resource.h`, `*.g.*`), files over [`MAX_SAMPLE_BYTES`], files that are not
-/// text, sources directly in `dir`, and anything unreadable are skipped and listed in
+/// text, special files (pipes, devices), sources directly in `dir`, and anything unreadable are
+/// skipped and listed in
 /// [`ProgramSet::skipped`]. Links are not followed; folders deeper than [`MAX_SAMPLE_DEPTH`] are
 /// skipped.
 ///
@@ -153,6 +154,11 @@ fn walk(root: &Path, dir: &Path, project: (&str, &Path), depth: usize, set: &mut
                 walk(root, &path, project, depth.saturating_add(1), set);
             }
         } else if let Some(language) = ProgramLanguage::from_name(&name) {
+            if !file_type.is_file() {
+                // A pipe or device named like a source: opening it could block for ever.
+                skip(set, root, &path, SampleSkipReason::NotAFile);
+                continue;
+            }
             if is_generated(&name) {
                 skip(set, root, &path, SampleSkipReason::Generated);
                 continue;
