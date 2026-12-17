@@ -248,6 +248,31 @@ impl Backend for ComBackend {
     fn call_timeout(&self) -> Duration {
         self.timeout
     }
+
+    fn property_sets(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<PropertySetList>, BackendError> {
+        self.run(|reader| properties::read_property_sets(reader, document, page))
+    }
+
+    fn properties(
+        &self,
+        document: &DocumentRef,
+        set: &str,
+        page: Page,
+    ) -> Result<DocumentRead<SetLookup>, BackendError> {
+        self.run(|reader| properties::read_properties(reader, document, set, page))
+    }
+
+    fn variables(
+        &self,
+        document: &DocumentRef,
+        query: &VariableQuery,
+    ) -> Result<DocumentRead<VariableTable>, BackendError> {
+        self.run(|reader| variables::read_variables(reader, document, query))
+    }
 }
 
 /// An error that concerns the whole connection, as a [`BackendError`]; every other error is
@@ -688,3 +713,9 @@ pub(super) fn read_active_document<A: Automation>(
 
 #[cfg(test)]
 mod tests;
+
+mod properties;
+mod variables;
+use super::{
+    DocumentRead, DocumentRef, Page, PropertySetList, SetLookup, VariableQuery, VariableTable,
+};

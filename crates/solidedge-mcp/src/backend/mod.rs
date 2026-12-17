@@ -26,6 +26,14 @@ use std::time::Duration;
 
 pub use com::ComBackend;
 
+pub mod properties;
+pub mod variables;
+pub use properties::{
+    DocumentHeader, DocumentRead, DocumentRef, FieldValue, Page, PropertyInfo, PropertyList,
+    PropertySetInfo, PropertySetList, SetLookup, Text,
+};
+pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
+
 use crate::paths::Env;
 
 /// The variable that sets the timeout of each call to Solid Edge, in milliseconds.
@@ -422,6 +430,48 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// The timeout of one call to Solid Edge; the server bounds how long a request waits for
     /// its turn with it.
     fn call_timeout(&self) -> Duration;
+
+    /// The window `page` of the property sets of `document`, each with its name and number of
+    /// properties, and how many sets there are. [`DocumentRead::WrongKind`] for a document
+    /// [`properties::reads_properties`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when `document` is no longer open,
+    /// [`ErrorKind::Unsupported`] when the document has no readable property sets.
+    fn property_sets(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<PropertySetList>, BackendError>;
+
+    /// The property set of `document` named `set` (whole, ignoring case; at most
+    /// [`properties::MAX_SETS_SEARCHED`] sets are searched) with the window `page` of its
+    /// properties: name and value.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`].
+    fn properties(
+        &self,
+        document: &DocumentRef,
+        set: &str,
+        page: Page,
+    ) -> Result<DocumentRead<SetLookup>, BackendError>;
+
+    /// A window of the variable table of `document` (variables and dimensions), filtered by
+    /// name when `query.filter` is set. [`DocumentRead::WrongKind`] for a document
+    /// [`variables::reads_variables`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::Unsupported`] when the document has no
+    /// readable variable table.
+    fn variables(
+        &self,
+        document: &DocumentRef,
+        query: &VariableQuery,
+    ) -> Result<DocumentRead<VariableTable>, BackendError>;
 }
 
 #[cfg(test)]
