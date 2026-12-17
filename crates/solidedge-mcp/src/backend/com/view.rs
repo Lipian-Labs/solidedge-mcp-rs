@@ -17,7 +17,7 @@ use super::properties::item;
 use super::{Act, Automation, BackendError, Object, Reader};
 use crate::backend::view::{
     IMAGE_HEIGHT, IMAGE_WIDTH, MAX_IMAGE_BYTES, NamedView, TempImage, ViewImage, ViewSpec,
-    process_folder,
+    picture_folder,
 };
 
 /// The isometric view's name in `NamedViews`.
@@ -60,7 +60,7 @@ pub(super) fn show<A: Automation>(
             what: format!("a window showing {} (it has none that answers)", spec.document),
         });
     };
-    let image = picture(reader, view, spec.view, process_folder());
+    let image = picture(reader, view, spec.view, picture_folder());
     reader.release(view);
     image
 }

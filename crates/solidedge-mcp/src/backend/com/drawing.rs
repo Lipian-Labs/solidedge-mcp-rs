@@ -104,7 +104,7 @@ fn fill<A: Automation>(
     let job = views::Job { model, spec, room: Room { width, height } };
     let placed = views::place(reader, (draft, sheet), &job)?;
     reader.release(sheet);
-    let image = output::picture(reader, crate::backend::view::process_folder())?;
+    let image = output::picture(reader, crate::backend::view::picture_folder())?;
     if let Some(path) = &spec.pdf {
         output::pdf(reader, draft, path)?;
     }
