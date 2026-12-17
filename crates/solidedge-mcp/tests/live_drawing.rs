@@ -97,6 +97,14 @@ mod support {
     }
 
     impl Backend for StandIn {
+        fn drives(
+            &self,
+            _: &DocumentRef,
+            _: &solidedge_mcp::backend::drives::DrivesOptions,
+        ) -> Result<solidedge_mcp::backend::drives::DrivesRead, BackendError> {
+            Err(BackendError::Unsupported { what: "se_drives in this stand-in".into() })
+        }
+
         fn status(&self) -> Result<AppStatus, BackendError> {
             unsupported("the status")
         }

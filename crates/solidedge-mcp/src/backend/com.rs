@@ -404,6 +404,15 @@ impl Backend for ComBackend {
     fn drawing(&self, spec: &DrawingSpec) -> Result<DrawingDone, BackendError> {
         self.run_model(|reader, registry| drawing::drawing(reader, registry, spec))
     }
+
+    fn drives(
+        &self,
+        document: &DocumentRef,
+        options: &DrivesOptions,
+    ) -> Result<DrivesRead, BackendError> {
+        let started = Instant::now();
+        self.run(|reader| drives::read_drives(reader, document, options, &|| started.elapsed()))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -939,6 +948,7 @@ mod tests;
 
 mod document;
 mod drawing;
+mod drives;
 mod features;
 mod modeling;
 mod occurrences;
@@ -947,6 +957,7 @@ mod selection;
 mod variables;
 mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
+use super::drives::{DrivesOptions, DrivesRead};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

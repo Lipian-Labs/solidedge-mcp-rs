@@ -343,6 +343,14 @@ mod support {
         ) -> Result<solidedge_mcp::backend::DrawingDone, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
+
+        fn drives(
+            &self,
+            _: &DocumentRef,
+            _: &solidedge_mcp::backend::drives::DrivesOptions,
+        ) -> Result<solidedge_mcp::backend::drives::DrivesRead, BackendError> {
+            Err(BackendError::Unsupported { what: "se_drives in this stand-in".into() })
+        }
     }
 
     /// Widget.par (active): three objects selected and six features. Frame.asm: one
@@ -452,7 +460,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 25)] {
+    for (mode, count) in [(Mode::ReadOnly, 16), (Mode::Engineer, 17), (Mode::Full, 26)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
