@@ -32,8 +32,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use se_index::db::{
-    BuildReport, DbError, IndexBuilder, IndexStats, META_BUILT_AT, META_SOURCE_KIND,
-    META_TOOL_VERSION, UnmatchReason,
+    BuildReport, DbError, IndexBuilder, IndexStats, MAX_SAMPLE_ID_BYTES, META_BUILT_AT,
+    META_SOURCE_KIND, META_TOOL_VERSION, UnmatchReason,
 };
 use se_index::help::{
     HelpError, PageKind, PageOutcome, SampleLanguage, list_pages, read_page, read_sample_programs,
@@ -197,10 +197,15 @@ pub struct HelpSummary {
     pub samples: usize,
     /// Sample files or folders left out (build output, generated files, unreadable).
     pub samples_skipped: usize,
+    /// Sample files left out because their id would be longer than [`MAX_SAMPLE_ID_BYTES`].
+    pub samples_id_too_long: usize,
     /// Sample-program files added, by language label (`C#`, `C++`...).
     pub programs: BTreeMap<&'static str, usize>,
     /// Sample-program files or folders left out.
     pub programs_skipped: usize,
+    /// Sample-program files left out because their id would be longer than
+    /// [`MAX_SAMPLE_ID_BYTES`].
+    pub programs_id_too_long: usize,
 }
 
 impl HelpSummary {
@@ -610,7 +615,10 @@ fn add_sample_programs(
     builder.set_meta(META_SAMPLE_PROGRAMS_PATH, &dir.display().to_string())?;
     let set = read_sample_programs(dir).map_err(BuildError::Help)?;
     for file in &set.files {
-        builder.add_sample_program(file)?;
+        if !builder.add_sample_program(file)? {
+            summary.programs_id_too_long = summary.programs_id_too_long.saturating_add(1);
+            continue;
+        }
         let n = summary.programs.entry(SampleLanguage::from(file.language).label()).or_default();
         *n = n.saturating_add(1);
     }
@@ -788,9 +796,12 @@ pub fn add_help(
         builder.set_meta(META_SAMPLES_PATH, &dir.display().to_string())?;
         let set = read_samples(dir).map_err(BuildError::Help)?;
         for sample in &set.files {
-            builder.add_sample(sample)?;
+            if builder.add_sample(sample)? {
+                summary.samples = summary.samples.saturating_add(1);
+            } else {
+                summary.samples_id_too_long = summary.samples_id_too_long.saturating_add(1);
+            }
         }
-        summary.samples = set.files.len();
         summary.samples_skipped = set.skipped.len();
     }
     Ok(Some(summary))
@@ -924,21 +935,24 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
                 None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
             }
             lines.push(format!(
-                "Samples: {} files (left out {})",
-                help.samples, help.samples_skipped
+                "Samples: {} files (left out {}{})",
+                help.samples,
+                help.samples_skipped,
+                id_too_long_words(help.samples_id_too_long)
             ));
             let by_language: Vec<String> =
                 help.programs.iter().map(|(language, n)| format!("{language} {n}")).collect();
             if summary.sdk.used.contains(&SdkPart::SamplePrograms) {
                 lines.push(format!(
-                    "Sample programs: {} files{} (left out {})",
+                    "Sample programs: {} files{} (left out {}{})",
                     help.program_files(),
                     if by_language.is_empty() {
                         String::new()
                     } else {
                         format!(": {}", by_language.join(", "))
                     },
-                    help.programs_skipped
+                    help.programs_skipped,
+                    id_too_long_words(help.programs_id_too_long)
                 ));
             }
         }
@@ -946,6 +960,15 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
     lines.push(format!("Index: {} ({})", summary.index.display(), human_size(summary.index_bytes)));
     lines.push(format!("Time: {}", ascii_duration(summary.elapsed)));
     lines
+}
+
+/// `; N more whose id would be over 256 bytes` when `n` is not zero, else nothing.
+fn id_too_long_words(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!("; {n} more whose id would be over {MAX_SAMPLE_ID_BYTES} bytes")
+    }
 }
 
 /// A duration as `<n> ms` below a second, else `<n.n> s`: ASCII only, unlike `Duration`'s

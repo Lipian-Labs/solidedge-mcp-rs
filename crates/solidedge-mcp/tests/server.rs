@@ -720,3 +720,50 @@ fn serve_lists_seven_tools_in_engineer_mode_and_warns_on_an_unknown_mode() {
         assert_eq!(stderr.contains("running in readonly mode"), warns, "{mode}: {stderr}");
     }
 }
+
+#[tokio::test]
+async fn every_listed_sample_id_can_be_opened() {
+    let dir = scratch("srv-long-ids");
+    let src = common::sources(&dir);
+    let home = dir.join("SDK");
+    common::sdk_home(&home, false, false, false, true);
+    // "programs/Delta/" is 15 bytes: a 241-byte path makes a 256-byte id, 242 one over.
+    let deep = format!("{}/{}", "d".repeat(120), "e".repeat(100));
+    let fits = format!("{deep}/{}.cs", "f".repeat(241 - 221 - 3 - 1));
+    let over = format!("{deep}/{}.cs", "g".repeat(241 - 221 - 3));
+    assert_eq!(fits.len(), 241);
+    assert_eq!(over.len(), 242);
+    let programs = home.join("Sample_Programs").join("Delta");
+    common::put(&programs, &fits, b"class Fits {}");
+    common::put(&programs, &over, b"class Over {}\n");
+    let index = dir.join("index.db");
+    let plan = BuildPlan {
+        index: index.clone(),
+        signatures: SignatureSource::Idl { dir: src.idl },
+        sdk: SdkPlan::at(&home, None),
+    };
+    let summary = index_build::build_with(&plan, &mut |_| {}, &common::fixture_decompiler).unwrap();
+    assert_eq!(summary.help.as_ref().unwrap().programs_id_too_long, 1);
+    let report = index_build::report_lines(&summary).join("\n");
+    assert!(
+        report.contains(
+            "Sample programs: 4 files: C# 2, C++ 1, Visual Basic 6 1 (left out 0; 1 more whose id \
+             would be over 256 bytes)"
+        ),
+        "{report}"
+    );
+    let client = connect(index).await;
+    let id = format!("programs/Delta/{fits}");
+    assert_eq!(id.len(), 256);
+    let text = ok(&client, "se_api_guide", json!({"sample": "delta"})).await;
+    assert_eq!(
+        text,
+        format!(
+            "Sample project delta (1 files):\n- {id} (1 lines)\nOpen a file with `sample` set to \
+             its id.\n"
+        )
+    );
+    let text = ok(&client, "se_api_guide", json!({"sample": id})).await;
+    assert!(text.contains("class Fits {}"), "{text}");
+    client.cancel().await.unwrap();
+}

@@ -1128,3 +1128,41 @@ fn language_tags_round_trip() {
     assert_eq!(SampleLanguage::from_tag("java"), None);
     assert_eq!(SCHEMA_VERSION, 2);
 }
+
+#[test]
+fn every_stored_sample_id_can_be_opened() {
+    use se_index::db::MAX_SAMPLE_ID_BYTES;
+    use se_index::help::{ProgramFile, ProgramLanguage};
+    let dir = scratch("sample-id-limit");
+    let path = dir.join("index.sqlite");
+    let mut builder = IndexBuilder::create(&path).unwrap();
+    for library in &libraries() {
+        builder.add_library(library).unwrap();
+    }
+    // "programs/" (9) + "P/" (2) + the path: 256 bytes exactly fits, 257 does not.
+    let fits = format!("{}.cs", "a".repeat(256 - 9 - 2 - 3));
+    let over = format!("{}.cs", "b".repeat(256 - 9 - 2 - 3 + 1));
+    let program = |path: &str| ProgramFile {
+        language: ProgramLanguage::CSharp,
+        project: "P".to_owned(),
+        relative_path: path.to_owned(),
+        source: "class A {}\n".to_owned(),
+    };
+    assert_eq!(MAX_SAMPLE_ID_BYTES, 256);
+    assert!(builder.add_sample_program(&program(&fits)).unwrap());
+    assert!(!builder.add_sample_program(&program(&over)).unwrap());
+    // The same rule for API samples: "cs/" (3) + "P/" (2) + the path.
+    let api = |path: &str| se_index::help::SampleFile {
+        language: SampleLanguage::CSharp,
+        project: "P".to_owned(),
+        relative_path: path.to_owned(),
+        source: "class B {}\n".to_owned(),
+    };
+    assert!(!builder.add_sample(&api(&format!("{}.cs", "c".repeat(256 - 3 - 2 - 3 + 1)))).unwrap());
+    builder.finish().unwrap();
+    let index = Index::open(&path).unwrap();
+    let listed = index.list_samples(None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id.len(), 256);
+    assert!(index.sample(&listed[0].id).unwrap().is_some());
+}

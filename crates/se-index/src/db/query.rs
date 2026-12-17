@@ -16,8 +16,8 @@ use super::link::{ITEM_ENUM, ITEM_ENUM_VALUE, ITEM_MEMBER, ITEM_SAMPLE, ITEM_TOP
 use super::signature::{FLAG_HIDDEN, FLAG_RESTRICTED, FLAG_VARARG};
 use super::text::{first_present, fts_query, key, one_line, present, query_terms, truncate_to};
 use super::{
-    MAX_LIST_LIMIT, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, MAX_SEARCH_LIMIT,
-    META_SCHEMA_VERSION, SCHEMA_VERSION,
+    MAX_LIST_LIMIT, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, MAX_SAMPLE_ID_BYTES,
+    MAX_SEARCH_LIMIT, META_SCHEMA_VERSION, SCHEMA_VERSION,
 };
 use crate::help::SampleLanguage;
 
@@ -1833,10 +1833,10 @@ impl Index {
     ///
     /// # Errors
     ///
-    /// [`DbError::InputTooLong`] when `id` is over [`MAX_NAME_BYTES`]; [`DbError::Sqlite`] when
+    /// [`DbError::InputTooLong`] when `id` is over [`MAX_SAMPLE_ID_BYTES`]; [`DbError::Sqlite`] when
     /// the database cannot be read.
     pub fn sample(&self, id: &str) -> Result<Option<Sample>, DbError> {
-        check_len("sample id", id, MAX_NAME_BYTES)?;
+        check_len("sample id", id, MAX_SAMPLE_ID_BYTES)?;
         self.conn
             .prepare_cached(
                 "SELECT sample_id, language, project, path, source FROM samples WHERE sample_id = ?1",

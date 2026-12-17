@@ -141,6 +141,10 @@ pub const META_BUILT_AT: &str = "built_at";
 pub const MAX_META_BYTES: usize = 4096;
 /// The longest name (type, member, enum, library, topic, sample id) a lookup accepts, in bytes.
 pub const MAX_NAME_BYTES: usize = 256;
+/// The longest sample id, in bytes: the builder leaves out a sample whose id would be longer, and
+/// [`Index::sample`] (and the MCP tools) accept ids up to this length, so every listed id can be
+/// opened.
+pub const MAX_SAMPLE_ID_BYTES: usize = MAX_NAME_BYTES;
 /// The longest search query used, in bytes; longer queries are cut.
 pub const MAX_QUERY_BYTES: usize = 1024;
 /// The most hits one search returns.

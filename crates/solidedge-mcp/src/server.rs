@@ -47,7 +47,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use se_index::db::{
-    DbError, HitKind, Index, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, SearchFilters,
+    DbError, HitKind, Index, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, MAX_SAMPLE_ID_BYTES,
+    SearchFilters,
 };
 
 use crate::mode::Mode;
@@ -613,7 +614,8 @@ impl SolidEdgeServer {
             ("parent", args.parent.as_ref()),
             ("sample", args.sample.as_ref()),
         ] {
-            if let Err(e) = check_opt(what, value, MAX_NAME_BYTES) {
+            let limit = if what == "sample" { MAX_SAMPLE_ID_BYTES } else { MAX_NAME_BYTES };
+            if let Err(e) = check_opt(what, value, limit) {
                 return error_result(e);
             }
         }
