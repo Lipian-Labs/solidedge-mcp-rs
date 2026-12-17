@@ -294,9 +294,13 @@ pub enum SdkError {
         expected: usize,
         /// How many of them were written.
         found: usize,
-        /// Every missing page's full path would be longer than [`HH_MAX_PATH_CHARS`]: the help
-        /// cache folder's path is too long, and a shorter one fixes it.
+        /// Every missing page's full path would be longer than [`HH_MAX_PATH_CHARS`]: no retry
+        /// can fix that.
         path_limit: bool,
+        /// With `path_limit`: some missing page's name alone is too long to fit under any folder
+        /// (even a staging folder directly in a drive root), so a shorter help cache path cannot
+        /// help either. Without it, a shorter help cache path fixes the decompile.
+        names_too_long: bool,
     },
     /// Decompiled help pages could not be listed.
     Help {
@@ -397,14 +401,34 @@ impl fmt::Display for SdkError {
                 "decompiling {} produced no pages or no contents file; is it a compiled help file?",
                 chm.display()
             ),
-            Self::IncompleteDecompile { chm, expected, found, path_limit: true } => write!(
+            Self::IncompleteDecompile {
+                chm,
+                expected,
+                found,
+                path_limit: true,
+                names_too_long: false,
+            } => write!(
                 f,
                 "decompiling {} wrote {found} of the {expected} pages it lists: the others' paths \
                  would be longer than the {HH_MAX_PATH_CHARS} characters hh.exe can write, so use \
                  a help cache folder with a shorter path",
                 chm.display()
             ),
-            Self::IncompleteDecompile { chm, expected, found, path_limit: false } => write!(
+            Self::IncompleteDecompile {
+                chm,
+                expected,
+                found,
+                path_limit: true,
+                names_too_long: true,
+            } => write!(
+                f,
+                "decompiling {} wrote {found} of the {expected} pages it lists: the help file \
+                 holds page names too long for hh.exe to write under any folder (its limit is \
+                 {HH_MAX_PATH_CHARS} characters for the whole path), so a shorter help cache path \
+                 cannot help",
+                chm.display()
+            ),
+            Self::IncompleteDecompile { chm, expected, found, path_limit: false, .. } => write!(
                 f,
                 "decompiling {} wrote only {found} of the {expected} pages it lists, also when \
                  tried again",

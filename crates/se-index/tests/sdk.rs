@@ -674,7 +674,37 @@ mod decompile {
         assert!(
             matches!(
                 &err,
-                SdkError::IncompleteDecompile { expected: 2, found: 1, path_limit: true, .. }
+                SdkError::IncompleteDecompile {
+                    expected: 2,
+                    found: 1,
+                    path_limit: true,
+                    names_too_long: true,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().ends_with(
+            "the help file holds page names too long for hh.exe to write under any folder (its \
+             limit is 257 characters for the whole path), so a shorter help cache path cannot \
+             help"
+        ));
+    }
+
+    #[test]
+    fn a_shorter_cache_path_is_advised_only_when_it_would_help() {
+        let dir = scratch("path-limit-fixable");
+        // 211 characters: too long under this deep cache folder, short enough under a drive root.
+        let long = format!("/Gizmo~{}.html", "x".repeat(200));
+        let help = listing_chm(&dir, &[FAKE_PAGES[0], &long], 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = Cell::new(0);
+        let err = decompile_help_with(&help, &cache, flaky(&calls, u32::MAX)).unwrap_err();
+        assert_eq!(calls.get(), 1);
+        assert!(
+            matches!(
+                &err,
+                SdkError::IncompleteDecompile { path_limit: true, names_too_long: false, .. }
             ),
             "{err:?}"
         );
@@ -682,6 +712,58 @@ mod decompile {
             "the others' paths would be longer than the 257 characters hh.exe can write, so use a \
              help cache folder with a shorter path"
         ));
+    }
+
+    #[test]
+    fn path_lengths_are_measured_on_the_names_as_listed() {
+        let dir = scratch("path-limit-case");
+        // Each dotted capital I is one UTF-16 unit but lowercases to two: 111 units as listed
+        // (fits under this cache folder), 211 lowercased (would not). The page is missing for a
+        // reason other than its length, so the decompile is retried.
+        let name = format!("/Gizmo~{}.html", "\u{130}".repeat(100));
+        assert_eq!(name[1..].encode_utf16().count(), 111);
+        assert_eq!(name[1..].to_lowercase().encode_utf16().count(), 211);
+        let help = listing_chm(&dir, &[FAKE_PAGES[0], &name], 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = Cell::new(0);
+        let err = decompile_help_with(&help, &cache, flaky(&calls, u32::MAX)).unwrap_err();
+        assert_eq!(calls.get(), 3);
+        assert!(matches!(&err, SdkError::IncompleteDecompile { path_limit: false, .. }), "{err:?}");
+    }
+
+    #[test]
+    fn an_attempt_that_writes_no_pages_is_retried() {
+        let dir = scratch("empty-attempt");
+        let help = listing_chm(&dir, &FAKE_PAGES, 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = Cell::new(0u32);
+        // Nothing at all on the first run, everything on the second.
+        let out = decompile_help_with(&help, &cache, |_, out| {
+            calls.set(calls.get().saturating_add(1));
+            if calls.get() > 1 {
+                put(out, "toc.hhc", "<ul></ul>");
+                put(out, "FixtureLib~Widget.html", "<html></html>");
+                put(out, "FixtureLib~Widget~Spin.html", "<html></html>");
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(list_pages(&out).unwrap().len(), 2);
+        // Every page but no contents file: never cached, and not retried (nothing is missing).
+        let other = scratch("empty-attempt-no-toc");
+        let help = listing_chm(&other, &FAKE_PAGES, 1_700_000_000);
+        let calls = Cell::new(0u32);
+        let err = decompile_help_with(&help, &other.join("cache"), |_, out| {
+            calls.set(calls.get().saturating_add(1));
+            put(out, "FixtureLib~Widget.html", "<html></html>");
+            put(out, "FixtureLib~Widget~Spin.html", "<html></html>");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(calls.get(), 1);
+        assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
+        assert_eq!(cached_decompile(&help, &other.join("cache")), None);
     }
 
     #[test]

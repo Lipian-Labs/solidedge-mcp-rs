@@ -72,6 +72,18 @@ fn encint(bytes: &[u8], at: &mut usize, end: usize) -> Option<u64> {
     None
 }
 
+/// Read the fixed header fields: a file that ends first is not compiled help
+/// ([`SdkError::NotRecognised`]); any other read failure keeps its cause ([`SdkError::Io`]).
+fn read_header(reader: &mut impl Read, header: &mut [u8], chm: &Path) -> Result<(), SdkError> {
+    reader.read_exact(header).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            refused(chm, "the file is too short")
+        } else {
+            SdkError::io(chm, e)
+        }
+    })
+}
+
 /// Every file name in the help file's directory (`/`-rooted, as stored), in directory order.
 ///
 /// # Errors
@@ -82,7 +94,7 @@ pub fn listed_files(chm: &Path) -> Result<Vec<String>, SdkError> {
     let mut file = File::open(chm).map_err(|e| SdkError::io(chm, e))?;
     let size = file.metadata().map_err(|e| SdkError::io(chm, e))?.len();
     let mut header = [0u8; ITSF_FIELDS];
-    file.read_exact(&mut header).map_err(|_| refused(chm, "the file is too short"))?;
+    read_header(&mut file, &mut header, chm)?;
     if header.get(..4) != Some(b"ITSF".as_slice()) {
         return Err(refused(chm, "it is not a compiled help file"));
     }
@@ -174,6 +186,31 @@ pub fn listed_pages(chm: &Path) -> Result<Vec<String>, SdkError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_header_read_keeps_its_cause() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "invented failure"))
+            }
+        }
+        let chm = Path::new("help.chm");
+        let mut header = [0u8; ITSF_FIELDS];
+        let err = read_header(&mut Broken, &mut header, chm).unwrap_err();
+        assert!(
+            matches!(&err, SdkError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "help.chm: invented failure");
+        // A file that ends early is still "not compiled help".
+        let err = read_header(&mut &b"ITSF"[..], &mut header, chm).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "help.chm is not a Solid Edge SDK source: its directory of files cannot be read: the \
+             file is too short"
+        );
+    }
 
     #[test]
     fn encints_decode_and_stop_at_bounds() {

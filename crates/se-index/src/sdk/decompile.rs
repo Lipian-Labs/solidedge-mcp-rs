@@ -43,7 +43,7 @@
 //! trusted to name the right Windows folder: a process that can set `SystemRoot` for this one
 //! can already run what it likes as the same user, so that is the residual trust.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -263,6 +263,11 @@ fn build_locked(
         let built = decompile(chm, &staging).and_then(|()| {
             let pages = list_pages(&staging).map_err(|source| SdkError::Help { source })?;
             if pages.is_empty() || contents_file(&staging).is_none() {
+                // The help file lists pages: a missing page means a short run, which is retried
+                // like any other. Either way an output without pages or contents is never cached.
+                if listed_pages(chm).is_ok_and(|listed| !listed.is_empty()) {
+                    check_complete(chm, &staging)?;
+                }
                 return Err(SdkError::DecompileEmpty { chm: chm.to_path_buf() });
             }
             // Changed while the decompiler ran: the output may be from another version.
@@ -299,10 +304,11 @@ fn build_locked(
 }
 
 /// Check that every page the help file's directory lists is in `out` (names compared ignoring
-/// case, as the file system does). Returns how many pages it lists.
+/// case, as the file system does). Returns how many pages it lists. Path lengths are measured on
+/// the names as listed (lowercasing can change their UTF-16 length).
 fn check_complete(chm: &Path, out: &Path) -> Result<usize, SdkError> {
-    let expected: BTreeSet<String> =
-        listed_pages(chm)?.into_iter().map(|name| name.to_lowercase()).collect();
+    let expected: BTreeMap<String, String> =
+        listed_pages(chm)?.into_iter().map(|name| (name.to_lowercase(), name)).collect();
     let mut present = BTreeSet::new();
     for entry in fs::read_dir(out).map_err(|e| SdkError::io(out, e))? {
         let entry = entry.map_err(|e| SdkError::io(out, e))?;
@@ -310,22 +316,26 @@ fn check_complete(chm: &Path, out: &Path) -> Result<usize, SdkError> {
             present.insert(entry.file_name().to_string_lossy().to_lowercase());
         }
     }
-    let missing: Vec<&String> = expected.difference(&present).collect();
+    let missing: Vec<&String> =
+        expected.iter().filter(|(key, _)| !present.contains(*key)).map(|(_, name)| name).collect();
     if missing.is_empty() {
         return Ok(expected.len());
     }
     // The folder's own path length, in the UTF-16 units Windows counts.
     let folder = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
     let folder_chars = folder.to_string_lossy().encode_utf16().count();
-    let too_long = |name: &&String| {
-        folder_chars.saturating_add(1).saturating_add(name.encode_utf16().count())
-            > HH_MAX_PATH_CHARS
+    let full = |folder: usize, name: &str| {
+        folder.saturating_add(1).saturating_add(name.encode_utf16().count())
     };
+    // The shortest folder a decompile can write into: this staging folder in a drive root.
+    let staging = out.file_name().map_or(0, |n| n.to_string_lossy().encode_utf16().count());
+    let shortest = "C:\\".len().saturating_add(staging);
     Err(SdkError::IncompleteDecompile {
         chm: chm.to_path_buf(),
         expected: expected.len(),
         found: expected.len().saturating_sub(missing.len()),
-        path_limit: missing.iter().all(too_long),
+        path_limit: missing.iter().all(|name| full(folder_chars, name) > HH_MAX_PATH_CHARS),
+        names_too_long: missing.iter().any(|name| full(shortest, name) > HH_MAX_PATH_CHARS),
     })
 }
 

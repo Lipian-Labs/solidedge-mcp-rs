@@ -605,6 +605,11 @@ fn decompile_failure(err: &SdkError, cache: &Path) -> String {
              `solidedge-mcp index build` again.",
             cache.display()
         ),
+        SdkError::IncompleteDecompile { path_limit: true, names_too_long: true, .. } => {
+            "Point --sdk (or SE_MCP_SDK) at a folder of help pages extracted with another tool \
+             instead, or build without the help file."
+                .to_owned()
+        }
         SdkError::IncompleteDecompile { path_limit: true, .. } => format!(
             "The help cache folder {} has too long a path for hh.exe: set SE_MCP_HELP_CACHE to a \
              folder with a short path (for example C:\\se-help) and run `solidedge-mcp index \
