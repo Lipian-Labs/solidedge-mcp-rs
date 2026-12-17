@@ -41,6 +41,9 @@ fn link_line(info: &LinkInfo, base: &str, depth: usize) -> String {
     if info.on_disk == Some(false) && info.status != Some(STATUS_NOT_FOUND) {
         line.push_str(", not on disk");
     }
+    if info.other_server {
+        line.push_str(", on another server (not looked up, its own links not read)");
+    }
     if let Some(instead) = info.opens_instead.as_deref() {
         let instead = shown(base, instead);
         let _ = write!(line, ", Solid Edge opens {instead} next to its parent instead");

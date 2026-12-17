@@ -2,7 +2,12 @@
 //! The path rules of `se_links` and `se_links_repoint`, over a small [`Files`] trait so they are
 //! tested without real network drives or locked files.
 //!
-//! Every path the user gives must be absolute. It is made canonical (`std::fs::canonicalize`,
+//! Every path the user gives must be absolute and not a network path (`\\server\share`, with
+//! either slash): merely looking such a path up signs in to the server it names. A mapped drive
+//! letter is taken, since the user connected it. Links inside a file are looked up on a server
+//! only when it is the root file's own ([`other_server`]).
+//!
+//! A path is made canonical (`std::fs::canonicalize`,
 //! which resolves `..`, symlinks and junctions and gives the `\\?\` form, which is then
 //! taken off), so "inside the folder" is decided on the real location. For a repoint the
 //! folder must not be a drive root, nothing written may be on a network drive (a UNC path, or a
@@ -94,6 +99,25 @@ pub fn plain(path: &Path) -> Option<String> {
     Some(text.strip_prefix(r"\\?\").unwrap_or(text).to_owned())
 }
 
+/// What `path` names after two leading slashes of either kind: the server of a network path
+/// (`.` or `?` for a device path). `None` for a path that starts otherwise.
+#[must_use]
+pub fn server_of(path: &str) -> Option<&str> {
+    let slash = ['\\', '/'];
+    let rest = path.trim_start().strip_prefix(slash)?.strip_prefix(slash)?;
+    rest.split(slash).next()
+}
+
+/// Whether `path` names a server (or a device) that is not the one `root` is on.
+#[must_use]
+pub fn other_server(root: &str, path: &str) -> bool {
+    match (server_of(path), server_of(root)) {
+        (None, _) => false,
+        (Some(server), Some(own)) => !same_file_name(server, own),
+        (Some(_), None) => true,
+    }
+}
+
 /// `text` in double quotes, made safe to show.
 fn quoted(text: &str) -> String {
     format!("\"{}\"", safe_text(text, MAX_PATH_CHARS))
@@ -103,7 +127,7 @@ fn quoted(text: &str) -> String {
 ///
 /// # Errors
 ///
-/// When it is empty, too long, relative, or a device path (`\\.\`, `\\?\`).
+/// When it is empty, too long, relative, a device path (`\\.\`, `\\?\`) or a network path.
 pub fn absolute(what: &str, text: &str) -> Result<PathBuf, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -117,6 +141,12 @@ pub fn absolute(what: &str, text: &str) -> Result<PathBuf, String> {
     }
     if text.starts_with(r"\\.\") || text.starts_with(r"\\?\") {
         return Err(format!("`{what}` {} is a device path; give a plain path.", quoted(text)));
+    }
+    if server_of(text).is_some() {
+        return Err(format!(
+            "`{what}` {} is a network path; give it with the drive letter the share is mapped to.",
+            quoted(text)
+        ));
     }
     let path = Path::new(text);
     if !path.is_absolute() {

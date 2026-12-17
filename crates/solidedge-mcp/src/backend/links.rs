@@ -70,6 +70,9 @@ pub struct LinkInfo {
     pub status: Option<i64>,
     /// Whether its file is on disk, checked apart from Design Manager.
     pub on_disk: Option<bool>,
+    /// Whether its path names a server other than the root file's own: its file is not looked
+    /// up and its links are not read (a file must not choose which servers are contacted).
+    pub other_server: bool,
     /// A file of the same name next to the parent file, which Solid Edge opens instead.
     pub opens_instead: Option<String>,
     /// Whether the file it opens lies outside the request's folder.

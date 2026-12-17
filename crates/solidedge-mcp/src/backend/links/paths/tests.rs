@@ -107,6 +107,10 @@ fn paths_must_be_absolute_and_plain() {
     for bad in ["", "  ", r"x\a.asm", r"\x\a.asm", r"C:a.asm", r"\\.\C:\a.asm", r"\\?\C:\a.asm"] {
         assert!(absolute("file", bad).is_err(), "{bad:?}");
     }
+    for network in [r"\\srv\share\a.asm", "//srv/share/a.asm", r"\/srv\share\a.asm"] {
+        let refused = absolute("file", network).unwrap_err();
+        assert!(refused.contains("drive letter"), "{refused}");
+    }
     let long = format!(r"C:\{}", "a".repeat(MAX_PATH_BYTES));
     assert!(absolute("file", &long).unwrap_err().contains("byte limit"));
 }
@@ -132,6 +136,18 @@ fn network_paths_are_told_apart() {
     assert!(on_network(&files, r"n:\a.par"));
     assert!(!on_network(&files, r"C:\a.par"));
     assert!(on_network(&files, "odd"), "an unknown form counts as network");
+}
+
+#[test]
+fn only_the_root_files_own_server_is_not_another_one() {
+    let local = r"C:\Copy\Top.asm";
+    let shared = r"\\SRV\share\Top.asm";
+    assert!(!other_server(local, r"D:\a.par"));
+    assert!(other_server(local, r"\\srv\share\a.par"));
+    assert!(other_server(local, "//srv/share/a.par"));
+    assert!(!other_server(shared, r"\\srv\other\a.par"));
+    assert!(other_server(shared, r"\\elsewhere\share\a.par"));
+    assert!(other_server(shared, r"\\?\UNC\elsewhere\share\a.par"));
 }
 
 #[test]

@@ -193,6 +193,22 @@ fn a_file_of_the_same_name_next_to_the_parent_is_opened_instead() {
 }
 
 #[test]
+fn a_link_to_another_server_is_marked_and_never_looked_up() {
+    let far = r"\\elsewhere\share\Far.asm";
+    let mut source = Model::default()
+        .with(TOP, &[(far, STATUS_OK)])
+        .with(far, &[(r"\\elsewhere\share\Deep.par", STATUS_OK)]);
+    // The file is there, so a lookup would show as `on_disk`.
+    let files = disk().file(far);
+    let walked = walk(&mut source, &TOP.to_owned(), &setup(&files, 5, &zero)).unwrap();
+    assert_eq!(walked.items.len(), 1, "its own links are not read");
+    let item = &walked.items[0];
+    assert!(item.other_server && item.outside);
+    assert_eq!((item.on_disk, item.links), (None, None));
+    assert_eq!((source.lists, source.nodes), (0, 0));
+}
+
+#[test]
 fn without_a_folder_nothing_is_outside() {
     let (mut source, files) = (model(), disk());
     let mut setup = setup(&files, 1, &zero);

@@ -10,13 +10,14 @@
 //!
 //! Each link is also checked on disk: whether its file is there, whether a file of the same name
 //! next to its parent would be opened instead (Solid Edge looks there first), and whether the
-//! file it opens lies outside the folder asked about.
+//! file it opens lies outside the folder asked about. A link to a server other than the root
+//! file's own is only marked: looking it up would sign in to a server the file chose.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use super::paths::{Files, dir_of, inside, plain};
+use super::paths::{Files, dir_of, inside, other_server, plain};
 use super::{LinkInfo, STATUS_NOT_FOUND, WalkStop, last_part, split_member};
 use crate::backend::BackendError;
 
@@ -237,14 +238,14 @@ impl<S: LinkSource> Walker<'_, '_, S> {
     }
 
     /// Count the links of a new file and, above the last level, put them on the stack. A file
-    /// not found at its link has none to give and is not asked.
+    /// not found at its link has none to give and is not asked, nor is one on another server.
     fn descend(
         &mut self,
         node: S::Node,
         info: &mut LinkInfo,
         file: &str,
     ) -> Result<(), BackendError> {
-        if info.status == Some(STATUS_NOT_FOUND) {
+        if info.other_server || info.status == Some(STATUS_NOT_FOUND) {
             self.source.release_node(node);
             return Ok(());
         }
@@ -280,7 +281,10 @@ fn decorate(
     };
     let (file, _) = split_member(&full);
     let files = setup.files;
-    info.on_disk = Some(files.is_file(Path::new(file)));
+    info.other_server = other_server(setup.root_file, file);
+    if !info.other_server {
+        info.on_disk = Some(files.is_file(Path::new(file)));
+    }
     let beside = format!("{parent_dir}\\{}", last_part(file));
     if !parent_dir.is_empty()
         && !crate::live::same_file_name(dir_of(file), parent_dir)
@@ -291,7 +295,11 @@ fn decorate(
     let opened = info.opens_instead.clone().unwrap_or_else(|| file.to_owned());
     if let Some(folder) = setup.folder {
         // The real location when the file is there (`..`, links and junctions resolved).
-        let real = files.canonical(Path::new(&opened)).ok().and_then(|p| plain(&p));
+        let real = if other_server(setup.root_file, &opened) {
+            None
+        } else {
+            files.canonical(Path::new(&opened)).ok().and_then(|p| plain(&p))
+        };
         info.outside = !inside(folder, real.as_deref().unwrap_or(&opened));
     }
     info.full_name = Some(full);
