@@ -307,6 +307,13 @@ impl SdkHome {
         }
     }
 
+    /// Whether `path` is a folder [`SdkHome::locate`] would take as an SDK home: it holds at
+    /// least one recognised part (by the strict rule, so a lone readme page does not count).
+    #[must_use]
+    pub fn holds_a_part(path: &Path) -> bool {
+        holds_a_part(path)
+    }
+
     /// Report which parts are at `path`. Accepted forms: the SDK home itself, a folder holding an
     /// `SDK` folder (when it holds no part itself), a path straight to the help file (its folder
     /// is the home), or a folder of already decompiled help pages. Names match case-insensitively.

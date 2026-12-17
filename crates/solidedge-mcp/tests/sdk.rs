@@ -17,6 +17,7 @@ use se_index::sdk::{SdkError, decompile_help_with};
 use solidedge_mcp::cli::{Hooks, run_with};
 use solidedge_mcp::output::Console;
 use solidedge_mcp::paths::FixedEnv;
+use solidedge_mcp::sdk;
 
 use common::{
     fixture_decompiler, fixture_help_into, programs_archive, scratch, sdk_archive, sdk_home,
@@ -64,7 +65,27 @@ mod support {
         pub(crate) data: PathBuf,
     }
 
+    /// `text` with every occurrence of the given folders (as displayed) replaced by `<path>`, so
+    /// a check that the tool's own words are ASCII does not fail on a checkout or scratch folder
+    /// whose path is not ASCII.
+    pub(crate) fn mask_paths(text: &str, folders: &[&Path]) -> String {
+        let mut masked = text.to_owned();
+        for folder in folders {
+            let shown = folder.display().to_string();
+            masked = masked.replace(&shown, "<path>");
+            masked = masked.replace(&shown.replace('\\', "/"), "<path>");
+        }
+        masked
+    }
+
     impl Place {
+        /// `text` with the scratch place and the checkout masked (see [`mask_paths`]).
+        pub(crate) fn mask(&self, text: &str) -> String {
+            let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let workspace = crate_dir.ancestors().nth(2).unwrap_or(crate_dir);
+            mask_paths(text, &[&self.dir, workspace])
+        }
+
         pub(crate) fn new(name: &str) -> Self {
             let dir = scratch(name);
             let root = dir.join("install");
@@ -550,7 +571,7 @@ fn a_short_decompile_is_not_cached_and_the_build_says_so() {
     let ran = run_in(&args, &p.vars(), support::hooks());
     assert!(ran.err.contains("the first run takes about a minute"), "{}", ran.err);
     assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
-    assert!(ran.out.is_ascii() && ran.err.is_ascii(), "{}{}", ran.out, ran.err);
+    assert!(p.mask(&ran.out).is_ascii() && p.mask(&ran.err).is_ascii(), "{}{}", ran.out, ran.err);
 }
 
 #[test]
@@ -567,9 +588,22 @@ fn console_output_is_ascii() {
         vec!["--help"],
     ] {
         let ran = run_in(&args, &p.vars(), hooks());
-        assert!(ran.out.is_ascii(), "{args:?}: {}", ran.out);
-        assert!(ran.err.is_ascii(), "{args:?}: {}", ran.err);
+        assert!(p.mask(&ran.out).is_ascii(), "{args:?}: {}", ran.out);
+        assert!(p.mask(&ran.err).is_ascii(), "{args:?}: {}", ran.err);
     }
+}
+
+#[test]
+fn paths_are_masked_before_the_ascii_check() {
+    let folder = Path::new("C:\\Users\\J\u{f6}rg\\scratch");
+    let text = "SDK home: C:\\Users\\J\u{f6}rg\\scratch\\SDK (the per-user SDK folder)\n\
+                Index: C:/Users/J\u{f6}rg/scratch/index.db\n";
+    assert_eq!(
+        mask_paths(text, &[folder]),
+        "SDK home: <path>\\SDK (the per-user SDK folder)\nIndex: <path>/index.db\n"
+    );
+    // The tool's own words are not masked: a non-ASCII word still fails the check.
+    assert!(!mask_paths("Time: 250 \u{b5}s", &[folder]).is_ascii());
 }
 
 #[test]
@@ -821,4 +855,67 @@ fn a_readme_page_in_the_sdk_home_does_not_hide_the_extracted_help() {
         ran.out
     );
     assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+}
+
+#[test]
+fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
+    let p = Place::new("sdk-install-shadowed");
+    // The installation's SDK folder holds one part and is not writable.
+    fs::create_dir_all(p.sdk().join("Advanced")).unwrap();
+    let zip = sdk_archive(&p.dir.join("one.zip"));
+    let not_writable = |_: &Path| false;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&not_writable) };
+    let ran = run_in(&["sdk", "install", s(&zip)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let u = p.user_sdk().display().to_string();
+    assert!(
+        ran.out.starts_with(&format!(
+            "SDK home: {u} (the per-user SDK folder)\n\
+             The per-user SDK folder is used because {r} is not writable (an installation under \
+             Program Files needs administrator rights). That folder already holds part of the \
+             SDK, and `index build` looks there first, so it does not find these parts by \
+             itself: run `solidedge-mcp index build --sdk {u}` (or set SE_MCP_SDK to it). To use \
+             the conventional <Solid Edge install>\\SDK instead, run `solidedge-mcp sdk install` \
+             from an elevated (administrator) prompt.\n",
+            r = p.sdk().display()
+        )),
+        "{}",
+        ran.out
+    );
+    assert!(
+        ran.out.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build --sdk {u}` to index the SDK (the first \
+             build decompiles the help file, about a minute).\n"
+        )),
+        "{}",
+        ran.out
+    );
+
+    // The MCP tool words its result with the same function.
+    let home = p.dir.join("tool-home");
+    let target = sdk::InstallTarget::Chosen(se_index::sdk::HomeChoice {
+        path: home.clone(),
+        reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.sdk() },
+    });
+    let outcome = sdk::install(std::slice::from_ref(&zip), &target, false, "`replace: true`");
+    assert!(outcome.ok);
+    let last = outcome.lines.last().unwrap();
+    assert_eq!(
+        *last,
+        format!(
+            "Next step: run `solidedge-mcp index build --sdk {}` to index the SDK (the first \
+             build decompiles the help file, about a minute).",
+            home.display()
+        )
+    );
+    // Without a part in the installation's folder, the plain message stays.
+    let plain = sdk::InstallTarget::Chosen(se_index::sdk::HomeChoice {
+        path: p.dir.join("plain-home"),
+        reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.dir.join("empty") },
+    });
+    let outcome = sdk::install(std::slice::from_ref(&zip), &plain, false, "`replace: true`");
+    assert!(outcome.lines[1].contains("`index build` finds the SDK there too."));
+    assert!(
+        outcome.lines.last().unwrap().starts_with("Next step: run `solidedge-mcp index build` ")
+    );
 }

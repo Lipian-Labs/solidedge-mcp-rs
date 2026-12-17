@@ -318,6 +318,19 @@ pub fn target_lines(target: &InstallTarget) -> Vec<String> {
             HomeReason::InstallRootWritable => {
                 vec![format!("SDK home: {home} (the installation's SDK folder, created now)")]
             }
+            HomeReason::InstallNotWritable { tested } if shadowed(target) => vec![
+                format!("SDK home: {home} (the per-user SDK folder)"),
+                format!(
+                    "The per-user SDK folder is used because {} is not writable (an installation \
+                     under Program Files needs administrator rights). That folder already holds \
+                     part of the SDK, and `index build` looks there first, so it does not find \
+                     these parts by itself: run `solidedge-mcp index build --sdk {home}` (or set \
+                     SE_MCP_SDK to it). To use the conventional <Solid Edge install>\\SDK \
+                     instead, run `solidedge-mcp sdk install` from an elevated (administrator) \
+                     prompt.",
+                    tested.display()
+                ),
+            ],
             HomeReason::InstallNotWritable { tested } => vec![
                 format!("SDK home: {home} (the per-user SDK folder)"),
                 format!(
@@ -345,6 +358,19 @@ pub fn target_lines(target: &InstallTarget) -> Vec<String> {
     }
 }
 
+/// Whether the install went to the per-user folder while the (unwritable) installation SDK folder
+/// holds a part: lookup prefers that folder, so `index build` must be pointed at the home.
+#[must_use]
+pub fn shadowed(target: &InstallTarget) -> bool {
+    matches!(
+        target,
+        InstallTarget::Chosen(HomeChoice {
+            reason: HomeReason::InstallNotWritable { tested },
+            ..
+        }) if SdkHome::holds_a_part(tested)
+    )
+}
+
 /// The outcome of [`install`]: the report lines and whether every source was set up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallOutcome {
@@ -365,13 +391,18 @@ pub fn install(
 ) -> InstallOutcome {
     let report = install_sources(sources, target.home(), InstallOptions { replace });
     let mut lines = target_lines(target);
-    lines.extend(report_lines(&report, replace_hint));
+    let build = if shadowed(target) {
+        format!("solidedge-mcp index build --sdk {}", target.home().display())
+    } else {
+        "solidedge-mcp index build".to_owned()
+    };
+    lines.extend(report_lines(&report, replace_hint, &build));
     InstallOutcome { lines, ok: report.is_ok() }
 }
 
 /// One block per source: what it was, what was placed, skipped or why it was refused.
 #[must_use]
-pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
+pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(err) = &report.home_error {
         lines.push(format!("The SDK home could not be used: {err}. Nothing was installed."));
@@ -404,11 +435,10 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
         ));
     }
     if placed > 0 {
-        lines.push(
-            "Next step: run `solidedge-mcp index build` to index the SDK (the first build \
-             decompiles the help file, about a minute)."
-                .to_owned(),
-        );
+        lines.push(format!(
+            "Next step: run `{build}` to index the SDK (the first build decompiles the help \
+             file, about a minute)."
+        ));
     } else if failed == 0 && report.home_error.is_none() {
         lines.push("Nothing new was placed; the SDK home already had every part.".to_owned());
     }
