@@ -514,7 +514,8 @@ pub struct SampleSummary {
     pub project: String,
     /// The path inside the project.
     pub path: String,
-    /// The number of lines.
+    /// The number of lines: a last line counts whether or not a line break ends it, and an empty
+    /// file has none.
     pub lines: u64,
 }
 
@@ -1869,7 +1870,10 @@ impl Index {
         self.conn
             .prepare_cached(
                 "SELECT sample_id, language, project, path,
-                        length(source) - length(replace(source, char(10), '')) + 1
+                        CASE WHEN length(source) = 0 THEN 0
+                             ELSE length(source) - length(replace(source, char(10), ''))
+                                  + (substr(source, -1) <> char(10))
+                        END
                  FROM samples WHERE ?1 IS NULL OR project = ?1 ORDER BY sample_id",
             )
             .map_err(err("list samples"))?

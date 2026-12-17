@@ -969,7 +969,8 @@ fn topics_contents_and_samples() {
     .unwrap();
     let sample = index.sample("CS/fixture.spinner/Fixture.Spinner/Program.cs").unwrap().unwrap();
     assert_eq!(sample.source, source);
-    assert_eq!(samples[0].lines, source.matches('\n').count() as u64 + 1);
+    // Twelve lines, the last one ended by a line break.
+    assert_eq!(samples[0].lines, 12);
     assert_eq!(index.list_samples(Some("fixture.spinner")).unwrap().len(), 2);
     assert!(index.list_samples(Some("other")).unwrap().is_empty());
     assert_eq!(index.sample("cs/none.cs").unwrap(), None);
@@ -1165,4 +1166,35 @@ fn every_stored_sample_id_can_be_opened() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id.len(), 256);
     assert!(index.sample(&listed[0].id).unwrap().is_some());
+}
+
+#[test]
+fn sample_line_counts() {
+    use se_index::help::{ProgramFile, ProgramLanguage};
+    let dir = scratch("sample-lines");
+    let path = dir.join("index.sqlite");
+    let mut builder = IndexBuilder::create(&path).unwrap();
+    for library in &libraries() {
+        builder.add_library(library).unwrap();
+    }
+    for (name, source) in [
+        ("a-empty.cs", ""),
+        ("b-one-unterminated.cs", "x"),
+        ("c-one-terminated.cs", "x\n"),
+        ("d-two-unterminated.cs", "x\ny"),
+        ("e-two-terminated.cs", "x\r\ny\r\n"),
+        ("f-blank-line.cs", "\n"),
+    ] {
+        let file = ProgramFile {
+            language: ProgramLanguage::CSharp,
+            project: "P".to_owned(),
+            relative_path: name.to_owned(),
+            source: source.to_owned(),
+        };
+        assert!(builder.add_sample_program(&file).unwrap());
+    }
+    builder.finish().unwrap();
+    let index = Index::open(&path).unwrap();
+    let counts: Vec<u64> = index.list_samples(None).unwrap().iter().map(|s| s.lines).collect();
+    assert_eq!(counts, [0, 1, 1, 2, 2, 1]);
 }

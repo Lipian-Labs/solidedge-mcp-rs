@@ -660,7 +660,7 @@ async fn sample_programs_are_listed_read_and_searched() {
     let text = ok(&client, "se_api_guide", json!({"sample": "gamma"})).await;
     assert_eq!(
         text,
-        "Sample project gamma (1 files):\n- programs/Gamma/main.cpp (3 lines)\n\
+        "Sample project gamma (1 files):\n- programs/Gamma/main.cpp (2 lines)\n\
          Open a file with `sample` set to its id.\n"
     );
     let text = ok(&client, "se_api_guide", json!({"sample": "programs/Gamma/main.cpp"})).await;
