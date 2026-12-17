@@ -33,7 +33,7 @@ The result is `target\installer\solidedge-mcp-<version>-x64.msi` and `target\ins
 
 ### WiX version and licence
 
-WiX **7.0.1**, the newest release, pinned in the tool manifest for local and CI builds.
+WiX **7.0.1**, the newest release, pinned in the tool manifest for local and CI builds. WiX v3 to v5 owe no fee, but their security fixes have ended (v5 on 2026-02-05: <https://docs.firegiant.com/wix/#lifecycle>); v6 and v7 come with the fee terms below.
 
 - The WiX source is under the Microsoft Reciprocal License; its binary releases (the `wix` NuGet package included) come with the Open Source Maintenance Fee EULA. For WiX v7 (OSMF EULA v1.1, <https://github.com/wixtoolset/wix/blob/main/OSMFEULA.txt>): "The Fee applies only to Users that use the Software as part of revenue-generating activities and have an annual gross revenue greater than or equal to US$10,000. Users whose annual gross revenue is less than US$10,000 are exempt from this Fee." This project is open source and generates no revenue, so it owes no fee. If you build it as part of revenue-generating work, check the terms for yourself.
 - WiX v7 requires accepting that EULA explicitly even when no fee is owed (<https://docs.firegiant.com/wix/osmf/>: "Starting in WiX v7, accept the EULA before you build, even if you have coverage or are exempt from the fee"; without it the build fails with `WIX7015`). `build.ps1` passes `-acceptEula wix7` on every `wix` call and prints that it does: **running `build.ps1` accepts the WiX OSMF EULA v1.1.**
