@@ -31,6 +31,16 @@
 //! abandoned, and every new request fails at once with [`AutomationError::Busy`] (naming the member
 //! and how long it has run) until the server answers. The abandoned call's result is then dropped
 //! on the worker thread, objects included, so nothing reaches the handle table.
+//!
+//! Once a call's result is complete, the worker checks that its objects fit in the handle table
+//! before it tells the caller the result is coming ("claims" it). A result that does not fit is
+//! released while the caller still waits with its timeout, so a `Release` that stalls in the
+//! server can only cost the caller a [`AutomationError::Timeout`]. After the claim the worker only
+//! moves the objects into the table (no COM call can fail or stall there), and the caller waits
+//! for that without a timeout.
+//!
+//! A worker thread that ends for any reason, unwinding included, marks the session dead, so later
+//! requests fail with [`AutomationError::WorkerGone`] rather than [`AutomationError::Busy`].
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -61,6 +71,8 @@ pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_QUEUE_CAPACITY: usize = 64;
 /// How long dropping the last [`Session`] waits for the worker to finish by default.
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest [`SessionOptions::queue_capacity`]; larger values are clamped to it.
+pub const MAX_QUEUE_CAPACITY: usize = 4096;
 /// The most window messages dispatched in one go before queued requests get a turn.
 const MAX_MESSAGES_PER_PUMP: usize = 1000;
 
@@ -72,9 +84,11 @@ static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
 pub struct SessionOptions {
     /// The timeout of requests that do not name one ([`DEFAULT_CALL_TIMEOUT`]).
     pub call_timeout: Duration,
-    /// The cap on live handles ([`DEFAULT_MAX_HANDLES`]).
+    /// The cap on live handles ([`DEFAULT_MAX_HANDLES`]). Nothing is allocated for it up front;
+    /// the table grows with the handles actually held.
     pub max_handles: usize,
-    /// How many requests may wait for the worker ([`DEFAULT_QUEUE_CAPACITY`], at least 1).
+    /// How many requests may wait for the worker ([`DEFAULT_QUEUE_CAPACITY`]); clamped to 1 to
+    /// [`MAX_QUEUE_CAPACITY`] when the session starts.
     pub queue_capacity: usize,
     /// How long dropping the last handle waits for the worker to stop
     /// ([`DEFAULT_SHUTDOWN_TIMEOUT`]); a worker stuck in a call is left to finish on its own.
@@ -107,10 +121,10 @@ impl SessionOptions {
         self
     }
 
-    /// Sets [`SessionOptions::queue_capacity`].
+    /// Sets [`SessionOptions::queue_capacity`], clamped to 1 to [`MAX_QUEUE_CAPACITY`].
     #[must_use]
     pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
-        self.queue_capacity = capacity.max(1);
+        self.queue_capacity = capacity.clamp(1, MAX_QUEUE_CAPACITY);
         self
     }
 
@@ -196,6 +210,8 @@ struct InFlight {
 struct Progress {
     next_seq: u64,
     in_flight: Option<InFlight>,
+    /// The worker thread has ended; nothing will ever run again.
+    dead: bool,
 }
 
 /// What the callers and the worker share.
@@ -209,6 +225,19 @@ impl State {
         // Nothing panics while holding the lock; if something ever did, the state is still
         // consistent field by field, so recover it rather than fail every later request.
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Marks the session dead when the worker thread ends, however it ends (unwinding included), so
+/// callers get [`AutomationError::WorkerGone`] instead of a [`AutomationError::Busy`] that never
+/// clears.
+struct ExitGuard(Arc<State>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let mut progress = self.0.lock();
+        progress.dead = true;
+        progress.in_flight = None;
     }
 }
 
@@ -325,12 +354,21 @@ impl Worker {
             &format!("the result of {name}"),
         );
         drop(result);
-        let raw = raw?;
+        // A disconnect can show up while converting (an `IUnknown` asked for `IDispatch`).
+        let raw = self.watch(raw)?;
+        // Check the room before claiming: a result that does not fit is released here, while the
+        // caller still waits with its timeout (a `Release` may stall in the server).
+        let objects = variant::object_count(&raw);
+        if objects > self.table.free() {
+            drop(raw);
+            return Err(AutomationError::HandleTableFull { limit: self.table.limit() });
+        }
         if !ticket.claim() {
             // Nobody waits for this result: drop it here, objects included.
             drop(raw);
             return Err(AutomationError::WorkerGone);
         }
+        // Fits (checked above), so this only moves objects into the table: no COM call.
         variant::into_value(raw, &mut self.table)
     }
 
@@ -505,7 +543,7 @@ impl Session {
             source: Some(source),
         })?;
         let state = Arc::new(State { wake, progress: Mutex::new(Progress::default()) });
-        let capacity = options.queue_capacity.max(1);
+        let capacity = options.queue_capacity.clamp(1, MAX_QUEUE_CAPACITY);
         let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
@@ -515,6 +553,7 @@ impl Session {
         let thread = std::thread::Builder::new()
             .name(format!("se-com-sta-{session}"))
             .spawn(move || {
+                let _exit = ExitGuard(Arc::clone(&worker_state));
                 run(&rx, &worker_state, connector, limits, &ready_tx);
                 drop(rx);
                 let _ = done_tx.send(());
@@ -573,6 +612,9 @@ impl Session {
         let state = &self.shared.state;
         let seq = {
             let mut progress = state.lock();
+            if progress.dead {
+                return Err(AutomationError::WorkerGone);
+            }
             if let Some(f) = progress.in_flight.as_ref().filter(|f| f.abandoned) {
                 return Err(AutomationError::Busy {
                     member: f.member.clone(),

@@ -12,7 +12,7 @@
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{
-    DECIMAL, DECIMAL_0, DECIMAL_0_0, DECIMAL_1, E_OUTOFMEMORY, VARIANT_BOOL,
+    DECIMAL, DECIMAL_0, DECIMAL_0_0, DECIMAL_1, E_NOINTERFACE, E_OUTOFMEMORY, VARIANT_BOOL,
 };
 use windows::Win32::System::Com::{CY, IDispatch, SAFEARRAY};
 use windows::Win32::System::Ole::{
@@ -29,6 +29,7 @@ use windows::core::{BSTR, IUnknown, Interface};
 
 use super::error::AutomationError;
 use super::handles::HandleTable;
+use super::invoke::is_disconnect;
 use super::value::{Currency, Decimal, Handle, OleDate, Value};
 
 /// The longest string converted in either direction, in UTF-16 units (1 Mi units, 2 MiB).
@@ -393,8 +394,16 @@ fn from_variant_at(
             let unknown: Option<IUnknown> = unsafe { (*p.punkVal).clone() };
             match unknown {
                 None => plain(Value::Nothing),
-                Some(unknown) => unknown.cast::<IDispatch>().map(Raw::Object).map_err(|_| {
-                    unsupported(vt, &format!("{context} (IUnknown without IDispatch)"))
+                Some(unknown) => unknown.cast::<IDispatch>().map(Raw::Object).map_err(|e| {
+                    let hr = e.code();
+                    if hr == E_NOINTERFACE {
+                        unsupported(vt, &format!("{context} (IUnknown without IDispatch)"))
+                    } else if is_disconnect(hr) {
+                        // The object's server is gone: the session must drop its handles.
+                        AutomationError::Disconnected { member: context.to_owned(), hresult: hr.0 }
+                    } else {
+                        com(&format!("{context} (asking an IUnknown for IDispatch)"), e)
+                    }
                 }),
             }
         }
@@ -508,6 +517,15 @@ fn array_from(
     }
     drop(access);
     Ok(Raw::Array(items))
+}
+
+/// The number of objects in `raw`: how many handles moving it into the table takes.
+pub(crate) fn object_count(raw: &Raw) -> usize {
+    match raw {
+        Raw::Plain(_) => 0,
+        Raw::Object(_) => 1,
+        Raw::Array(items) => items.iter().map(object_count).fold(0, usize::saturating_add),
+    }
 }
 
 /// Moves the objects of `raw` into the handle table. On failure (a full table) the handles this

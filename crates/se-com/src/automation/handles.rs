@@ -39,6 +39,16 @@ impl<T> HandleTable<T> {
         self.live
     }
 
+    /// The cap on live handles.
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// How many more handles fit.
+    pub(crate) fn free(&self) -> usize {
+        self.limit.saturating_sub(self.live)
+    }
+
     /// Stores `value` and returns its handle; fails (dropping `value`) when the table is full.
     pub(crate) fn insert(&mut self, value: T) -> Result<Handle, AutomationError> {
         if self.live >= self.limit {
@@ -159,8 +169,10 @@ mod tests {
         table.insert(2).unwrap();
         assert!(matches!(table.insert(3), Err(AutomationError::HandleTableFull { limit: 2 })));
         table.remove(a).unwrap();
+        assert_eq!((table.free(), table.limit()), (1, 2));
         table.insert(4).unwrap();
         assert_eq!(table.len(), 2);
+        assert_eq!(table.free(), 0);
     }
 
     #[test]

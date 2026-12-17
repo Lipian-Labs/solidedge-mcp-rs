@@ -24,9 +24,9 @@ use windows::Win32::Foundation::{
     DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_DISCONNECTED,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, CLSIDFromProgID, CoCreateInstance, DISPATCH_FLAGS, DISPATCH_METHOD,
-    DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl, IGlobalInterfaceTable,
-    ITypeInfo, SAFEARRAYBOUND,
+    CLSCTX_INPROC_SERVER, CLSIDFromProgID, CoCreateInstance, CoDisconnectObject, DISPATCH_FLAGS,
+    DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl,
+    IGlobalInterfaceTable, ITypeInfo, SAFEARRAYBOUND,
 };
 use windows::Win32::System::Ole::{SafeArrayCreate, SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{
@@ -113,7 +113,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 10] = [
+const MEMBERS: [(&str, i32); 12] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -124,7 +124,12 @@ const MEMBERS: [(&str, i32); 10] = [
     ("Fail", 8),
     ("ThirdArgBad", 9),
     ("Tick", 10),
+    ("SlowChildren", 11),
+    ("Hook", 12),
 ];
+
+/// What the `Hook` member returns: a result a test builds on the worker thread.
+type Hook = Arc<dyn Fn() -> VARIANT + Send + Sync>;
 
 static WEIRD_TARGET: i32 = 7;
 
@@ -133,18 +138,34 @@ struct Probe {
     id: i64,
     counters: Arc<Counters>,
     gate: Option<Arc<Gate>>,
+    /// When set, the final `Release` blocks on this gate before the probe goes.
+    slow_release: Option<Arc<Gate>>,
+    hook: Option<Hook>,
 }
 
 impl Probe {
     fn dispatch(counters: &Arc<Counters>, gate: Option<Arc<Gate>>) -> IDispatch {
+        Self::build(counters, gate, None, None)
+    }
+
+    fn build(
+        counters: &Arc<Counters>,
+        gate: Option<Arc<Gate>>,
+        slow_release: Option<Arc<Gate>>,
+        hook: Option<Hook>,
+    ) -> IDispatch {
         counters.created.fetch_add(1, Ordering::SeqCst);
         let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
-        Probe { id, counters: Arc::clone(counters), gate }.into()
+        Probe { id, counters: Arc::clone(counters), gate, slow_release, hook }.into()
     }
 }
 
 impl Drop for Probe {
     fn drop(&mut self) {
+        if let Some(gate) = &self.slow_release {
+            let _ = gate.entered.lock().unwrap().send(());
+            let _ = gate.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
         self.counters.dropped.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -280,6 +301,23 @@ impl IDispatch_Impl for Probe_Impl {
                 return Err(DISP_E_TYPEMISMATCH.into());
             }
             10 if flags == DISPATCH_METHOD => {}
+            11 if want_get => {
+                // Three children whose last `Release` blocks on this probe's gate.
+                // SAFETY: as for `Children`.
+                unsafe {
+                    let psa = SafeArrayCreateVector(VT_DISPATCH, 0, 3);
+                    for i in 0..3i32 {
+                        let child = Probe::build(&self.counters, None, self.gate.clone(), None);
+                        SafeArrayPutElement(psa, &raw const i, child.as_raw())?;
+                    }
+                    let mut v = VARIANT::default();
+                    let header = header_mut(&mut v);
+                    header.vt = VARENUM(VT_ARRAY.0 | VT_DISPATCH.0);
+                    header.Anonymous.parray = psa;
+                    set(v);
+                }
+            }
+            12 => set((self.hook.as_ref().unwrap())()),
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
         Ok(())
@@ -292,11 +330,21 @@ fn probe_session(
     gate: Option<Arc<Gate>>,
     options: SessionOptions,
 ) -> Session {
+    probe_session_with(counters, gate, None, options)
+}
+
+/// As [`probe_session`], with a `Hook` member.
+fn probe_session_with(
+    counters: &Arc<Counters>,
+    gate: Option<Arc<Gate>>,
+    hook: Option<Hook>,
+    options: SessionOptions,
+) -> Session {
     let counters = Arc::clone(counters);
     Session::start(
         move || {
             counters.connects.fetch_add(1, Ordering::SeqCst);
-            Ok(Probe::dispatch(&counters, gate.clone()))
+            Ok(Probe::build(&counters, gate.clone(), None, hook.clone()))
         },
         options,
     )
@@ -1052,4 +1100,141 @@ fn ole_dates_match_the_system_conversion() {
         );
         assert_eq!(system, pure, "{value}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review round: worker correctness
+
+/// A result that does not fit in the handle table is released before the worker claims it, so a
+/// `Release` that stalls in the server costs the caller a `Timeout`, not an untimed wait.
+#[test]
+fn a_result_that_does_not_fit_is_released_before_the_claim() {
+    let counters = Arc::new(Counters::default());
+    let (gate, entered, release) = gate();
+    let session = probe_session(&counters, Some(gate), options().with_max_handles(1));
+    session.attach().unwrap();
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let short = session.with_timeout(Duration::from_millis(300));
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(short.get(Target::Root, "SlowChildren", &[]));
+    });
+    let outcome = rx.recv_timeout(Duration::from_secs(10));
+    // Let the three slow releases finish whatever happened.
+    for _ in 0..3 {
+        release.send(()).unwrap();
+    }
+    let outcome =
+        outcome.expect("the caller waited without its timeout while objects were released");
+    assert!(
+        matches!(&outcome, Err(AutomationError::Timeout { member, .. }) if member == "SlowChildren"),
+        "{outcome:?}"
+    );
+    entered.recv_timeout(Duration::from_secs(10)).expect("no release started");
+    let status = eventually(Duration::from_secs(10), || session.status().ok());
+    assert_eq!(status.live_handles, 1);
+    assert_eq!(counters.live(), 2, "root and the first child; the three were released");
+}
+
+/// Shares the root of `session` in the global interface table under `iid`.
+fn share_root_as(session: &Session, iid: GUID) -> u32 {
+    session
+        .submit("share", move |worker, _| {
+            let root: IUnknown = worker.target(Target::Root)?.cast().map_err(git_error)?;
+            // SAFETY: `root` is live on this (its own) apartment's thread; the table AddRefs it.
+            unsafe { global_table().RegisterInterfaceInGlobal(&root, &iid) }.map_err(git_error)
+        })
+        .unwrap()
+}
+
+/// A disconnect that shows up while converting a result (an `IUnknown` proxy whose object was
+/// disconnected, asked for `IDispatch`) is `Disconnected` and drops the session's handles.
+#[test]
+fn a_disconnect_during_conversion_drops_the_session() {
+    // The far object: the root of another session, shared as a bare `IUnknown` so a proxy to it
+    // has to ask the server for `IDispatch`. A `Scripting.Dictionary`, not a probe: objects made
+    // with `#[implement]` are agile (free-threaded marshaling), so another apartment would get
+    // the object itself rather than a proxy that a disconnect can cut off.
+    let far = dictionary();
+    let cookie = share_root_as(&far, IUnknown::IID);
+    let far_in_hook = far.clone();
+    let hook: Hook = Arc::new(move || {
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` receives an AddRef'd `IUnknown` proxy, owned below by `from_raw`.
+        unsafe { global_table().GetInterfaceFromGlobal(cookie, &IUnknown::IID, &raw mut raw) }
+            .unwrap();
+        // SAFETY: `raw` is the non-null interface the call just returned, owned from here on.
+        let proxy = unsafe { IUnknown::from_raw(raw) };
+        far_in_hook
+            .submit("disconnect", |worker, _| {
+                let root = worker.target(Target::Root)?;
+                // SAFETY: called on the object's own apartment thread; cuts every proxy off.
+                unsafe { CoDisconnectObject(&root, None) }.map_err(git_error)
+            })
+            .unwrap();
+        let mut v = VARIANT::default();
+        let header = header_mut(&mut v);
+        header.vt = VT_UNKNOWN;
+        header.Anonymous.punkVal = ManuallyDrop::new(Some(proxy));
+        v
+    });
+    let counters = Arc::new(Counters::default());
+    let session = probe_session_with(&counters, None, Some(hook), options());
+    let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.get(Target::Root, "Hook", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    let status = session.status().unwrap();
+    assert!(!status.connected);
+    assert_eq!(status.live_handles, 0);
+    assert_eq!(counters.live(), 0, "root and child released");
+    assert!(matches!(
+        session.get(child.into(), "Id", &[]),
+        Err(AutomationError::StaleHandle { .. })
+    ));
+    far.submit("revoke", move |_, _| {
+        // SAFETY: revokes the entry registered above.
+        unsafe { global_table().RevokeInterfaceFromGlobal(cookie) }.map_err(git_error)
+    })
+    .unwrap();
+}
+
+/// A worker that dies while its call is abandoned leaves `WorkerGone`, not `Busy` forever.
+#[test]
+fn a_worker_that_dies_after_a_timeout_is_gone_not_busy() {
+    let (entered_tx, entered_rx) = mpsc::sync_channel::<()>(1);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let connector = move || -> Result<IDispatch, AutomationError> {
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(30));
+        panic!("test: the connector dies");
+    };
+    let session = Session::start(connector, options()).unwrap();
+    let err = session.with_timeout(Duration::from_millis(200)).attach().unwrap_err();
+    assert!(matches!(err, AutomationError::Timeout { .. }), "{err:?}");
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(session.status(), Err(AutomationError::Busy { .. })));
+    release_tx.send(()).unwrap();
+    eventually(Duration::from_secs(10), || match session.status() {
+        Err(AutomationError::WorkerGone) => Some(()),
+        Err(AutomationError::Busy { .. }) => None,
+        other => panic!("{other:?}"),
+    });
+    assert!(matches!(session.get(Target::Root, "Id", &[]), Err(AutomationError::WorkerGone)));
+}
+
+#[test]
+fn huge_queue_and_handle_limits_are_safe() {
+    assert_eq!(
+        SessionOptions::default().with_queue_capacity(usize::MAX).queue_capacity,
+        MAX_QUEUE_CAPACITY
+    );
+    assert_eq!(SessionOptions::default().with_queue_capacity(0).queue_capacity, 1);
+    // The fields are public: set them directly, past the builder's clamp.
+    let mut huge = options();
+    huge.queue_capacity = usize::MAX;
+    huge.max_handles = usize::MAX;
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, huge);
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    assert_eq!(session.status().unwrap().live_handles, 1);
 }

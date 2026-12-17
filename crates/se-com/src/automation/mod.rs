@@ -77,7 +77,7 @@
 //! | `DISP_E_TYPEMISMATCH` (with `puArgErr`), `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE` | `TypeMismatch` |
 //! | `DISP_E_PARAMNOTFOUND` (with `puArgErr`) | `ParameterNotFound` |
 //! | `DISP_E_EXCEPTION` | `Exception` (source, description, `wCode`, `scode`, after the deferred fill-in) |
-//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE` (also as an exception's `scode`) | `Disconnected` |
+//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` (also as an exception's `scode`) | `Disconnected` |
 //! | anything else | `Com` |
 //!
 //! The backend's own refusals are `InvalidName`, `TooManyArguments`, `ObjectPutRefused`,
@@ -113,6 +113,6 @@ pub use value::{
 };
 pub use variant::{MAX_ARRAY_ELEMENTS, MAX_STRING_UNITS, MAX_TOTAL_STRING_UNITS};
 pub use worker::{
-    DEFAULT_CALL_TIMEOUT, DEFAULT_QUEUE_CAPACITY, DEFAULT_SHUTDOWN_TIMEOUT, Session,
-    SessionOptions, Status, Target,
+    DEFAULT_CALL_TIMEOUT, DEFAULT_QUEUE_CAPACITY, DEFAULT_SHUTDOWN_TIMEOUT, MAX_QUEUE_CAPACITY,
+    Session, SessionOptions, Status, Target,
 };
