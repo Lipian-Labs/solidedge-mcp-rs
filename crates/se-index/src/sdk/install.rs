@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use super::archive::{Checker, classify, open, open_regular, plan, safe_components};
 use super::layout::{
     HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child, child_any, is_placeable_part,
+    qualifies_as_part,
 };
 use super::{
     MAX_ARCHIVE_ENTRIES, MAX_TOTAL_BYTES, SdkError, SourceKind, UnsafeReason, unique_path,
@@ -111,10 +112,13 @@ const BACKUP_PREFIX: &str = ".se-mcp-backup";
 /// Unpack or copy each source into the SDK home `home`, which is created when missing.
 ///
 /// - The SDK archive or an SDK folder: the SDK parts in its `SDK` folder go into `home`
-///   (`sesdk.chm`, `API_Samples`, `Advanced`, `Sample_Programs`). Every other top-level entry
-///   (the readme, anything else next to the parts) is left out: it is never unpacked or copied,
-///   so a same-named entry in a home shared with other content is never replaced, and its name
-///   is reported in [`SourceReport::ignored`]. It still counts towards the entry and size caps.
+///   (`sesdk.chm`, `API_Samples`, `Advanced`, `Sample_Programs`, and `chm_extract` when it holds
+///   help pages: extracted help, used when the help file cannot be decompiled). Every other
+///   top-level entry (the readme, anything else next to the parts, a `chm_extract` without help
+///   pages) is left out: it is never moved into the home (only a `chm_extract` is unpacked into
+///   staging before it is checked), so a same-named entry in a home shared with other content is
+///   never replaced, and its name is reported in [`SourceReport::ignored`]. It still counts
+///   towards the entry and size caps.
 /// - The sample-programs archive or folder: into `home\Sample_Programs`.
 /// - A compiled help file: to `home\sesdk.chm`.
 ///
@@ -489,7 +493,8 @@ impl PartsFilter {
 
 /// Move each SDK part at the top level of `staging` into `home` with `mover` (a rename;
 /// injected so tests can make it fail). Anything else there is never moved: it is added to
-/// [`SourceReport::ignored`] (the unpack and copy steps already leave such entries out).
+/// [`SourceReport::ignored`] (the unpack and copy steps already leave such entries out; a
+/// `chm_extract` folder is unpacked first and left out here when it holds no help page).
 fn move_parts(
     staging: &Path,
     home: &Path,
@@ -509,7 +514,7 @@ fn move_parts(
         }
         let new = staging.join(&name);
         let is_dir = fs::symlink_metadata(&new).map_err(|e| SdkError::io(&new, e))?.is_dir();
-        if !is_placeable_part(&name, if is_dir { Kind::Dir } else { Kind::File }) {
+        if !qualifies_as_part(&new, &name, if is_dir { Kind::Dir } else { Kind::File }) {
             if !report.ignored.contains(&name) {
                 report.ignored.push(name);
                 report.ignored.sort();
@@ -1043,7 +1048,9 @@ mod tests {
         // A folder called like the help file, a file called like a part folder: not parts.
         assert!(!filter.keep(&parts("sesdk.chm/x.txt"), false));
         assert!(!filter.keep(&parts("Advanced"), false));
-        assert!(!filter.keep(&parts("chm_extract/page.html"), false));
+        assert!(!filter.keep(&parts("chm_extract"), false));
+        // A chm_extract folder is unpacked; whether it holds help pages is checked when moving.
+        assert!(filter.keep(&parts("chm_extract/page.html"), false));
         assert_eq!(
             filter.ignored.into_iter().collect::<Vec<_>>(),
             vec!["Advanced", "chm_extract", "sesdk.chm"]

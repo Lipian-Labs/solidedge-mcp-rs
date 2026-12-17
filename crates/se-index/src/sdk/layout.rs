@@ -428,12 +428,15 @@ fn parent_or_dot(path: &Path) -> PathBuf {
 }
 
 /// The parts an install places directly in the SDK home, by name and kind: the only top-level
-/// entries `install_sources` ever moves into a home or replaces there.
-pub(crate) const PLACEABLE_PARTS: [(&str, Kind); 4] = [
+/// entries `install_sources` ever moves into a home or replaces there. `chm_extract` (extracted
+/// help) counts only when it holds help pages ([`qualifies_as_part`]), the rule
+/// [`SdkHome::inspect`] applies to it.
+pub(crate) const PLACEABLE_PARTS: [(&str, Kind); 5] = [
     (HELP_FILE, Kind::File),
     (API_SAMPLES, Kind::Dir),
     (ADVANCED, Kind::Dir),
     (SAMPLE_PROGRAMS, Kind::Dir),
+    (EXTRACTED_HELP_DIR, Kind::Dir),
 ];
 
 /// Whether a top-level entry called `name` of kind `kind` is one of the [`PLACEABLE_PARTS`],
@@ -442,9 +445,18 @@ pub(crate) fn is_placeable_part(name: &str, kind: Kind) -> bool {
     PLACEABLE_PARTS.iter().any(|(part, k)| *k == kind && part.eq_ignore_ascii_case(name))
 }
 
-/// Whether `dir` directly holds one of the four placeable parts.
+/// Whether the entry at `path`, called `name`, of kind `kind`, is a placeable part: one of the
+/// [`PLACEABLE_PARTS`] by name and kind and, for `chm_extract`, a folder holding help pages.
+pub(crate) fn qualifies_as_part(path: &Path, name: &str, kind: Kind) -> bool {
+    is_placeable_part(name, kind)
+        && (!name.eq_ignore_ascii_case(EXTRACTED_HELP_DIR) || is_extracted_help(path))
+}
+
+/// Whether `dir` directly holds one of the placeable parts.
 fn holds_any_part(dir: &Path) -> bool {
-    PLACEABLE_PARTS.iter().any(|(name, kind)| child(dir, name, *kind).is_some())
+    PLACEABLE_PARTS.iter().any(|(name, kind)| {
+        child(dir, name, *kind).is_some_and(|path| qualifies_as_part(&path, name, *kind))
+    })
 }
 
 /// Whether `dir` directly holds help pages and either a contents (`.hhc`) file or at least one

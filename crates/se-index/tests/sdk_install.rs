@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use se_index::sdk::{
     HomeChoice, HomeReason, INSTALL_LOCK, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES,
-    MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError,
-    SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
+    MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError, SdkHome,
+    SdkPart, SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
     install_sources,
 };
 
@@ -607,6 +607,90 @@ fn entries_that_are_not_sdk_parts_are_left_out_of_a_shared_home() {
                 "{label} {replace}"
             );
         }
+    }
+}
+
+#[test]
+fn a_chm_extract_with_help_pages_is_placed_and_one_without_is_left_out() {
+    let dir = scratch("install-chm-extract");
+    // A folder source: the SDK parts plus extracted help pages in chm_extract.
+    let with_pages = dir.join("with").join("SDK");
+    put(&with_pages, "sesdk.chm", "ITSF invented help");
+    put(&with_pages, "API_Samples/Samples/cs/Spin/Spin.cs", "class Spin {}");
+    put(&with_pages, "chm_extract/FixtureLib~Widget.html", "<html>invented page</html>");
+    put(&with_pages, "chm_extract/toc.hhc", "<ul></ul>");
+    assert_eq!(identify_source(&with_pages), SourceKind::SdkFolder);
+    // The same with a chm_extract holding no help page.
+    let without_pages = dir.join("without").join("SDK");
+    put(&without_pages, "sesdk.chm", "ITSF invented help");
+    put(&without_pages, "API_Samples/Samples/cs/Spin/Spin.cs", "class Spin {}");
+    put(&without_pages, "chm_extract/notes.txt", "the source's notes");
+    // An archive holding chm_extract with pages.
+    let mut entries = sdk_entries();
+    entries.push(folder("SDK/chm_extract/"));
+    entries.push(file("SDK/chm_extract/FixtureLib~Widget.html", b"<html>invented page</html>"));
+    let archive = write_zip(&dir.join("a.zip"), &entries);
+
+    for (label, source) in [("folder", &with_pages), ("archive", &archive)] {
+        // Into an empty home: placed, and the home's extracted help is found.
+        let home = dir.join(format!("home-{label}"));
+        let report =
+            install_sources(std::slice::from_ref(source), &home, InstallOptions::default());
+        assert!(report.is_ok(), "{label}: {report:?}");
+        let names: Vec<&str> = report.sources[0].placed.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"chm_extract"), "{label}: {names:?}");
+        assert!(!report.sources[0].ignored.contains(&"chm_extract".to_owned()), "{label}");
+        assert_eq!(
+            fs::read_to_string(home.join("chm_extract").join("FixtureLib~Widget.html")).unwrap(),
+            "<html>invented page</html>"
+        );
+        assert_eq!(
+            SdkHome::inspect(&home).path(SdkPart::ExtractedHelp),
+            Some(home.join("chm_extract").as_path())
+        );
+    }
+
+    // A home that already has a chm_extract: kept without replace, replaced with it.
+    let home = dir.join("home-existing");
+    put(&home, "chm_extract/Old.html", "<html>old page</html>");
+    let report =
+        install_sources(std::slice::from_ref(&with_pages), &home, InstallOptions::default());
+    assert!(report.is_ok(), "{report:?}");
+    assert_eq!(
+        report.sources[0].skipped,
+        vec![SkippedPart { name: "chm_extract".into(), existing: home.join("chm_extract") }]
+    );
+    assert_eq!(names_in(&home.join("chm_extract")), vec!["Old.html"]);
+    let report =
+        install_sources(std::slice::from_ref(&with_pages), &home, InstallOptions { replace: true });
+    assert!(report.is_ok(), "{report:?}");
+    assert!(
+        report.sources[0].placed.contains(&PlacedPart {
+            name: "chm_extract".into(),
+            path: home.join("chm_extract"),
+            replaced: true
+        }),
+        "{report:?}"
+    );
+    assert_eq!(names_in(&home.join("chm_extract")), vec!["FixtureLib~Widget.html", "toc.hhc"]);
+
+    // Without help pages it is not a part: left out, the home's own folder untouched.
+    for replace in [false, true] {
+        let home = dir.join(format!("home-no-pages-{replace}"));
+        put(&home, "chm_extract/notes.txt", "the home's notes");
+        let report = install_sources(
+            std::slice::from_ref(&without_pages),
+            &home,
+            InstallOptions { replace },
+        );
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(report.sources[0].ignored, vec!["chm_extract"]);
+        assert_eq!(report.sources[0].placed, placed(&home, &["API_Samples", "sesdk.chm"], false));
+        assert_eq!(
+            fs::read_to_string(home.join("chm_extract").join("notes.txt")).unwrap(),
+            "the home's notes"
+        );
+        assert_eq!(names_in(&home.join("chm_extract")), vec!["notes.txt"]);
     }
 }
 
