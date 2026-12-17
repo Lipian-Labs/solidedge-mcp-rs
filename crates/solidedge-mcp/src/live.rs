@@ -2,7 +2,8 @@
 //! The live tools' text: `se_status`, `se_documents` and `se_document` rendered from the
 //! [`Backend`](crate::backend::Backend)'s plain data, in the plain style of [`crate::render`];
 //! plus the document-name rules (Windows file-name comparison, escaping of odd names) and the
-//! choice of one document by name.
+//! choice of one document by name. The occurrence tree and the bill of materials are in
+//! [`occurrences`] and [`bom`].
 
 use std::fmt::Write as _;
 
@@ -467,6 +468,9 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
         }
     }
 }
+
+pub mod bom;
+pub mod occurrences;
 
 #[cfg(test)]
 mod tests;

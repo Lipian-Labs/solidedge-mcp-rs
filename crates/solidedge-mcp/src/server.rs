@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only), and three read-only live tools over a [`Backend`]: `se_status`, `se_documents`
-//! and `se_document`.
+//! mode only), and five read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
+//! `se_document`, `se_occurrences` and `se_bom`.
 //!
 //! # Permission mode
 //!
@@ -56,6 +56,8 @@ use se_index::db::{
 };
 
 use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
+use crate::live::bom::{self, BomArgs, BomRequest};
+use crate::live::occurrences::{self, OccurrencesArgs, TreeRequest};
 use crate::live::{self, IndexState, ServerFacts};
 use crate::mode::Mode;
 use crate::paths;
@@ -84,7 +86,10 @@ SE_MCP_MODE=engineer or full) sets it up from archives or folders the user downl
 by absolute path; the user then runs `solidedge-mcp index build`.
 5. se_status, se_documents and se_document read the running Solid Edge (they never start it and \
 never change anything): whether it runs, its version, the open documents, and one document with \
-its full path.";
+its full path.
+6. se_occurrences shows an assembly's occurrence tree (`depth` levels, `from` to go on) and se_bom \
+its bill of materials (one row per file, quantities multiplied down the levels); both read the \
+active document unless `document` names another.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -995,6 +1000,76 @@ impl SolidEdgeServer {
             }
             Ok(Err(message)) => error_result(message),
             Err(err) => error_result(format!("The SDK setup stopped unexpectedly: {err}")),
+        }
+    }
+
+    /// The occurrence tree of an assembly (the active document, or `document` by name or full
+    /// path), depth-first in tree order and indented by level: each occurrence's path, name,
+    /// referenced file (its name; the full path with `paths`), and flags (assembly with its
+    /// sub-occurrence count, quantity when not 1, hidden, reference only, not in reports).
+    /// `depth` levels (default 1); at most `limit` occurrences are read (default 200, at most
+    /// 1000), and the answer names the `from` path that goes on. Reads only.
+    #[tool(annotations(
+        title = "Show the occurrence tree of a Solid Edge assembly",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_occurrences(
+        &self,
+        Parameters(args): Parameters<OccurrencesArgs>,
+    ) -> CallToolResult {
+        let request = match TreeRequest::new(&args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        let shown = request.clone();
+        let (result, dialog) =
+            self.run_live(move |backend| occurrences::fetch_tree(backend, &request)).await;
+        let render = |tree: &_| {
+            let o = &shown.options;
+            occurrences::tree(
+                tree,
+                o.depth,
+                &o.from,
+                o.max_occurrences,
+                shown.paths,
+                MAX_RESULT_CHARS,
+            )
+        };
+        match occurrences::answer("se_occurrences", result, dialog.as_ref(), render) {
+            Ok(text) => text_result(text, ""),
+            Err(text) => error_result(text),
+        }
+    }
+
+    /// The bill of materials of an assembly (the active document, or `document` by name or
+    /// full path): one row per distinct referenced file, sorted by file name, with its total
+    /// quantity (quantities multiplied down the levels) and whether it is an assembly.
+    /// `levels`: "all" (default; sub-assemblies are rows too) or "top". Occurrences marked
+    /// reference only or not in reports are left out and counted. Reads at most
+    /// `max_occurrences` occurrences (default 2000, at most 10000); rows are paged with
+    /// `offset`. Reads only.
+    #[tool(annotations(
+        title = "Show the bill of materials of a Solid Edge assembly",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_bom(&self, Parameters(args): Parameters<BomArgs>) -> CallToolResult {
+        let request = match BomRequest::new(&args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        let shown = request.clone();
+        let (result, dialog) =
+            self.run_live(move |backend| bom::fetch_bom(backend, &request)).await;
+        let render = |data: &_| bom::bom(data, &shown, MAX_RESULT_CHARS);
+        match occurrences::answer("se_bom", result, dialog.as_ref(), render) {
+            Ok(text) => text_result(text, ""),
+            Err(text) => error_result(text),
         }
     }
 }

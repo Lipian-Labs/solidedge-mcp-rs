@@ -12,7 +12,7 @@
 //! - [`mode`]: the permission mode (`SE_MCP_MODE`).
 //! - [`paths`]: where the index, the installation, the SDK and the help cache are.
 //! - [`sdk`]: the SDK's status and setup, worded for the command line and the tools.
-//! - [`server`]: the MCP server: five read-only lookup tools, two SDK tools and three read-only
+//! - [`server`]: the MCP server: five read-only lookup tools, two SDK tools and five read-only
 //!   live tools.
 //! - [`render`]: typed query results to compact text for a model.
 //! - [`output`]: the only writer to stdout and stderr.

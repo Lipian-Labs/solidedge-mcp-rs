@@ -19,12 +19,18 @@
 //! connection (not running, busy, timeout, disconnected) fail a call.
 
 mod com;
+mod occurrences;
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::time::Duration;
 
 pub use com::ComBackend;
+pub use occurrences::{
+    ASSEMBLY_KINDS, AssemblyRead, Bom, BomLevels, BomOptions, BomRow, BomTally, DocumentRef,
+    MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats, file_name,
+    is_assembly,
+};
 
 use crate::paths::Env;
 
@@ -422,6 +428,27 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// The timeout of one call to Solid Edge; the server bounds how long a request waits for
     /// its turn with it.
     fn call_timeout(&self) -> Duration;
+
+    /// The occurrence tree of an assembly, depth-first from `options.from`, at most
+    /// `options.depth` levels and `options.max_occurrences` occurrences read; a document of
+    /// another kind is [`AssemblyRead::NotAnAssembly`] and nothing more is read.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when `options.from` names no occurrence
+    /// or the document at an index changed.
+    fn occurrences(
+        &self,
+        options: &OccurrenceOptions,
+    ) -> Result<AssemblyRead<OccurrenceTree>, BackendError>;
+
+    /// The bill of materials of an assembly: one row per distinct file with its total
+    /// quantity, reading at most `options.max_occurrences` occurrences.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::occurrences`].
+    fn bom(&self, options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError>;
 }
 
 #[cfg(test)]
