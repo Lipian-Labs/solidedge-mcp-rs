@@ -37,6 +37,8 @@ struct Painter {
     fake: Fake,
     png: Vec<u8>,
     writes_pdf: bool,
+    /// A file another program writes while Solid Edge saves the copy.
+    meanwhile: Option<PathBuf>,
 }
 
 impl Automation for Painter {
@@ -46,6 +48,9 @@ impl Automation for Painter {
 
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
         let answer = self.fake.call(target, name, args)?;
+        if let (Some(other), "SaveCopyAs") = (&self.meanwhile, name) {
+            fs::write(other, b"theirs").unwrap();
+        }
         if let Some(Value::Str(path)) = args.first() {
             match name {
                 "SaveAsImage" => fs::write(path, &self.png).unwrap(),
@@ -145,7 +150,7 @@ fn solid_edge() -> Fake {
 }
 
 fn painter(fake: Fake) -> Painter {
-    Painter { fake, png: png(), writes_pdf: true }
+    Painter { fake, png: png(), writes_pdf: true, meanwhile: None }
 }
 
 /// One call as the backend runs it; no release may be left for a later call.
@@ -265,6 +270,18 @@ fn the_draft_cap_refuses_before_documents_add() {
 }
 
 #[test]
+fn an_add_that_times_out_counts_since_the_draft_may_still_come() {
+    for (error, counted) in [(timeout as fn() -> AutomationError, 1), (refused, 0)] {
+        let mut fake = solid_edge();
+        fake.fail("docs", "Add(SolidEdge.DraftDocument)", error);
+        let p = painter(fake);
+        let (done, registry) = draw(&p, &spec());
+        done.unwrap_err();
+        assert_eq!(registry.draft_count(), counted);
+    }
+}
+
+#[test]
 fn a_failure_after_the_draft_was_added_says_it_is_still_open() {
     let cases: [Failure; 2] = [
         ("views", "AddByFold(front,3,0.2,0.1)", refused, ErrorKind::Failed),
@@ -325,8 +342,12 @@ fn a_pdf_is_written_to_a_new_path_and_an_existing_file_is_never_touched() {
     let new = dir.join("new.pdf");
     let done = draw(&p, &DrawingSpec { pdf: Some(new.clone()), ..spec() }).0.unwrap();
     assert_eq!(done.pdf.as_ref(), Some(&new));
-    assert!(has(&p, &format!("call draft.SaveCopyAs({})", new.display())));
-    assert!(new.exists());
+    assert_eq!(fs::read(&new).unwrap(), b"%PDF invented");
+    // Solid Edge got a file of the server's own, which is gone again.
+    let sent = p.fake.log().into_iter().find(|l| l.contains("SaveCopyAs")).unwrap();
+    assert!(!sent.contains("new.pdf"), "{sent}");
+    let own = sent.trim_start_matches("call draft.SaveCopyAs(").trim_end_matches(')');
+    assert!(own.ends_with(".pdf") && !PathBuf::from(own).exists(), "{sent}");
 
     let old = dir.join("old.pdf");
     fs::write(&old, b"kept").unwrap();
@@ -340,12 +361,33 @@ fn a_pdf_is_written_to_a_new_path_and_an_existing_file_is_never_touched() {
 }
 
 #[test]
+fn a_file_that_appears_while_the_copy_is_saved_is_kept() {
+    let dir = folder("meanwhile");
+    let path = dir.join("new.pdf");
+    let p = Painter { meanwhile: Some(path.clone()), ..painter(solid_edge()) };
+    let e = draw(&p, &DrawingSpec { pdf: Some(path.clone()), ..spec() }).0.unwrap_err();
+    assert!(e.to_string().contains("exists already"), "{e}");
+    assert_eq!(fs::read(&path).unwrap(), b"theirs");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_frame_that_is_not_a_finite_number_is_never_used() {
+    let mut fake = solid_edge();
+    fake.val("top", "CropLeft", Value::Float(f64::NAN));
+    let p = painter(fake);
+    let e = draw(&p, &spec()).0.unwrap_err();
+    assert!(e.to_string().contains("CropLeft"), "{e}");
+    assert!(!p.fake.log().iter().any(|l| l.contains("SetOrigin")));
+}
+
+#[test]
 fn a_copy_that_leaves_no_file_is_an_error() {
     let dir = folder("no-file");
     let p = Painter { writes_pdf: false, ..painter(solid_edge()) };
     let path = dir.join("lost.pdf");
     let e = draw(&p, &DrawingSpec { pdf: Some(path), ..spec() }).0.unwrap_err();
-    assert!(e.to_string().contains("no PDF file is at the path"), "{e}");
+    assert!(e.to_string().contains("wrote no PDF file"), "{e}");
     fs::remove_dir_all(&dir).unwrap();
 }
 

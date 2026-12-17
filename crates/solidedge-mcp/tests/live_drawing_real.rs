@@ -61,11 +61,13 @@ mod support {
         }
     }
 
-    /// A new folder for this run's files under the target folder's scratch area.
+    /// A new folder for this run's files under the target folder's scratch area. It stays on
+    /// purpose: the tester looks at the picture and the PDF.
     pub(crate) fn run_folder() -> PathBuf {
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("drawing-{stamp}"));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        fs::create_dir(&dir).unwrap();
         dir
     }
 }

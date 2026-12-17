@@ -184,7 +184,7 @@ fn borders_empty_views_unknown_counts_refusals_and_the_pdf_are_reported() {
         "no background sheet named \"A4-Sheet\" was found, so the template's border stays",
         "- top view at (0.1108, 0.1935), scale 1:1, shows NO geometry",
         "it does not fit its space at the upper right at any standard scale",
-        "how many is unknown",
+        "how many came is unknown",
         "- Solid Edge refused the right view's dimensions: refused",
         "PDF: written to C:\\Drawings\\part.pdf (the draft itself stays unsaved).",
     ] {

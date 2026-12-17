@@ -46,7 +46,12 @@ pub(super) fn drawing<A: Automation>(
     }
     let part = registry.doc(spec.document)?;
     let model = model_name(reader, part, spec.document)?;
-    let draft = add_draft(reader)?;
+    let draft = add_draft(reader).inspect_err(|e| {
+        // Solid Edge may still add it after the wait ended, so it counts.
+        if matches!(e, BackendError::Timeout { .. }) {
+            registry.add_draft();
+        }
+    })?;
     // Counted at once: the draft exists now, whatever happens below.
     registry.add_draft();
     let done = fill(reader, draft, (&model, spec)).map_err(left_open);
@@ -106,7 +111,7 @@ fn fill<A: Automation>(
     reader.release(sheet);
     let image = output::picture(reader, crate::backend::view::picture_folder())?;
     if let Some(path) = &spec.pdf {
-        output::pdf(reader, draft, path)?;
+        output::pdf(reader, draft, (path, crate::backend::view::picture_folder()))?;
     }
     Ok(DrawingDone {
         name,

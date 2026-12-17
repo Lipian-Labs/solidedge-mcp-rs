@@ -164,14 +164,15 @@ fn crops<A: Automation>(reader: &mut Reader<'_, A>, view: Handle) -> Result<Crop
     })
 }
 
-/// A number a view must answer.
+/// A finite number a view must answer.
 fn number<A: Automation>(
     reader: &mut Reader<'_, A>,
     target: Target,
     member: &str,
 ) -> Result<f64, BackendError> {
     let what = format!("DrawingView.{member}");
-    reader.float(target, member, &what)?.ok_or_else(|| BackendError::Unsupported {
+    let answer = reader.float(target, member, &what)?.filter(|n| n.is_finite());
+    answer.ok_or_else(|| BackendError::Unsupported {
         what: format!("{what} (it was not answered as a number)"),
     })
 }
