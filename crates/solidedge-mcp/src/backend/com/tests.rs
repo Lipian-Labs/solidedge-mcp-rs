@@ -697,3 +697,20 @@ fn the_dialog_probe_does_not_wait_for_a_call_in_progress() {
         DialogInfo::Unknown { reason: "the session is not attached".to_owned() }
     );
 }
+
+#[test]
+fn asking_what_is_registered_never_waits_for_a_running_modeling_call() {
+    let backend = ComBackend::with_prog_id("SeMcp.Test.NotRegistered", Duration::from_secs(1));
+    // What a modeling call holds for as long as Solid Edge works on it.
+    let calls = backend.calls.lock().unwrap();
+    let registry = backend.registry.lock().unwrap();
+    let (sent, answer) = channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| sent.send(backend.modeling_registry()).unwrap());
+        let held = answer.recv_timeout(Duration::from_secs(5));
+        // Let go before asserting, so a failure ends the test instead of hanging it.
+        drop(registry);
+        drop(calls);
+        assert_eq!(held.unwrap(), Registered::default());
+    });
+}
