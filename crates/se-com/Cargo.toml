@@ -20,22 +20,34 @@ se-index = { path = "../se-index" }
 # Microsoft's Windows API bindings, MIT OR Apache-2.0. The OLE Automation type-library and
 # `IDispatch` interfaces, COM initialisation, the registry reads that find the installation, and
 # for the automation worker its wake-up event (`Win32_System_Threading`, whose `CreateEventW`
-# signature needs `Win32_Security`) and its message loop (`Win32_UI_WindowsAndMessaging`).
+# signature needs `Win32_Security`), its message loop and the dialog probe's window queries
+# (`Win32_UI_WindowsAndMessaging`, and `Win32_UI_Input_KeyboardAndMouse` for `IsWindowEnabled`),
+# and its message filter (`IMessageFilter` lives under `Win32_Media_Audio`, its `HTASK` under
+# `Win32_Media`).
 windows = { version = "0.101.0", features = [
   "Win32_Foundation",
+  "Win32_Media",
+  "Win32_Media_Audio",
   "Win32_Security",
   "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The worker's message filter is a COM object made with `#[implement]`, which expands to paths
+# under `::windows_core`, so the crate must be named directly. Already in the dependency tree
+# through `windows` (same version), so nothing new is built or licensed.
+windows-core = "0.101.0"
 
 [target.'cfg(windows)'.dev-dependencies]
-# Tests only: `GetShortPathNameW`, to give the long-path test a real 8.3 short path.
-windows = { version = "0.101.0", features = ["Win32_Storage_FileSystem"] }
-# Tests only: the `#[implement]` macro the automation tests' `IDispatch` double is built with
-# expands to paths under `::windows_core`, so the crate must be named directly. Already in the
-# dependency tree through `windows` (same version), so nothing new is built or licensed.
-windows-core = "0.101.0"
+# Tests only: `GetShortPathNameW`, to give the long-path test a real 8.3 short path, and
+# `GetModuleHandleW` and `RegisterClassW` (whose `WNDCLASSW` needs `Win32_Graphics_Gdi`), to
+# create the dialog probe's test windows.
+windows = { version = "0.101.0", features = [
+  "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
+  "Win32_System_LibraryLoader",
+] }
