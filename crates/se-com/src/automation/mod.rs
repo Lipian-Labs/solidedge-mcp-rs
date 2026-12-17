@@ -17,10 +17,18 @@
 //! [`ActiveObject`] attaches with `GetActiveObject` to the object a running server registered for
 //! its ProgID ([`SOLID_EDGE_PROG_ID`] by default) and never starts one: a server that is not
 //! running is [`AutomationError::NotRunning`]. The attach step sits behind the [`Connector`] trait
-//! so tests can hand the worker another root object. When a call reports that the server is gone
-//! (the `HRESULT`s listed under errors), every handle is dropped, the session is marked
-//! disconnected, the call fails with [`AutomationError::Disconnected`], and only
+//! so tests can hand the worker another root object. When a call on the root reports that the
+//! server is gone (the `HRESULT`s listed under errors), every handle is dropped, the session is
+//! marked disconnected, the call fails with [`AutomationError::Disconnected`], and only
 //! [`Session::attach`] or the next request on [`Target::Root`] attaches again, under a new epoch.
+//! When a call on an object handle reports it, the worker first probes the root once, inside the
+//! same request (`IDispatch::GetTypeInfoCount`, a real round trip that changes nothing): if the
+//! root answers, or refuses as busy (only a live server refuses), only that handle is released
+//! and the call fails with [`AutomationError::ObjectGone`], keeping the root, every other handle
+//! and the epoch; otherwise it is the full disconnect above, with the original error. A busy
+//! probe counts as alive because the other choice would drop every live handle on a merely busy
+//! server, while releasing the one handle that already reported its object gone can never leave a
+//! handle naming a wrong object. `worker.rs` has the details.
 //! [`Session::status`] never attaches, and a request on a handle from before the disconnect is
 //! [`AutomationError::StaleHandle`] without attaching: callers get their child handles again.
 //!
@@ -114,7 +122,7 @@
 //! | `DISP_E_PARAMNOTFOUND` (with `puArgErr`) | `ParameterNotFound` |
 //! | `DISP_E_EXCEPTION` | `Exception` (source, description, `wCode`, `scode`, after the deferred fill-in) |
 //! | `RPC_E_CALL_REJECTED`, `RPC_E_SERVERCALL_RETRYLATER` | `ServerBusy` |
-//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` (also as an exception's `scode`) | `Disconnected` |
+//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` (also as an exception's `scode`) | `Disconnected` on the root, or when the root probe fails; `ObjectGone` on an object handle whose root still answers |
 //! | anything else | `Com` |
 //!
 //! The backend's own refusals are `InvalidName`, `TooManyArguments`, `ObjectPutRefused`,

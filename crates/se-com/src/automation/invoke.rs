@@ -43,8 +43,9 @@ pub(crate) const RPC_CALL_FAILED: HRESULT = HRESULT(0x8007_06BE_u32 as i32);
 /// `HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE)`: the call failed and did not execute.
 pub(crate) const RPC_CALL_FAILED_DNE: HRESULT = HRESULT(0x8007_06BF_u32 as i32);
 
-/// The `HRESULT`s that mean the server (or the object's stub in it) is gone, so every proxy this
-/// session holds is dead. From Microsoft's COM error documentation: `RPC_E_DISCONNECTED` (the
+/// The `HRESULT`s that mean the server (or the object's stub in it) is gone: on the root, every
+/// proxy this session holds is dead; on another object, the worker probes the root before it
+/// decides (see `worker.rs`). From Microsoft's COM error documentation: `RPC_E_DISCONNECTED` (the
 /// object disconnected from its clients), `CO_E_OBJNOTCONNECTED` (not connected to the server),
 /// `RPC_E_SERVER_DIED` / `RPC_E_SERVER_DIED_DNE` (the server died during the call),
 /// `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING` (the server is shutting down), and the

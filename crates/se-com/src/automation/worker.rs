@@ -41,6 +41,19 @@
 //!
 //! A worker thread that ends for any reason, unwinding included, marks the session dead, so later
 //! requests fail with [`AutomationError::WorkerGone`] rather than [`AutomationError::Busy`].
+//!
+//! # One object gone, or the server
+//!
+//! A server-gone `HRESULT` from a request on the root is a full disconnect: every handle and the
+//! root are dropped ([`AutomationError::Disconnected`]). From a request on an object handle it may
+//! mean only that this one object went away (a Solid Edge document object after its document was
+//! closed, say), so the worker first probes the root once, in the same request, under its
+//! deadline and the message filter's call scope (`invoke::probe_root`, `GetTypeInfoCount`). If the
+//! root answers, or refuses as busy, only that handle is released and the request fails with
+//! [`AutomationError::ObjectGone`]; if it fails in any other way, the session disconnects fully
+//! and the request fails with the original `Disconnected`. A disconnect noticed while converting
+//! the result of a call on a handle follows the same rule, but releases nothing: the object that
+//! went away was a result without a handle yet, and the target answered the call.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};

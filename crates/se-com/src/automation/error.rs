@@ -146,8 +146,10 @@ pub enum AutomationError {
         /// The `HRESULT` describing the error (`scode`); 0 when it used `code` instead.
         scode: i32,
     },
-    /// The server went away (it exited or crashed) during this request. Every handle has been
-    /// dropped; the next request attaches again.
+    /// The server went away (it exited or crashed) during this request: a server-gone `HRESULT`
+    /// on the root, or on an object handle when the root then failed its probe too (see
+    /// [`AutomationError::ObjectGone`]). Every handle has been dropped; the next request attaches
+    /// again.
     Disconnected {
         /// The member being called, or what the worker was doing.
         member: String,
