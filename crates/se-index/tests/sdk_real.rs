@@ -97,7 +97,7 @@ fn real_install_has_every_part() {
 }
 
 #[test]
-#[ignore = "needs Solid Edge with the SDK placed in its SDK folder (SE_MCP_INSTALL), on Windows"]
+#[ignore = "needs Solid Edge with the SDK placed in its SDK folder (SE_MCP_INSTALL)"]
 fn real_help_file_decompiles_and_parses() {
     let status = SdkHome::inspect(&install_sdk());
     let chm = status.path(SdkPart::HelpFile).expect("no help file").to_path_buf();

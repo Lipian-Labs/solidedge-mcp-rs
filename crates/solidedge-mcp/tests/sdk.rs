@@ -277,19 +277,20 @@ fn a_failed_decompile_still_builds_and_says_why() {
     let src = sources(&p.dir);
     sdk_home(&p.sdk(), true, true, false, false);
     let index = p.dir.join("index.db");
-    let unsupported = |_: &Path, _: &Path| -> Result<PathBuf, SdkError> {
-        Err(SdkError::Unsupported { what: "decompiling the help file with hh.exe" })
+    let missing_tool = |_: &Path, _: &Path| -> Result<PathBuf, SdkError> {
+        Err(SdkError::HelpToolMissing { path: PathBuf::from(r"C:\Example\hh.exe") })
     };
-    let hooks = Hooks { decompile: &unsupported, writable: None };
+    let hooks = Hooks { decompile: &missing_tool, writable: None };
     let ran =
         run_in(&["index", "build", "--idl", s(&src.idl), "--index", s(&index)], &p.vars(), hooks);
     assert_eq!(ran.code, 0, "{}", ran.err);
     let out = &ran.out;
     assert!(
         out.contains(
-            "The compiled help file could not be decompiled: decompiling the help file with \
-             hh.exe needs Windows. Decompiling the help file needs Windows; on this system point \
-             --sdk at an already extracted help folder instead.\nHelp pages were not added.\n"
+            "The compiled help file could not be decompiled: the Windows help tool is missing: \
+             C:\\Example\\hh.exe. The Windows help tool hh.exe is missing; it is part of Windows \
+             (HTML Help), so restore it and run `solidedge-mcp index build` again.\nHelp pages \
+             were not added.\n"
         ),
         "{out}"
     );

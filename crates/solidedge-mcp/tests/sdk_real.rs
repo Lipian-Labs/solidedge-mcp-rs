@@ -12,7 +12,6 @@
 //! $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"
 //! cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture
 //! ```
-#![cfg(windows)]
 
 mod common;
 

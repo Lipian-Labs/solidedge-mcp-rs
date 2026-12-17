@@ -28,7 +28,6 @@ mod support {
             .env_remove("SE_MCP_HELP_CACHE")
             .env_remove("SE_MCP_MODE")
             .env("LOCALAPPDATA", &data)
-            .env("XDG_DATA_HOME", &data)
             .output()
             .unwrap()
     }
@@ -211,15 +210,6 @@ fn bad_sources_fail_with_code_1() {
         "{stderr}"
     );
     assert!(!index.exists());
-}
-
-#[cfg(not(windows))]
-#[test]
-fn type_libraries_need_windows() {
-    let dir = scratch("cli-not-windows");
-    let out = run(&["index", "build", "--install", s(&dir), "--index", s(&dir.join("i.db"))]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("needs Windows"), "{}", text(&out.stderr));
 }
 
 #[test]

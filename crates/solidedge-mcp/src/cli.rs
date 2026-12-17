@@ -528,18 +528,11 @@ fn run_sdk_install<O: Write, E: Write>(
     if outcome.ok { EXIT_OK } else { EXIT_FAILURE }
 }
 
-/// The installation the registry knows (Windows only).
-#[cfg(windows)]
+/// The installation the registry knows.
 fn registry_install() -> Option<PathBuf> {
     // `find_install_dir` reads SE_MCP_INSTALL first; it was found unset or empty above, and an
     // empty value makes it fall through to the registry as well.
     se_com::typelib::find_install_dir()
-}
-
-/// There is no registry outside Windows; type libraries cannot be read there anyway.
-#[cfg(not(windows))]
-fn registry_install() -> Option<PathBuf> {
-    None
 }
 
 fn run_stats<O: Write, E: Write>(

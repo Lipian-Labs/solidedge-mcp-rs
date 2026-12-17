@@ -259,35 +259,12 @@ mod support {
         let mut report = install_sources(&[source.to_path_buf()], home, InstallOptions::default());
         report.sources.remove(0).error.expect("the source should be refused")
     }
-
-    /// Make a named pipe with `mkfifo`.
-    #[cfg(unix)]
-    pub(crate) fn mkfifo(path: &Path) {
-        let status = std::process::Command::new("mkfifo").arg(path).status().unwrap();
-        assert!(status.success(), "mkfifo {} failed: {status}", path.display());
-    }
-
-    /// Run `f` on its own thread and fail if it takes more than ten seconds, so a regression that
-    /// opens a pipe (which blocks for ever with no writer) fails the test instead of hanging it.
-    /// The stuck thread is left behind; the test process ends anyway.
-    #[cfg(unix)]
-    pub(crate) fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(f());
-        });
-        receive
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("blocked: something opened the pipe")
-    }
 }
 
 use support::{
     dir_entry, fake_chm, file, folder, hostile, install_error, names, names_in, programs_entries,
     put, scratch, sdk_entries, tree, write_zip,
 };
-#[cfg(unix)]
-use support::{mkfifo, within};
 
 // ---------------------------------------------------------------------------------------------
 // Recognition
@@ -821,10 +798,7 @@ fn a_source_folder_with_a_link_is_refused() {
     put(&programs, "B/B.sln", "x");
     let target = dir.join("elsewhere");
     fs::create_dir_all(&target).unwrap();
-    #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_dir(&target, programs.join("A").join("link"));
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&target, programs.join("A").join("link"));
     if linked.is_err() {
         // Creating links needs a privilege on Windows without developer mode; nothing to test.
         return;
@@ -1067,58 +1041,6 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
     drop(held);
 }
 
-/// A pipe as a source, or inside a source folder, is refused without being opened; opening it
-/// would block for ever (no writer ever comes), so every call runs under a ten-second guard.
-#[cfg(unix)]
-#[test]
-fn pipes_are_refused_as_sources_and_inside_them() {
-    let dir = scratch("fifo-sources");
-    let fifo = dir.join("download.zip");
-    mkfifo(&fifo);
-    let source = fifo.clone();
-    let kind = within(move || identify_source(&source));
-    assert_eq!(kind, unknown("it is not a regular file or folder"));
-    let home = dir.join("home");
-    let err = within(move || install_error(&fifo, &home));
-    assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
-
-    let programs = dir.join("programs");
-    put(&programs, "A/A.sln", "x");
-    put(&programs, "B/B.sln", "x");
-    mkfifo(&programs.join("B").join("pipe.txt"));
-    let source = programs.clone();
-    let kind = within(move || identify_source(&source));
-    assert_eq!(kind, SourceKind::SampleProgramsFolder);
-    let home = dir.join("home");
-    let err = within(move || install_error(&programs, &home));
-    assert_eq!(unsafe_reason(&err), Some(("B/pipe.txt", &UnsafeReason::SpecialFile)), "{err:?}");
-}
-
-/// A home that can be written but not listed: an existing part cannot be seen, so nothing may
-/// be moved in as if it were absent. Root can list anything, so the check is skipped then.
-#[cfg(unix)]
-#[test]
-fn an_unlistable_home_is_an_error_not_an_empty_home() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = scratch("unlistable-home");
-    let home = dir.join("home");
-    put(&home, "sesdk.chm", "the original");
-    let chm = dir.join("new.chm");
-    fs::write(&chm, fake_chm("the replacement")).unwrap();
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o300)).unwrap();
-    let privileged = fs::read_dir(&home).is_ok();
-    let report = (!privileged)
-        .then(|| install_sources(std::slice::from_ref(&chm), &home, InstallOptions::default()));
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
-    let Some(mut report) = report else {
-        return;
-    };
-    let err = report.sources.remove(0).error.expect("an unlistable home must be an error");
-    assert!(matches!(&err, SdkError::Io { path, .. } if *path == home), "{err:?}");
-    assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "the original");
-    assert_eq!(names(&tree(&home)), vec!["sesdk.chm"]);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Ambiguous end records, reserved names, `..` in the home
 // ---------------------------------------------------------------------------------------------
@@ -1242,18 +1164,6 @@ fn dotdot_through_a_link_is_refused(linked: std::io::Result<()>, dir: &Path, pro
     assert!(report.is_ok(), "{report:?}");
 }
 
-#[cfg(unix)]
-#[test]
-fn dotdot_after_a_missing_folder_is_refused_unix() {
-    let dir = scratch("dotdot-link-unix");
-    let programs = dir.join("programs");
-    put(&programs, "A/A.sln", "x");
-    put(&programs, "B/B.sln", "x");
-    let linked = std::os::unix::fs::symlink(&programs, dir.join("alias"));
-    dotdot_through_a_link_is_refused(linked, &dir, &programs);
-}
-
-#[cfg(windows)]
 #[test]
 fn dotdot_after_a_missing_folder_is_refused_windows() {
     let dir = scratch("dotdot-link-windows");

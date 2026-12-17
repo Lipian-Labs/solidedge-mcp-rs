@@ -59,27 +59,6 @@ mod support {
                 .collect(),
         }
     }
-
-    /// Make a named pipe with `mkfifo`.
-    #[cfg(unix)]
-    pub(crate) fn mkfifo(path: &Path) {
-        let status = std::process::Command::new("mkfifo").arg(path).status().unwrap();
-        assert!(status.success(), "mkfifo {} failed: {status}", path.display());
-    }
-
-    /// Run `f` on its own thread and fail if it takes more than ten seconds, so a regression that
-    /// opens a pipe (which blocks for ever with no writer) fails the test instead of hanging it.
-    /// The stuck thread is left behind; the test process ends anyway.
-    #[cfg(unix)]
-    pub(crate) fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(f());
-        });
-        receive
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("blocked: something opened the pipe")
-    }
 }
 
 use support::{home_with, put, scratch, status};
@@ -477,8 +456,6 @@ mod decompile {
         contents_file, decompile_help, decompile_help_with, listed_files, listed_pages,
     };
 
-    #[cfg(unix)]
-    use super::support::{mkfifo, within};
     use super::support::{put, scratch};
 
     /// A stand-in decompiler: writes two invented pages and a contents file into `out`.
@@ -591,7 +568,6 @@ mod decompile {
     }
 
     /// The folders in a cache root.
-    #[cfg(windows)]
     fn folders(dir: &Path) -> usize {
         fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir()).count()
     }
@@ -945,7 +921,6 @@ mod decompile {
     }
 
     /// The real wrapper checks the file before running `hh.exe`.
-    #[cfg(windows)]
     #[test]
     fn the_windows_wrapper_reports_a_missing_help_file() {
         let dir = scratch("missing-chm-hh");
@@ -1078,22 +1053,8 @@ mod decompile {
         assert_eq!(names(&cache), vec!["help-8-1700000000-000000000.lock"]);
     }
 
-    /// A pipe named like a help file is refused without being opened (opening it would block, so
-    /// the call runs under a ten-second guard).
-    #[cfg(unix)]
-    #[test]
-    fn a_pipe_is_not_a_help_file() {
-        let dir = scratch("fifo-chm");
-        let fifo = dir.join("help.chm");
-        mkfifo(&fifo);
-        let cache = dir.join("cache");
-        let err = within(move || decompile_help_with(&fifo, &cache, |_, _| Ok(())).unwrap_err());
-        assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
-    }
-
     /// `hh.exe` exits 0 on a file that is not compiled help and writes nothing; that must come
     /// back as an empty decompile, not success.
-    #[cfg(windows)]
     #[test]
     fn hh_on_a_bad_file_is_an_empty_decompile() {
         let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
@@ -1107,15 +1068,6 @@ mod decompile {
         let err = decompile_help(&bad, &dir.join("cache dir")).unwrap_err();
         assert!(matches!(err, SdkError::DecompileEmpty { .. }), "{err:?}");
         assert_eq!(folders(&dir.join("cache dir")), 0);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn decompile_needs_windows() {
-        let dir = scratch("unsupported");
-        let help = chm(&dir, "invented", 1_700_000_000);
-        let err = decompile_help(&help, &dir.join("cache")).unwrap_err();
-        assert!(matches!(err, SdkError::Unsupported { .. }), "{err:?}");
     }
 }
 
@@ -1132,8 +1084,6 @@ mod programs {
         MAX_SAMPLE_BYTES, ProgramLanguage, SampleSkipReason, SkippedSample, read_sample_programs,
     };
 
-    #[cfg(unix)]
-    use super::support::{mkfifo, within};
     use super::support::{put, scratch};
 
     #[test]
@@ -1230,41 +1180,5 @@ mod programs {
     #[test]
     fn a_missing_folder_is_an_error() {
         assert!(read_sample_programs(&scratch("programs-missing").join("nope")).is_err());
-    }
-
-    /// A pipe named like a source file is skipped without being opened; opening it would block
-    /// for ever (no writer ever comes), so the readers run under a ten-second guard.
-    #[cfg(unix)]
-    #[test]
-    fn pipes_named_like_sources_are_skipped() {
-        let root = scratch("programs-fifo");
-        put(&root, "Alpha/Alpha.sln", "invented");
-        put(&root, "Alpha/Real.cs", "class Real {}");
-        mkfifo(&root.join("Alpha/Pipe.cs"));
-        let walked = root.clone();
-        let set = within(move || read_sample_programs(&walked).unwrap());
-        let files: Vec<&str> = set.files.iter().map(|f| f.relative_path.as_str()).collect();
-        assert_eq!(files, vec!["Real.cs"]);
-        assert_eq!(
-            set.skipped,
-            vec![SkippedSample {
-                path: "Alpha/Pipe.cs".into(),
-                reason: SampleSkipReason::NotAFile
-            }]
-        );
-
-        // The API samples reader skips it the same way.
-        let samples = scratch("samples-fifo");
-        put(&samples, "cs/Spin/Spin.cs", "class Spin {}");
-        mkfifo(&samples.join("cs/Spin/Pipe.cs"));
-        let set = within(move || se_index::help::read_samples(&samples).unwrap());
-        assert_eq!(set.files.len(), 1);
-        assert_eq!(
-            set.skipped,
-            vec![SkippedSample {
-                path: "cs/Spin/Pipe.cs".into(),
-                reason: SampleSkipReason::NotAFile
-            }]
-        );
     }
 }

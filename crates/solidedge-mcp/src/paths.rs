@@ -6,7 +6,7 @@
 //! through [`Env`], so precedence rules are unit-tested with an injected environment.
 //!
 //! - Index: `--index <path>` > `SE_MCP_INDEX` > the per-user default ([`default_index_path`]).
-//! - Installation: `--install <path>` > `SE_MCP_INSTALL` > the registry (Windows only, through
+//! - Installation: `--install <path>` > `SE_MCP_INSTALL` > the registry (through
 //!   [`Env::registry_install_root`]). An installation root or its `Program` folder is accepted.
 //! - SDK: `--sdk <path>` > `SE_MCP_SDK` > `<install root>\SDK` when it holds a part > the
 //!   per-user SDK folder ([`user_sdk_home`]) when it holds a part > none ([`locate_sdk`]). An
@@ -61,7 +61,6 @@ impl Env for ProcessEnv {
         std::env::var_os(key)
     }
 
-    #[cfg(windows)]
     fn registry_install_root(&self) -> Option<PathBuf> {
         // `find_install_root` reads SE_MCP_INSTALL first; callers ask only when it is unset or
         // empty, and an empty value makes it fall through to the registry as well.
@@ -163,37 +162,27 @@ pub fn index_path(flag: Option<&Path>, env: &dyn Env) -> Result<(PathBuf, Origin
     if let Some(path) = non_empty(env, INDEX_ENV) {
         return Ok((PathBuf::from(path), Origin::Env));
     }
-    default_index_path(env, cfg!(windows)).map(|p| (p, Origin::Default))
+    default_index_path(env).map(|p| (p, Origin::Default))
 }
 
-/// The per-user data folder: `%LOCALAPPDATA%\solidedge-mcp-rs` on Windows; elsewhere
-/// `$XDG_DATA_HOME/solidedge-mcp-rs`, else `$HOME/.local/share/solidedge-mcp-rs`.
+/// The per-user data folder: `%LOCALAPPDATA%\solidedge-mcp-rs`.
 ///
 /// # Errors
 ///
-/// [`PathError::NoDataDir`] when the variables are unset.
-pub fn data_dir(env: &dyn Env, windows: bool) -> Result<PathBuf, PathError> {
-    let base = if windows {
-        non_empty(env, "LOCALAPPDATA")
-            .map(PathBuf::from)
-            .ok_or(PathError::NoDataDir { tried: "LOCALAPPDATA is" })?
-    } else if let Some(xdg) = non_empty(env, "XDG_DATA_HOME") {
-        PathBuf::from(xdg)
-    } else {
-        non_empty(env, "HOME")
-            .map(|home| PathBuf::from(home).join(".local").join("share"))
-            .ok_or(PathError::NoDataDir { tried: "neither XDG_DATA_HOME nor HOME is" })?
-    };
-    Ok(base.join(DATA_DIR_NAME))
+/// [`PathError::NoDataDir`] when `LOCALAPPDATA` is unset.
+pub fn data_dir(env: &dyn Env) -> Result<PathBuf, PathError> {
+    non_empty(env, "LOCALAPPDATA")
+        .map(|base| PathBuf::from(base).join(DATA_DIR_NAME))
+        .ok_or(PathError::NoDataDir { tried: "LOCALAPPDATA is" })
 }
 
 /// The per-user default index path: `index.db` in the [`data_dir`].
 ///
 /// # Errors
 ///
-/// [`PathError::NoDataDir`] when the variables are unset.
-pub fn default_index_path(env: &dyn Env, windows: bool) -> Result<PathBuf, PathError> {
-    data_dir(env, windows).map(|dir| dir.join(INDEX_FILE_NAME))
+/// [`PathError::NoDataDir`] when `LOCALAPPDATA` is unset.
+pub fn default_index_path(env: &dyn Env) -> Result<PathBuf, PathError> {
+    data_dir(env).map(|dir| dir.join(INDEX_FILE_NAME))
 }
 
 /// The folder decompiled help is cached in: `SE_MCP_HELP_CACHE`, else `help-cache` in the
@@ -206,7 +195,7 @@ pub fn help_cache_dir(env: &dyn Env) -> Result<PathBuf, PathError> {
     if let Some(path) = non_empty(env, HELP_CACHE_ENV) {
         return Ok(PathBuf::from(path));
     }
-    data_dir(env, cfg!(windows)).map(|dir| dir.join(HELP_CACHE_DIR_NAME))
+    data_dir(env).map(|dir| dir.join(HELP_CACHE_DIR_NAME))
 }
 
 /// The per-user SDK home: `SDK` in the [`data_dir`]. It is looked at after
@@ -217,7 +206,7 @@ pub fn help_cache_dir(env: &dyn Env) -> Result<PathBuf, PathError> {
 ///
 /// [`PathError::NoDataDir`] when the data folder is unknown.
 pub fn user_sdk_home(env: &dyn Env) -> Result<PathBuf, PathError> {
-    data_dir(env, cfg!(windows)).map(|dir| dir.join(USER_SDK_DIR_NAME))
+    data_dir(env).map(|dir| dir.join(USER_SDK_DIR_NAME))
 }
 
 /// The `Program` folder for an installation path: `path/Program` when that is a folder (the
@@ -340,46 +329,25 @@ mod tests {
         assert_eq!(index_path(Some(&flag), env).unwrap(), (flag.clone(), Origin::Flag));
         assert_eq!(index_path(None, env).unwrap(), (PathBuf::from("/env/index.db"), Origin::Env));
         // An empty variable counts as unset.
-        let env = &FixedEnv(&[("SE_MCP_INDEX", ""), ("LOCALAPPDATA", "/l"), ("HOME", "/h")]);
+        let env = &FixedEnv(&[("SE_MCP_INDEX", ""), ("LOCALAPPDATA", "/l")]);
         let (path, origin) = index_path(None, env).unwrap();
         assert_eq!(origin, Origin::Default);
         assert!(path.ends_with("solidedge-mcp-rs/index.db"), "{}", path.display());
     }
 
     #[test]
-    fn default_index_per_platform() {
-        let env = &FixedEnv(&[
-            ("LOCALAPPDATA", "/local"),
-            ("XDG_DATA_HOME", "/xdg"),
-            ("HOME", "/home/u"),
-        ]);
+    fn default_index_is_in_the_local_app_data_folder() {
+        let env = &FixedEnv(&[("LOCALAPPDATA", "/local")]);
         assert_eq!(
-            default_index_path(env, true).unwrap(),
+            default_index_path(env).unwrap(),
             PathBuf::from("/local").join("solidedge-mcp-rs").join("index.db")
         );
-        assert_eq!(
-            default_index_path(env, false).unwrap(),
-            PathBuf::from("/xdg").join("solidedge-mcp-rs").join("index.db")
-        );
-        let env = &FixedEnv(&[("HOME", "/home/u"), ("XDG_DATA_HOME", "")]);
-        assert_eq!(
-            default_index_path(env, false).unwrap(),
-            PathBuf::from("/home/u")
-                .join(".local")
-                .join("share")
-                .join("solidedge-mcp-rs")
-                .join("index.db")
-        );
-        let env = &FixedEnv(&[("HOME", "/home/u")]);
-        assert_eq!(
-            default_index_path(env, true),
-            Err(PathError::NoDataDir { tried: "LOCALAPPDATA is" })
-        );
-        let env = &FixedEnv(&[]);
-        assert_eq!(
-            default_index_path(env, false),
-            Err(PathError::NoDataDir { tried: "neither XDG_DATA_HOME nor HOME is" })
-        );
+        for env in [&FixedEnv(&[("LOCALAPPDATA", "")]), &FixedEnv(&[])] {
+            assert_eq!(
+                default_index_path(env),
+                Err(PathError::NoDataDir { tried: "LOCALAPPDATA is" })
+            );
+        }
     }
 
     #[test]
@@ -424,7 +392,7 @@ mod tests {
 
     #[test]
     fn help_cache_and_user_sdk_live_in_the_data_folder() {
-        let env = &FixedEnv(&[("LOCALAPPDATA", "/l"), ("XDG_DATA_HOME", "/l")]);
+        let env = &FixedEnv(&[("LOCALAPPDATA", "/l")]);
         let data = PathBuf::from("/l").join("solidedge-mcp-rs");
         assert_eq!(help_cache_dir(env).unwrap(), data.join("help-cache"));
         assert_eq!(user_sdk_home(env).unwrap(), data.join("SDK"));
@@ -442,7 +410,7 @@ mod tests {
         fs::create_dir_all(&explicit).unwrap();
         fs::create_dir_all(&install).unwrap();
         let data_s = data.to_str().unwrap().to_owned();
-        let env = FixedEnv(&[("LOCALAPPDATA", &data_s), ("XDG_DATA_HOME", &data_s)]);
+        let env = FixedEnv(&[("LOCALAPPDATA", &data_s)]);
         let user = data.join("solidedge-mcp-rs").join("SDK");
 
         // Nothing exists: both candidates are reported as tried, in order.

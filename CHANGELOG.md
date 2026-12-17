@@ -40,6 +40,6 @@ All notable changes to this project are documented in this file. The format is b
 - An SDK folder named with `--sdk` / `SE_MCP_SDK` that holds topic pages only (no `.hhc`, no reference page) next to a part such as `API_Samples` is indexed with its pages (`SdkHome::inspect_as`); folders found by the default lookup keep the strict rule, so a readme page there is still not taken for the help.
 - CI installs a prebuilt `cargo-deny` binary and no longer uses the Docker-based action, whose image pull fails when the runner is rate-limited by Docker Hub.
 - After a label-driven merge, a workflow closes the issues the pull request names; the bot merge leaves them open by itself.
-- The project is Windows only: CI no longer builds or tests on Linux.
+- The project is Windows only: CI no longer builds or tests on Linux. `se-index` and `solidedge-mcp` stop with a `compile_error!` on other platforms and carry no other-platform code or tests: `SdkError::Unsupported` and `BuildError::TypeLibrariesNeedWindows` are gone, `paths::data_dir` and `paths::default_index_path` lose their `windows` parameter (the per-user data folder is `%LOCALAPPDATA%\solidedge-mcp-rs` only, no `XDG_DATA_HOME` / `HOME` fallback), and the Unix-only pipe, permission and link tests are removed.
 
 [Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop
