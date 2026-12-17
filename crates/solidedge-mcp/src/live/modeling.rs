@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::safe_text;
 use super::selection::type_text;
+use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
     DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, NewPart, Point,
@@ -145,6 +146,12 @@ pub struct SketchArgs {
     /// length) or two circles or arcs (equal radius), e.g. [[1, 3]].
     #[schemars(length(max = 64))]
     pub equal: Option<Vec<[usize; 2]>>,
+    /// Names, and optional formulas, for dimensions: the length of a line, the diameter of a
+    /// circle or the radius of an arc, e.g. [{"element": 1, "kind": "diameter", "name":
+    /// "TubeOD", "formula": "Width"}]. A named line keeps its length when its loop can do
+    /// without another one.
+    #[schemars(length(max = 64))]
+    pub dimension_names: Option<Vec<DimensionNameArg>>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
 }
@@ -285,7 +292,8 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
             equal.len()
         ));
     }
-    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)
+    let names = dimension_names(args.dimension_names.as_deref())?;
+    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)?.with_names(names)
 }
 
 /// `se_extrude`'s checks.
@@ -360,6 +368,7 @@ pub fn sketch_summary(spec: &SketchSpec) -> String {
         plan.dimensions.iter().map(constraints::Dimension::label),
     );
     section(&mut out, "Left open by the rules", plan.free.iter().cloned());
+    out.push_str(&names_summary(spec, &plan));
     out
 }
 
@@ -400,6 +409,7 @@ fn constraint_text(report: &ConstraintReport) -> String {
     );
     section(&mut out, "Dimensions refused", report.dimensions_refused.iter().map(refused));
     section(&mut out, "Left open by the rules", report.free.iter().cloned());
+    out.push_str(&names_text(report));
     out.push_str(match report.under_defined {
         Some(false) => "\nSolid Edge reports the sketch as fully defined.",
         Some(true) => "\nSolid Edge reports the sketch as UNDER-DEFINED: something can still move.",
@@ -533,125 +543,4 @@ pub fn feature_text(what: &str, document: DocId, done: &FeatureDone) -> Result<S
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::backend::features::FeatureInfo;
-
-    fn reg() -> Registered {
-        Registered {
-            documents: vec![DocId(1), DocId(2)],
-            sketches: vec![(SketchId(1), DocId(1), true), (SketchId(2), DocId(1), false)],
-        }
-    }
-
-    fn sketch_args(elements: Vec<ElementArg>) -> SketchArgs {
-        SketchArgs {
-            document: "doc-1".into(),
-            plane: 3,
-            units: UnitsArg::In,
-            elements,
-            axis: None,
-            equal: None,
-            dry_run: Some(true),
-        }
-    }
-
-    #[test]
-    fn sketches_convert_units_and_check_ids() {
-        let args = sketch_args(vec![ElementArg::Circle { xc: 1.5, yc: 0.0, r: 0.625 }]);
-        let spec = prepare_sketch(&args, &reg()).unwrap();
-        let Element::Circle { centre, radius } = spec.elements[0] else { panic!() };
-        assert!((centre.x - 0.0381).abs() < 1e-12 && (radius - 0.015_875).abs() < 1e-12);
-        let mut mm = args.clone();
-        mm.units = UnitsArg::Mm;
-        let Element::Circle { radius, .. } = prepare_sketch(&mm, &reg()).unwrap().elements[0]
-        else {
-            panic!()
-        };
-        assert!((radius - 0.000_625).abs() < 1e-15);
-        for (doc, expected) in [
-            ("doc-9", "No document doc-9"),
-            ("Part1", "give an id se_part_new returned"),
-            ("", "give an id"),
-        ] {
-            let mut a = args.clone();
-            a.document = doc.into();
-            assert!(prepare_sketch(&a, &reg()).unwrap_err().contains(expected), "{doc}");
-        }
-        let empty = Registered::default();
-        assert!(prepare_sketch(&args, &empty).unwrap_err().contains("known: none"));
-    }
-
-    #[test]
-    fn features_check_sketch_ownership_axes_and_ranges() {
-        let ex = |doc: &str, sketch: &str, distance: f64| ExtrudeArgs {
-            document: doc.into(),
-            sketch: sketch.into(),
-            distance,
-            units: UnitsArg::Mm,
-            side: None,
-            dry_run: None,
-        };
-        let spec = prepare_extrude(&ex("doc-1", "sketch-2", 10.0), &reg()).unwrap();
-        assert!((spec.distance - 0.01).abs() < 1e-12);
-        assert_eq!(spec.side, Side::Right);
-        assert!(
-            prepare_extrude(&ex("doc-2", "sketch-1", 1.0), &reg())
-                .unwrap_err()
-                .contains("belongs to doc-1")
-        );
-        assert!(
-            prepare_extrude(&ex("doc-1", "sketch-7", 1.0), &reg())
-                .unwrap_err()
-                .contains("No sketch")
-        );
-        assert!(prepare_extrude(&ex("doc-1", "sketch-1", 0.0), &reg()).is_err());
-        let rev = |sketch: &str, angle_deg: f64| RevolveArgs {
-            document: "doc-1".into(),
-            sketch: sketch.into(),
-            angle_deg,
-            side: Some(SideArg::Symmetric),
-            dry_run: None,
-        };
-        let spec = prepare_revolve(&rev("sketch-1", 90.0), &reg()).unwrap();
-        assert_eq!(spec.side, Side::Symmetric);
-        assert!(prepare_revolve(&rev("sketch-2", 90.0), &reg()).unwrap_err().contains("no axis"));
-        assert!(prepare_revolve(&rev("sketch-1", 0.0), &reg()).is_err());
-        assert!(prepare_revolve(&rev("sketch-1", 400.0), &reg()).is_err());
-    }
-
-    #[test]
-    fn the_registry_cap_is_checked_before_creating() {
-        assert!(prepare_part(&reg()).is_ok());
-        let full = Registered { documents: (1..=6).map(DocId).collect(), sketches: Vec::new() };
-        assert!(prepare_part(&full).unwrap_err().contains("already created 6"));
-    }
-
-    #[test]
-    fn a_feature_that_is_not_ok_is_an_error() {
-        let feature = |status| FeatureInfo {
-            position: 1,
-            read: true,
-            name: Some(crate::backend::Text::new("Revolve 1")),
-            type_number: None,
-            status: Some(status),
-            suppressed: Some(false),
-            mode: Some(ModelingMode::Ordered),
-        };
-        let done = |status, before, after| FeatureDone {
-            method: "Models.AddFiniteRevolvedProtrusion",
-            before: Some(before),
-            after: Some(after),
-            feature: Some(feature(status)),
-            volume: Some(1.0e-5),
-            shells: Some(1),
-        };
-        let ok = feature_text("Revolve", DocId(1), &done(FeatureStatus::Ok, 1, 2)).unwrap();
-        assert!(ok.contains("status OK") && ok.contains("1 entries before, 2 after"), "{ok}");
-        assert!(ok.contains("0.610237 in^3"), "{ok}");
-        let failed = feature_text("Revolve", DocId(1), &done(FeatureStatus::Failed, 1, 2));
-        assert!(failed.unwrap_err().contains("status failed"));
-        let same = feature_text("Revolve", DocId(1), &done(FeatureStatus::Ok, 2, 2));
-        assert!(same.unwrap_err().contains("No new entry"));
-    }
-}
+mod tests;

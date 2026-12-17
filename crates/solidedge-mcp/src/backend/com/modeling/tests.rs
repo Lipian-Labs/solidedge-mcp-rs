@@ -21,6 +21,7 @@ use crate::backend::{BackendError, DocumentKind, ErrorKind};
 
 mod cutout;
 mod fake;
+mod variable;
 
 /// Metres per inch.
 const IN: f64 = 0.0254;
