@@ -10,6 +10,7 @@
 //!   [`ANGLE_TOLERANCE`];
 //! - otherwise parallel or perpendicular to the sketch's reference line: the axis of
 //!   revolution when it is not horizontal or vertical, else the first such line;
+//! - parallel, between other slanted lines that run the same way;
 //! - concentric, for a circle or arc whose centre is an earlier circle's or arc's;
 //! - tangent, where a line meets an arc tangentially;
 //! - equal, for pairs the caller names;
@@ -23,6 +24,7 @@
 //!   more, every line has its length and each free line after the second its angle;
 //! - the angle between the base x axis and the reference line, when it is the axis or other
 //!   lines follow it;
+//! - the same angle for the first line of every other group of parallel slanted lines;
 //! - the length of the axis of revolution;
 //! - locating: for the first point of every loop that is not concentric with a located one
 //!   (a circle's or arc's centre, a line's start) and for the axis's start, its distance to
@@ -267,6 +269,8 @@ enum Class {
     Vertical,
     Parallel,
     Perpendicular,
+    /// Parallel to another slanted line that has its own angle; the leading line's number.
+    Group(usize),
     Free,
 }
 
@@ -363,13 +367,10 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
                 plan.relations.push(Relation::Parallel(reference_ref, r));
             }
             Class::Perpendicular => plan.relations.push(Relation::Perpendicular(reference_ref, r)),
-            Class::Parallel => {}
-            Class::Free => plan.free.push(format!(
-                "no direction relation on {} (its angle follows from its loop's lengths, if at all)",
-                r.label()
-            )),
+            Class::Parallel | Class::Group(_) | Class::Free => {}
         }
     }
+    group_free_lines(&mut plan, elements, &mut classes);
     // Concentric circles and arcs.
     let mut concentric_with: Vec<Option<usize>> = vec![None; elements.len()];
     for (i, e) in elements.iter().enumerate() {
@@ -415,10 +416,12 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         }
     }
     // Whether other lines take their direction from the reference line.
-    let followed = plan
-        .relations
-        .iter()
-        .any(|x| matches!(x, Relation::Parallel(..) | Relation::Perpendicular(..)));
+    let followed = plan.relations.iter().any(|x| match *x {
+        Relation::Parallel(to, _) | Relation::Perpendicular(to, _) => {
+            reference.is_some_and(|(r, _)| r == to)
+        }
+        _ => false,
+    });
     let loops = spec.loops;
     for l in 0..loops {
         let members: Vec<usize> =
@@ -435,15 +438,16 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
             match free.as_slice() {
                 [] => {
                     let classes_in_order =
-                        [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular];
+                        [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular]
+                            .into_iter()
+                            .chain(members.iter().map(|&i| Class::Group(i)));
                     skipped.extend(
                         classes_in_order
-                            .iter()
                             .filter_map(|class| {
                                 members
                                     .iter()
                                     .copied()
-                                    .rfind(|&i| classes.get(i).copied().flatten() == Some(*class))
+                                    .rfind(|&i| classes.get(i).copied().flatten() == Some(class))
                             })
                             .take(2),
                     );
@@ -544,6 +548,45 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         located.push(first);
     }
     plan
+}
+
+/// Tie free lines that run parallel to each other (a hexagon's third pair of sides) and give
+/// the first of each group its angle; closure cannot fix a direction such a pair shares. A
+/// line with no partner stays free.
+fn group_free_lines(
+    plan: &mut ConstraintPlan,
+    elements: &[Element],
+    classes: &mut [Option<Class>],
+) {
+    let free: Vec<(usize, Point, Point)> = elements
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| classes.get(*i).copied().flatten() == Some(Class::Free))
+        .filter_map(|(i, e)| line_ends(e).map(|(a, b)| (i, a, b)))
+        .collect();
+    for &(i, a, b) in &free {
+        let d = direction(a, b);
+        let parallel = |&&(_, c, e): &&(usize, Point, Point)| {
+            class_of(direction(c, e), Some(d)) == Class::Parallel
+        };
+        if free.iter().filter(parallel).count() < 2 {
+            plan.free.push(format!(
+                "no direction relation on element {} (its angle follows from its loop's lengths, \
+                 if at all)",
+                i.saturating_add(1)
+            ));
+            continue;
+        }
+        let leader = free.iter().find(parallel).map_or(i, |l| l.0);
+        if leader == i {
+            plan.dimensions.push(angle_to_base(Ref::Element(i), mid(a, b)));
+        } else {
+            plan.relations.push(Relation::Parallel(Ref::Element(leader), Ref::Element(i)));
+        }
+        if let Some(slot) = classes.get_mut(i) {
+            *slot = Some(Class::Group(leader));
+        }
+    }
 }
 
 fn angle_to_base(to: Ref, at: Point) -> Dimension {
