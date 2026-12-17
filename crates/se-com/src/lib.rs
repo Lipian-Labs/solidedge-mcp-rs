@@ -8,13 +8,14 @@
 //!   from one dedicated single-threaded-apartment worker thread that owns every COM object. It
 //!   attaches with `GetActiveObject` and never launches anything; get, call and put by member
 //!   name; a typed [`automation::Value`] model; an epoch-tagged handle table; a timeout per
-//!   request, with a busy rule for calls that cannot be abandoned; one typed error,
+//!   request, with a busy rule for calls that cannot be abandoned; busy retry through a COM
+//!   message filter inside each request's timeout; a modal-dialog probe that reads the server's
+//!   main window without the worker and without sending it a message; one typed error,
 //!   [`automation::AutomationError`]. By-reference arguments, multi-dimensional arrays and
 //!   records are refused as unsupported until phase 4. Threading rule: only plain values and
 //!   handles cross threads; see the module docs.
 //!
-//! Phase 2 in `docs/plan.md` adds on top of the worker: the busy-retry message filter (a seam is
-//! left in the worker), the modal-dialog probe and the read-only tools. COM exists on Windows
+//! Phase 2 in `docs/plan.md` adds the read-only tools on top of the worker. COM exists on Windows
 //! only, so on every other platform this crate is empty and still compiles.
 //
 // COM interop needs `unsafe`. It is denied for the whole crate; each COM module that needs it opts
