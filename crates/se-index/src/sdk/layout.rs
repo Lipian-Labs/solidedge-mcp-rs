@@ -325,13 +325,32 @@ impl SdkHome {
     /// nothing else was found at all, the home itself when it holds any help page, so a folder of
     /// pages named on purpose works without a contents file. A lone readme-like page next to other
     /// parts is never taken for the help. [`SdkHome::locate`] does not use that last, lenient rule:
-    /// a folder holding only such a page is not an SDK home.
+    /// a folder holding only such a page is not an SDK home. For a folder the user named
+    /// explicitly, see [`SdkHome::inspect_as`].
     #[must_use]
     pub fn inspect(path: &Path) -> SdkStatus {
-        Self::inspect_with(path, true)
+        Self::inspect_with(path, PagesRule::WhenAlone)
     }
 
-    fn inspect_with(path: &Path, lenient: bool) -> SdkStatus {
+    /// [`SdkHome::inspect`] for a home found as `source`. A folder named explicitly
+    /// ([`SdkSource::Explicit`]) takes help pages alone as extracted help whatever else it holds
+    /// (such as `API_Samples` next to topic pages): the user pointed at it on purpose. A help file
+    /// named explicitly does not extend that to its folder, whose other pages were not pointed
+    /// at; it keeps the rules of [`SdkHome::inspect`], as do homes the default lookup found, so a
+    /// readme page next to the help file or in the installation's SDK folder is never taken for
+    /// the help.
+    #[must_use]
+    pub fn inspect_as(path: &Path, source: SdkSource) -> SdkStatus {
+        let rule = match source {
+            SdkSource::Explicit if !path.is_file() => PagesRule::Always,
+            SdkSource::Explicit | SdkSource::InstallRoot | SdkSource::UserFallback => {
+                PagesRule::WhenAlone
+            }
+        };
+        Self::inspect_with(path, rule)
+    }
+
+    fn inspect_with(path: &Path, rule: PagesRule) -> SdkStatus {
         let (home, help_file) = if path.is_file() {
             let is_chm = path
                 .extension()
@@ -362,15 +381,31 @@ impl SdkHome {
         };
         let mut parts: Vec<PartStatus> =
             SdkPart::ALL.iter().map(|&part| PartStatus { part, path: found(part) }).collect();
-        if lenient && parts.iter().all(|p| p.path.is_none()) && is_extracted_help(&home) {
+        let pages_count = match rule {
+            PagesRule::Strict => false,
+            PagesRule::WhenAlone => parts.iter().all(|p| p.path.is_none()),
+            PagesRule::Always => true,
+        };
+        if pages_count && is_extracted_help(&home) {
             for p in &mut parts {
-                if p.part == SdkPart::ExtractedHelp {
+                if p.part == SdkPart::ExtractedHelp && p.path.is_none() {
                     p.path = Some(home.clone());
                 }
             }
         }
         SdkStatus { home, parts }
     }
+}
+
+/// When help pages alone (no contents file, no reference page) make the home extracted help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PagesRule {
+    /// Never: the default lookup deciding whether a folder is an SDK home at all.
+    Strict,
+    /// Only when no other part was found ([`SdkHome::inspect`]).
+    WhenAlone,
+    /// Whatever else the home holds: a home named explicitly ([`SdkHome::inspect_as`]).
+    Always,
 }
 
 /// `<root>\SDK`, with the name as it is on disk when it exists.
@@ -380,7 +415,8 @@ fn install_sdk(root: &Path) -> PathBuf {
 
 /// Whether `path` is a folder in which [`SdkHome::inspect`] finds at least one part.
 fn holds_a_part(path: &Path) -> bool {
-    path.is_dir() && SdkHome::inspect_with(path, false).parts.iter().any(|p| p.path.is_some())
+    path.is_dir()
+        && SdkHome::inspect_with(path, PagesRule::Strict).parts.iter().any(|p| p.path.is_some())
 }
 
 /// The folder `path` is in; `.` for a bare file name, whose parent is empty.
@@ -391,12 +427,36 @@ fn parent_or_dot(path: &Path) -> PathBuf {
     }
 }
 
-/// Whether `dir` directly holds one of the four placeable parts.
+/// The parts an install places directly in the SDK home, by name and kind: the only top-level
+/// entries `install_sources` ever moves into a home or replaces there. `chm_extract` (extracted
+/// help) counts only when it holds help pages ([`qualifies_as_part`]), the rule
+/// [`SdkHome::inspect`] applies to it.
+pub(crate) const PLACEABLE_PARTS: [(&str, Kind); 5] = [
+    (HELP_FILE, Kind::File),
+    (API_SAMPLES, Kind::Dir),
+    (ADVANCED, Kind::Dir),
+    (SAMPLE_PROGRAMS, Kind::Dir),
+    (EXTRACTED_HELP_DIR, Kind::Dir),
+];
+
+/// Whether a top-level entry called `name` of kind `kind` is one of the [`PLACEABLE_PARTS`],
+/// ignoring ASCII case.
+pub(crate) fn is_placeable_part(name: &str, kind: Kind) -> bool {
+    PLACEABLE_PARTS.iter().any(|(part, k)| *k == kind && part.eq_ignore_ascii_case(name))
+}
+
+/// Whether the entry at `path`, called `name`, of kind `kind`, is a placeable part: one of the
+/// [`PLACEABLE_PARTS`] by name and kind and, for `chm_extract`, a folder holding help pages.
+pub(crate) fn qualifies_as_part(path: &Path, name: &str, kind: Kind) -> bool {
+    is_placeable_part(name, kind)
+        && (!name.eq_ignore_ascii_case(EXTRACTED_HELP_DIR) || is_extracted_help(path))
+}
+
+/// Whether `dir` directly holds one of the placeable parts.
 fn holds_any_part(dir: &Path) -> bool {
-    child(dir, HELP_FILE, Kind::File).is_some()
-        || [API_SAMPLES, ADVANCED, SAMPLE_PROGRAMS]
-            .iter()
-            .any(|name| child(dir, name, Kind::Dir).is_some())
+    PLACEABLE_PARTS.iter().any(|(name, kind)| {
+        child(dir, name, *kind).is_some_and(|path| qualifies_as_part(&path, name, *kind))
+    })
 }
 
 /// Whether `dir` directly holds help pages and either a contents (`.hhc`) file or at least one

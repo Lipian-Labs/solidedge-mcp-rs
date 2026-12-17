@@ -145,24 +145,13 @@ pub fn contents_file(dir: &Path) -> Option<PathBuf> {
 /// when a previous run completed it. Returns the folder to hand to
 /// [`crate::help::list_pages`]; [`contents_file`] finds the contents file in it.
 ///
-/// Windows only: on other platforms this returns [`SdkError::Unsupported`] (use
-/// [`decompile_help_with`] with another decompiler there).
-///
 /// # Errors
 ///
 /// See [`decompile_help_with`]; also [`SdkError::HelpToolMissing`] when `hh.exe` is not in the
 /// Windows folder, [`SdkError::DecompileFailed`] for a failure exit status and
 /// [`SdkError::DecompileTimeout`] when it runs over [`DECOMPILE_TIMEOUT`].
 pub fn decompile_help(chm: &Path, cache_root: &Path) -> Result<PathBuf, SdkError> {
-    #[cfg(windows)]
-    {
-        decompile_help_with(chm, cache_root, hh::decompile)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (chm, cache_root);
-        Err(SdkError::Unsupported { what: "decompiling the help file with hh.exe" })
-    }
+    decompile_help_with(chm, cache_root, hh::decompile)
 }
 
 /// [`decompile_help`] with the decompiler injected: `decompile(chm, out)` must fill the existing,
@@ -351,7 +340,6 @@ fn remove_any(path: &Path) -> Result<(), SdkError> {
     }
 }
 
-#[cfg(windows)]
 mod hh {
     use std::env;
     use std::fs;

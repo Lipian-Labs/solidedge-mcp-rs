@@ -15,6 +15,10 @@
 //! - [`output`]: the only writer to stdout and stderr.
 #![forbid(unsafe_code)]
 
+// The project is Windows only (`docs/plan.md`, "Windows only"): Solid Edge runs nowhere else.
+#[cfg(not(windows))]
+compile_error!("solidedge-mcp supports Windows only, like Solid Edge");
+
 pub mod cli;
 pub mod index_build;
 pub mod mode;

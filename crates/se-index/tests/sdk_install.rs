@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use se_index::sdk::{
     HomeChoice, HomeReason, INSTALL_LOCK, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES,
-    MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError,
-    SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
+    MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError, SdkHome,
+    SdkPart, SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
     install_sources,
 };
 
@@ -259,35 +259,12 @@ mod support {
         let mut report = install_sources(&[source.to_path_buf()], home, InstallOptions::default());
         report.sources.remove(0).error.expect("the source should be refused")
     }
-
-    /// Make a named pipe with `mkfifo`.
-    #[cfg(unix)]
-    pub(crate) fn mkfifo(path: &Path) {
-        let status = std::process::Command::new("mkfifo").arg(path).status().unwrap();
-        assert!(status.success(), "mkfifo {} failed: {status}", path.display());
-    }
-
-    /// Run `f` on its own thread and fail if it takes more than ten seconds, so a regression that
-    /// opens a pipe (which blocks for ever with no writer) fails the test instead of hanging it.
-    /// The stuck thread is left behind; the test process ends anyway.
-    #[cfg(unix)]
-    pub(crate) fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = send.send(f());
-        });
-        receive
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("blocked: something opened the pipe")
-    }
 }
 
 use support::{
     dir_entry, fake_chm, file, folder, hostile, install_error, names, names_in, programs_entries,
     put, scratch, sdk_entries, tree, write_zip,
 };
-#[cfg(unix)]
-use support::{mkfifo, within};
 
 // ---------------------------------------------------------------------------------------------
 // Recognition
@@ -409,7 +386,7 @@ fn refuses_what_it_does_not_know() {
 // Install
 // ---------------------------------------------------------------------------------------------
 
-const SDK_TREE: [&str; 11] = [
+const SDK_TREE: [&str; 10] = [
     "API_Samples/",
     "API_Samples/Samples/",
     "API_Samples/Samples/cs/",
@@ -420,7 +397,6 @@ const SDK_TREE: [&str; 11] = [
     "API_Samples/Samples/vb/Spin/Spin.vb",
     "Advanced/",
     "Advanced/Notes.txt",
-    "Readme.txt",
 ];
 
 fn sdk_tree_with_chm() -> Vec<&'static str> {
@@ -442,11 +418,10 @@ fn installs_the_sdk_archive_into_an_empty_home() {
     assert!(report.is_ok(), "{report:?}");
     let source = &report.sources[0];
     assert_eq!(source.kind, SourceKind::SdkArchive);
-    assert_eq!(
-        source.placed,
-        placed(&home, &["API_Samples", "Advanced", "Readme.txt", "sesdk.chm"], false)
-    );
+    assert_eq!(source.placed, placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], false));
     assert_eq!(source.skipped, vec![]);
+    // The readme next to the parts is not an SDK part: left out and reported.
+    assert_eq!(source.ignored, vec!["Readme.txt"]);
     let got = tree(&home);
     assert_eq!(names(&got), sdk_tree_with_chm());
     let notes = got.iter().find(|(n, _)| n == "Advanced/Notes.txt").unwrap();
@@ -525,11 +500,9 @@ fn an_existing_part_is_kept_unless_replace_is_asked() {
     assert_eq!(report.sources[0].placed, placed(&home, &["Advanced", "sesdk.chm"], false));
     assert_eq!(
         report.sources[0].skipped,
-        vec![
-            SkippedPart { name: "API_Samples".into(), existing: home.join("api_samples") },
-            SkippedPart { name: "Readme.txt".into(), existing: home.join("Readme.txt") },
-        ]
+        vec![SkippedPart { name: "API_Samples".into(), existing: home.join("api_samples") }]
     );
+    assert_eq!(report.sources[0].ignored, vec!["Readme.txt"]);
     assert_eq!(
         fs::read_to_string(home.join("Readme.txt")).unwrap(),
         "the readme Solid Edge put there"
@@ -540,11 +513,204 @@ fn an_existing_part_is_kept_unless_replace_is_asked() {
     assert!(report.is_ok(), "{report:?}");
     assert_eq!(
         report.sources[0].placed,
-        placed(&home, &["API_Samples", "Advanced", "Readme.txt", "sesdk.chm"], true)
+        placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], true)
     );
     assert_eq!(report.sources[0].skipped, vec![]);
-    assert_eq!(names(&tree(&home)), sdk_tree_with_chm());
-    assert_eq!(fs::read_to_string(home.join("Readme.txt")).unwrap(), "invented readme");
+    assert_eq!(report.sources[0].ignored, vec!["Readme.txt"]);
+    let mut expected = sdk_tree_with_chm();
+    expected.push("Readme.txt");
+    expected.sort_unstable();
+    assert_eq!(names(&tree(&home)), expected);
+    // Replacing never reaches the home's own readme: it is not an SDK part.
+    assert_eq!(
+        fs::read_to_string(home.join("Readme.txt")).unwrap(),
+        "the readme Solid Edge put there"
+    );
+}
+
+/// The entries a home shared with other content holds before an install, named like the
+/// extra top-level entries [`with_extras`] adds to a source, with known bytes.
+fn seed_shared_home(home: &Path) -> Vec<(String, Vec<u8>)> {
+    put(home, "LICENSE.txt", "the home's own licence");
+    put(home, "Tools/run.cmd", "the home's own tool");
+    put(home, "Readme.txt", "the home's own readme");
+    tree(home)
+}
+
+/// An SDK source's entries plus a top-level file and a top-level folder that are not SDK parts.
+fn with_extras() -> Vec<support::Raw> {
+    let mut entries = sdk_entries();
+    entries.push(file("SDK/LICENSE.txt", b"the source's licence"));
+    entries.push(folder("SDK/Tools/"));
+    entries.push(file("SDK/Tools/run.cmd", b"the source's tool"));
+    entries
+}
+
+/// The home's own entries, byte for byte, out of a whole tree.
+fn shared_entries(tree: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    let ours = ["LICENSE.txt", "Readme.txt", "Tools/", "Tools/run.cmd"];
+    tree.iter().filter(|(n, _)| ours.contains(&n.as_str())).cloned().collect()
+}
+
+#[test]
+fn entries_that_are_not_sdk_parts_are_left_out_of_a_shared_home() {
+    let dir = scratch("install-extras");
+    let archive = write_zip(&dir.join("a.zip"), &with_extras());
+    // The same content as a folder: unpack the archive by hand-written entries into a folder.
+    let folder_source = dir.join("extracted").join("SDK");
+    for (name, data) in [
+        ("sesdk.chm", fake_chm("invented help")),
+        ("Readme.txt", b"invented readme".to_vec()),
+        ("API_Samples/Samples/cs/Spin/Spin.cs", b"class Spin {}".to_vec()),
+        ("API_Samples/Samples/vb/Spin/Spin.vb", b"Module Spin\r\nEnd Module".to_vec()),
+        ("Advanced/Notes.txt", b"invented advanced notes\r\n".to_vec()),
+        ("LICENSE.txt", b"the source's licence".to_vec()),
+        ("Tools/run.cmd", b"the source's tool".to_vec()),
+    ] {
+        let path = folder_source.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+    assert_eq!(identify_source(&folder_source), SourceKind::SdkFolder);
+    for (label, source) in [("archive", archive), ("folder", folder_source)] {
+        for replace in [false, true] {
+            let home = dir.join(format!("home-{label}-{replace}"));
+            let before = seed_shared_home(&home);
+            let report =
+                install_sources(std::slice::from_ref(&source), &home, InstallOptions { replace });
+            assert!(report.is_ok(), "{label} {replace}: {report:?}");
+            let source_report = &report.sources[0];
+            assert_eq!(
+                source_report.placed,
+                placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], false),
+                "{label} {replace}"
+            );
+            assert_eq!(source_report.skipped, vec![], "{label} {replace}");
+            assert_eq!(
+                source_report.ignored,
+                vec!["LICENSE.txt", "Readme.txt", "Tools"],
+                "{label} {replace}"
+            );
+            let after = tree(&home);
+            // The home's own entries are byte-identical; the SDK parts are there.
+            assert_eq!(shared_entries(&after), before, "{label} {replace}");
+            let mut expected = sdk_tree_with_chm();
+            expected.extend(["LICENSE.txt", "Readme.txt", "Tools/", "Tools/run.cmd"]);
+            expected.sort_unstable();
+            assert_eq!(names(&after), expected, "{label} {replace}");
+            // Nothing else was left behind (no staging folder, no backup).
+            let mut top = names_in(&home);
+            top.retain(|n| n != INSTALL_LOCK);
+            assert_eq!(
+                top,
+                vec!["API_Samples", "Advanced", "LICENSE.txt", "Readme.txt", "Tools", "sesdk.chm"],
+                "{label} {replace}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_chm_extract_with_help_pages_is_placed_and_one_without_is_left_out() {
+    let dir = scratch("install-chm-extract");
+    // A folder source: the SDK parts plus extracted help pages in chm_extract.
+    let with_pages = dir.join("with").join("SDK");
+    put(&with_pages, "sesdk.chm", "ITSF invented help");
+    put(&with_pages, "API_Samples/Samples/cs/Spin/Spin.cs", "class Spin {}");
+    put(&with_pages, "chm_extract/FixtureLib~Widget.html", "<html>invented page</html>");
+    put(&with_pages, "chm_extract/toc.hhc", "<ul></ul>");
+    assert_eq!(identify_source(&with_pages), SourceKind::SdkFolder);
+    // The same with a chm_extract holding no help page.
+    let without_pages = dir.join("without").join("SDK");
+    put(&without_pages, "sesdk.chm", "ITSF invented help");
+    put(&without_pages, "API_Samples/Samples/cs/Spin/Spin.cs", "class Spin {}");
+    put(&without_pages, "chm_extract/notes.txt", "the source's notes");
+    // An archive holding chm_extract with pages.
+    let mut entries = sdk_entries();
+    entries.push(folder("SDK/chm_extract/"));
+    entries.push(file("SDK/chm_extract/FixtureLib~Widget.html", b"<html>invented page</html>"));
+    let archive = write_zip(&dir.join("a.zip"), &entries);
+
+    for (label, source) in [("folder", &with_pages), ("archive", &archive)] {
+        // Into an empty home: placed, and the home's extracted help is found.
+        let home = dir.join(format!("home-{label}"));
+        let report =
+            install_sources(std::slice::from_ref(source), &home, InstallOptions::default());
+        assert!(report.is_ok(), "{label}: {report:?}");
+        let names: Vec<&str> = report.sources[0].placed.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"chm_extract"), "{label}: {names:?}");
+        assert!(!report.sources[0].ignored.contains(&"chm_extract".to_owned()), "{label}");
+        assert_eq!(
+            fs::read_to_string(home.join("chm_extract").join("FixtureLib~Widget.html")).unwrap(),
+            "<html>invented page</html>"
+        );
+        assert_eq!(
+            SdkHome::inspect(&home).path(SdkPart::ExtractedHelp),
+            Some(home.join("chm_extract").as_path())
+        );
+    }
+
+    // A home that already has a chm_extract: kept without replace, replaced with it.
+    let home = dir.join("home-existing");
+    put(&home, "chm_extract/Old.html", "<html>old page</html>");
+    let report =
+        install_sources(std::slice::from_ref(&with_pages), &home, InstallOptions::default());
+    assert!(report.is_ok(), "{report:?}");
+    assert_eq!(
+        report.sources[0].skipped,
+        vec![SkippedPart { name: "chm_extract".into(), existing: home.join("chm_extract") }]
+    );
+    assert_eq!(names_in(&home.join("chm_extract")), vec!["Old.html"]);
+    let report =
+        install_sources(std::slice::from_ref(&with_pages), &home, InstallOptions { replace: true });
+    assert!(report.is_ok(), "{report:?}");
+    assert!(
+        report.sources[0].placed.contains(&PlacedPart {
+            name: "chm_extract".into(),
+            path: home.join("chm_extract"),
+            replaced: true
+        }),
+        "{report:?}"
+    );
+    assert_eq!(names_in(&home.join("chm_extract")), vec!["FixtureLib~Widget.html", "toc.hhc"]);
+
+    // Without help pages it is not a part: left out, the home's own folder untouched.
+    for replace in [false, true] {
+        let home = dir.join(format!("home-no-pages-{replace}"));
+        put(&home, "chm_extract/notes.txt", "the home's notes");
+        let report = install_sources(
+            std::slice::from_ref(&without_pages),
+            &home,
+            InstallOptions { replace },
+        );
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(report.sources[0].ignored, vec!["chm_extract"]);
+        assert_eq!(report.sources[0].placed, placed(&home, &["API_Samples", "sesdk.chm"], false));
+        assert_eq!(
+            fs::read_to_string(home.join("chm_extract").join("notes.txt")).unwrap(),
+            "the home's notes"
+        );
+        assert_eq!(names_in(&home.join("chm_extract")), vec!["notes.txt"]);
+    }
+}
+
+#[test]
+fn left_out_entries_still_count_towards_the_caps() {
+    let dir = scratch("install-extras-caps");
+    // A top-level folder that is not a part, holding one file over the entry cap.
+    let mut entries = sdk_entries();
+    let mut big = file("SDK/Extra/big.bin", b"x");
+    big.declared = Some(u32::MAX);
+    entries.push(big);
+    let archive = write_zip(&dir.join("a.zip"), &entries);
+    let home = dir.join("home");
+    let err = install_error(&archive, &home);
+    assert!(MAX_ENTRY_BYTES < u64::from(u32::MAX));
+    assert!(
+        matches!(&err, SdkError::EntryTooLarge { entry, .. } if entry == "SDK/Extra/big.bin"),
+        "{err:?}"
+    );
+    assert!(!home.join("API_Samples").exists());
 }
 
 #[test]
@@ -716,10 +882,7 @@ fn a_source_folder_with_a_link_is_refused() {
     put(&programs, "B/B.sln", "x");
     let target = dir.join("elsewhere");
     fs::create_dir_all(&target).unwrap();
-    #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_dir(&target, programs.join("A").join("link"));
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&target, programs.join("A").join("link"));
     if linked.is_err() {
         // Creating links needs a privilege on Windows without developer mode; nothing to test.
         return;
@@ -962,58 +1125,6 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
     drop(held);
 }
 
-/// A pipe as a source, or inside a source folder, is refused without being opened; opening it
-/// would block for ever (no writer ever comes), so every call runs under a ten-second guard.
-#[cfg(unix)]
-#[test]
-fn pipes_are_refused_as_sources_and_inside_them() {
-    let dir = scratch("fifo-sources");
-    let fifo = dir.join("download.zip");
-    mkfifo(&fifo);
-    let source = fifo.clone();
-    let kind = within(move || identify_source(&source));
-    assert_eq!(kind, unknown("it is not a regular file or folder"));
-    let home = dir.join("home");
-    let err = within(move || install_error(&fifo, &home));
-    assert!(matches!(err, SdkError::NotRecognised { .. }), "{err:?}");
-
-    let programs = dir.join("programs");
-    put(&programs, "A/A.sln", "x");
-    put(&programs, "B/B.sln", "x");
-    mkfifo(&programs.join("B").join("pipe.txt"));
-    let source = programs.clone();
-    let kind = within(move || identify_source(&source));
-    assert_eq!(kind, SourceKind::SampleProgramsFolder);
-    let home = dir.join("home");
-    let err = within(move || install_error(&programs, &home));
-    assert_eq!(unsafe_reason(&err), Some(("B/pipe.txt", &UnsafeReason::SpecialFile)), "{err:?}");
-}
-
-/// A home that can be written but not listed: an existing part cannot be seen, so nothing may
-/// be moved in as if it were absent. Root can list anything, so the check is skipped then.
-#[cfg(unix)]
-#[test]
-fn an_unlistable_home_is_an_error_not_an_empty_home() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = scratch("unlistable-home");
-    let home = dir.join("home");
-    put(&home, "sesdk.chm", "the original");
-    let chm = dir.join("new.chm");
-    fs::write(&chm, fake_chm("the replacement")).unwrap();
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o300)).unwrap();
-    let privileged = fs::read_dir(&home).is_ok();
-    let report = (!privileged)
-        .then(|| install_sources(std::slice::from_ref(&chm), &home, InstallOptions::default()));
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).unwrap();
-    let Some(mut report) = report else {
-        return;
-    };
-    let err = report.sources.remove(0).error.expect("an unlistable home must be an error");
-    assert!(matches!(&err, SdkError::Io { path, .. } if *path == home), "{err:?}");
-    assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "the original");
-    assert_eq!(names(&tree(&home)), vec!["sesdk.chm"]);
-}
-
 // ---------------------------------------------------------------------------------------------
 // Ambiguous end records, reserved names, `..` in the home
 // ---------------------------------------------------------------------------------------------
@@ -1137,18 +1248,6 @@ fn dotdot_through_a_link_is_refused(linked: std::io::Result<()>, dir: &Path, pro
     assert!(report.is_ok(), "{report:?}");
 }
 
-#[cfg(unix)]
-#[test]
-fn dotdot_after_a_missing_folder_is_refused_unix() {
-    let dir = scratch("dotdot-link-unix");
-    let programs = dir.join("programs");
-    put(&programs, "A/A.sln", "x");
-    put(&programs, "B/B.sln", "x");
-    let linked = std::os::unix::fs::symlink(&programs, dir.join("alias"));
-    dotdot_through_a_link_is_refused(linked, &dir, &programs);
-}
-
-#[cfg(windows)]
 #[test]
 fn dotdot_after_a_missing_folder_is_refused_windows() {
     let dir = scratch("dotdot-link-windows");
@@ -1183,10 +1282,10 @@ fn overlapping_installs_into_one_home_place_a_part_once() {
     let placed: Vec<usize> = reports.iter().map(|r| r.sources[0].placed.len()).collect();
     let skipped: Vec<usize> = reports.iter().map(|r| r.sources[0].skipped.len()).collect();
     assert!(reports.iter().all(InstallReport::is_ok));
-    // One install placed the four parts, the other found them there and skipped them.
+    // One install placed the three parts, the other found them there and skipped them.
     let mut pairs: Vec<(usize, usize)> = placed.into_iter().zip(skipped).collect();
     pairs.sort_unstable();
-    assert_eq!(pairs, [(0, 4), (4, 0)]);
+    assert_eq!(pairs, [(0, 3), (3, 0)]);
     assert!(home.join(INSTALL_LOCK).is_file());
 }
 
@@ -1208,7 +1307,7 @@ fn a_source_refused_before_the_lock_stays_refused() {
     let report = install_sources(&[progs.clone(), archive], &home, InstallOptions::default());
     assert!(matches!(report.sources[0].error, Some(SdkError::Overlap { .. })), "{report:?}");
     assert!(report.sources[0].placed.is_empty());
-    assert_eq!(report.sources[1].placed.len(), 4);
+    assert_eq!(report.sources[1].placed.len(), 3);
     assert!(!home.join("Sample_Programs").exists());
 }
 
@@ -1235,7 +1334,7 @@ fn an_install_that_places_nothing_never_breaks_a_concurrent_one() {
         });
         assert!(!failed.is_ok());
         assert!(placed.is_ok(), "round {round}: {placed:?}");
-        assert_eq!(placed.sources[0].placed.len(), 4, "round {round}");
+        assert_eq!(placed.sources[0].placed.len(), 3, "round {round}");
     }
 }
 

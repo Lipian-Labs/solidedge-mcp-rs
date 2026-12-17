@@ -419,6 +419,12 @@ fn explicit_label(flag: Option<&Path>) -> &'static str {
     if flag.is_some() { "--sdk" } else { paths::SDK_ENV }
 }
 
+/// Where the installation root of the SDK lookup comes from: `--install`, `SE_MCP_INSTALL`, else
+/// the registry ([`Origin::Default`]).
+fn install_origin(flag: Option<&Path>, env: &dyn Env) -> Origin {
+    paths::named_install(flag, env).map_or(Origin::Default, |(_, origin)| origin)
+}
+
 /// Resolve every source of a build the way `index build` does (the SDK lookup included); a
 /// message for the user on failure. Public so the real-data test exercises the same discovery.
 ///
@@ -451,7 +457,7 @@ pub fn plan_build(args: &BuildArgs, env: &dyn Env) -> Result<BuildPlan, String> 
         .map_err(|e| e.to_string())?;
     let found = match location {
         SdkLocation::Found { home, source } => {
-            FoundSdk::Home { status: SdkHome::inspect(&home), source }
+            FoundSdk::Home { status: SdkHome::inspect_as(&home, source), source }
         }
         SdkLocation::NotFound { tried } => FoundSdk::None { tried },
         SdkLocation::ExplicitMissing { path } => {
@@ -478,7 +484,8 @@ fn run_sdk_status<O: Write, E: Write>(
         Ok(location) => location,
         Err(err) => return fail(console, &err.to_string()),
     };
-    let view = SdkView::new(location, root, paths::user_sdk_home(env).ok().as_deref());
+    let origin = install_origin(install, env);
+    let view = SdkView::new(location, root, origin, paths::user_sdk_home(env).ok().as_deref());
     for line in sdk::status_lines(&view, explicit_label(sdk_flag), Audience::Cli) {
         console.out(&line);
     }
@@ -496,7 +503,13 @@ fn run_sdk_install<O: Write, E: Write>(
         None => {
             let root = paths::sdk_install_root(args.install.as_deref(), env, true);
             let fallback = paths::user_sdk_home(env).ok();
-            sdk::choose(root.as_deref(), fallback.as_deref(), writable).map(InstallTarget::Chosen)
+            sdk::choose(root.as_deref(), fallback.as_deref(), writable).map(|choice| {
+                InstallTarget::Chosen {
+                    choice,
+                    install_root: root.clone(),
+                    install_origin: install_origin(args.install.as_deref(), env),
+                }
+            })
         }
     };
     let target = match target {
@@ -515,18 +528,11 @@ fn run_sdk_install<O: Write, E: Write>(
     if outcome.ok { EXIT_OK } else { EXIT_FAILURE }
 }
 
-/// The installation the registry knows (Windows only).
-#[cfg(windows)]
+/// The installation the registry knows.
 fn registry_install() -> Option<PathBuf> {
     // `find_install_dir` reads SE_MCP_INSTALL first; it was found unset or empty above, and an
     // empty value makes it fall through to the registry as well.
     se_com::typelib::find_install_dir()
-}
-
-/// There is no registry outside Windows; type libraries cannot be read there anyway.
-#[cfg(not(windows))]
-fn registry_install() -> Option<PathBuf> {
-    None
 }
 
 fn run_stats<O: Write, E: Write>(
@@ -577,6 +583,7 @@ fn run_serve<O: Write, E: Write>(
     let sdk = crate::server::SdkSettings {
         explicit: paths::named_sdk(None, env).map(|(path, _)| path),
         install_root: root,
+        install_from_env: paths::named_install(None, env).is_some(),
         user_home: paths::user_sdk_home(env).ok(),
     };
     let options = crate::server::ServerOptions {

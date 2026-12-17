@@ -92,7 +92,7 @@ pub type Decompiler<'a> = &'a dyn Fn(&Path, &Path) -> Result<PathBuf, SdkError>;
 /// Where the signatures come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureSource {
-    /// The type libraries of an installation's `Program` folder (Windows only).
+    /// The type libraries of an installation's `Program` folder.
     TypeLibraries {
         /// The `Program` folder.
         program: PathBuf,
@@ -145,7 +145,7 @@ impl SdkPlan {
     pub fn at(path: &Path, help_cache: Option<PathBuf>) -> Self {
         Self {
             found: FoundSdk::Home {
-                status: se_index::sdk::SdkHome::inspect(path),
+                status: se_index::sdk::SdkHome::inspect_as(path, SdkSource::Explicit),
                 source: SdkSource::Explicit,
             },
             help_cache,
@@ -299,8 +299,6 @@ pub struct BuildSummary {
 /// Why a build failed. An existing index is left untouched in every case.
 #[derive(Debug)]
 pub enum BuildError {
-    /// Type libraries can only be read on Windows.
-    TypeLibrariesNeedWindows,
     /// A folder could not be listed.
     ListFolder {
         /// The folder.
@@ -336,10 +334,6 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TypeLibrariesNeedWindows => f.write_str(
-                "reading type libraries needs Windows with Solid Edge installed; on other \
-                 platforms build from IDL files with --idl <folder> (a developer option)",
-            ),
             Self::ListFolder { path, reason } => {
                 write!(f, "cannot list {}: {reason}", path.display())
             }
@@ -586,11 +580,6 @@ fn resolve_sdk(
 /// Why decompiling failed, and what to do about it.
 fn decompile_failure(err: &SdkError, cache: &Path) -> String {
     let advice = match err {
-        SdkError::Unsupported { .. } => {
-            "Decompiling the help file needs Windows; on this system point --sdk at an already \
-             extracted help folder instead."
-                .to_owned()
-        }
         SdkError::SourceChanged { .. } => {
             "The help file changed while it was read; run `solidedge-mcp index build` again."
                 .to_owned()
@@ -728,7 +717,6 @@ fn read_idl_dir(dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<Signatures
     Ok(out)
 }
 
-#[cfg(windows)]
 fn read_type_libraries(
     program: &Path,
     progress: &mut dyn FnMut(&str),
@@ -753,14 +741,6 @@ fn read_type_libraries(
         }
     }
     Ok(out)
-}
-
-#[cfg(not(windows))]
-fn read_type_libraries(
-    _program: &Path,
-    _progress: &mut dyn FnMut(&str),
-) -> Result<Signatures, BuildError> {
-    Err(BuildError::TypeLibrariesNeedWindows)
 }
 
 /// How often the help step reports progress, in pages.

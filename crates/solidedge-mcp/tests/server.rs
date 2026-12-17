@@ -568,8 +568,8 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
         "SDK home: {u} (the per-user SDK folder)\n\
          The per-user SDK folder is used because no Solid Edge installation was found (pass \
          --install <folder> or set SE_MCP_INSTALL to use its SDK folder).\n\
-         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed Readme.txt\n  \
-         placed sesdk.chm\n\
+         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed sesdk.chm\n  \
+         Left out (not SDK parts): Readme.txt\n\
          {b}: the sample-programs archive\n  placed Sample_Programs\n\
          Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
          the help file, about a minute).\n",
@@ -620,6 +620,30 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
              the help file, about a minute).\n",
             user.display()
         )
+    );
+    client.cancel().await.unwrap();
+
+    // SE_MCP_INSTALL names an installation whose SDK folder holds only a readme, so the
+    // per-user home is used: the tool names no path of that installation, only the variable.
+    let install = dir.join("install");
+    common::put(&install.join("SDK"), "Readme.txt", b"invented readme");
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        install_from_env: true,
+        user_home: Some(user.clone()),
+    };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    let with_path: Vec<&str> =
+        text.lines().filter(|l| l.contains(dir.to_str().unwrap()) || l.contains(":\\")).collect();
+    assert_eq!(with_path, [format!("SDK home: {} (the per-user SDK folder)", user.display())]);
+    assert!(
+        text.ends_with(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_INSTALL still set to index it \
+             (the first build decompiles the help file, about a minute).\n"
+        ),
+        "{text}"
     );
     client.cancel().await.unwrap();
 }
@@ -780,6 +804,7 @@ async fn sdk_status_uses_the_same_lookup_rule() {
     let settings = SdkSettings {
         explicit: None,
         install_root: Some(install.clone()),
+        install_from_env: false,
         user_home: Some(user.clone()),
     };
     let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
@@ -818,8 +843,12 @@ async fn the_install_tool_needs_no_data_folder_for_a_writable_installation() {
     let dir = scratch("srv-install-no-data");
     let install = dir.join("install");
     std::fs::create_dir_all(install.join("Program")).unwrap();
-    let settings =
-        SdkSettings { explicit: None, install_root: Some(install.clone()), user_home: None };
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        install_from_env: false,
+        user_home: None,
+    };
     let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
     let zip = common::sdk_archive(&dir.join("one.zip"));
     let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
@@ -870,5 +899,36 @@ async fn the_install_tool_names_the_build_that_finds_an_sdk_mcp_sdk_home() {
         )),
         "{text}"
     );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_sdk_tools_name_the_build_that_finds_an_se_mcp_install_home() {
+    let dir = scratch("srv install root next step");
+    let install = dir.join("my install");
+    std::fs::create_dir_all(install.join("Program")).unwrap();
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        install_from_env: true,
+        user_home: None,
+    };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    let build = format!(
+        "`solidedge-mcp index build` with SE_MCP_INSTALL still set (or `solidedge-mcp index build \
+         --install \"{}\"`)",
+        install.display()
+    );
+    assert!(
+        text.ends_with(&format!(
+            "Next step: run {build} to index the SDK (the first build decompiles the help file, \
+             about a minute).\n"
+        )),
+        "{text}"
+    );
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    assert!(text.contains(&format!("then run {build}. What is there is already")), "{text}");
     client.cancel().await.unwrap();
 }

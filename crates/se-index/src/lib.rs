@@ -16,6 +16,10 @@
 //!   the archives a user downloaded and decompiles its help file for [`help`].
 #![forbid(unsafe_code)]
 
+// The project is Windows only (`docs/plan.md`, "Windows only"): Solid Edge runs nowhere else.
+#[cfg(not(windows))]
+compile_error!("se-index supports Windows only, like Solid Edge");
+
 pub mod db;
 pub mod help;
 pub mod idl;
