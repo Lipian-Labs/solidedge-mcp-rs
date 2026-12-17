@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!--
+  The interactive dialog set: the WixUI_FeatureTree flow from WixToolset.UI.wixext with one
+  dialog of our own, ScopeDlg, between the licence and the feature tree.
+
+  Welcome -> Licence -> Scope -> Features (PATH on or off, Browse for the folder) -> Ready ->
+  Progress -> Exit (says to run `solidedge-mcp index build`).
+
+  ScopeDlg follows Microsoft's single package authoring guidance: ALLUSERS stays 2 and
+  MSIINSTALLPERUSER is 1 for "just me" and empty for "everyone". It also points INSTALLFOLDER at
+  the folder for the chosen scope, because the folders were resolved for the default (per-user)
+  scope before the first dialog showed. Choosing "everyone" makes Windows Installer ask for
+  elevation when the installation starts; "just me" never does.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <!-- The radio group's property: perUser (the default) or perMachine. -->
+    <Property Id="SE_SCOPE" Value="perUser" />
+    <!-- INSTALLFOLDER is changed in the client UI; Secure so the server always takes it. -->
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Next step: open a new terminal and run  solidedge-mcp index build  to build the API index from your Solid Edge installation (about a minute). Then add the server to your MCP client; README.txt in the install folder shows how." />
+
+    <UI Id="SolidEdgeMcpUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Dialog Id="ScopeDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallScopeDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Installation scope" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="20" Transparent="yes" NoPrefix="yes" Text="Choose who can use [ProductName] on this computer." />
+        <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="55" Width="330" Height="140" Property="SE_SCOPE">
+          <RadioButtonGroup Property="SE_SCOPE">
+            <RadioButton Value="perUser" X="0" Y="0" Width="320" Height="16" Text="Just for &amp;me (recommended, no administrator rights needed)" />
+            <RadioButton Value="perMachine" X="0" Y="70" Width="320" Height="16" Text="For &amp;everyone on this computer (needs administrator rights)" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="PerUserText" Type="Text" X="38" Y="73" Width="310" Height="45" NoPrefix="yes" Text="Installs into [LocalAppDataFolder]Programs\solidedge-mcp and adds it to your own PATH. Only you can run it." />
+        <Control Id="PerMachineText" Type="Text" X="38" Y="143" Width="310" Height="45" NoPrefix="yes" Text="Installs into [%ProgramW6432]\solidedge-mcp and adds it to the system PATH. Windows asks for administrator approval when the installation starts. Each user still builds their own index." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="ScopeDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+
+      <Publish Dialog="ScopeDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="ALLUSERS" Value="2" Order="1" />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="1" Order="2" Condition="SE_SCOPE = &quot;perUser&quot;" />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="{}" Order="3" Condition="SE_SCOPE = &quot;perMachine&quot;" />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="INSTALLFOLDER" Value="[LocalAppDataFolder]Programs\solidedge-mcp\" Order="4" Condition="SE_SCOPE = &quot;perUser&quot;" />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="INSTALLFOLDER" Value="[%ProgramW6432]\solidedge-mcp\" Order="5" Condition="SE_SCOPE = &quot;perMachine&quot;" />
+      <Publish Dialog="ScopeDlg" Control="Next" Event="SetTargetPath" Value="INSTALLFOLDER" Order="6" />
+      <Publish Dialog="ScopeDlg" Control="Next" Event="NewDialog" Value="CustomizeDlg" Order="7" />
+
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="1" Condition="Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="ScopeDlg" Order="2" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SetTargetPath" Value="[_BrowseProperty]" Order="3" />
+      <Publish Dialog="BrowseDlg" Control="OK" Event="EndDialog" Value="Return" Order="4" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="CustomizeDlg" Order="1" Condition="NOT Installed OR WixUI_InstallMode = &quot;Change&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="3" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="CustomizeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

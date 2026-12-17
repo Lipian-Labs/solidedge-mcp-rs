@@ -1,0 +1,160 @@
+// SYNTHETIC FIXTURE: hand-written for the index database tests, in the shape of an OLE/COM
+// Object Viewer IDL dump. Every name, GUID and help string here is invented.
+
+[
+  uuid(7A6B5C4D-0000-4000-8000-00000000B001),
+  version(1.0),
+  helpstring("Gizmo Type Library")
+]
+library GizmoLib
+{
+    importlib("stdole2.tlb");
+
+    interface _IGizmoAuto;
+    dispinterface Gizmo;
+
+    typedef [uuid(7A6B5C4D-0000-4000-8000-00000000B002), helpstring(" ")]
+    enum {
+        turnLeft = 1,
+        [helpstring(" ")] turnRight = 2,
+        [helpstring("Stay put")] turnNone = 0
+    } TurnDirection;
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B003),
+      helpstring("A gizmo that turns")
+    ]
+    dispinterface Gizmo {
+        properties:
+            [id(0x00000009)]
+            BSTR Label;
+        methods:
+            [id(0x00000001), propget, helpstring("The paint colour")]
+            long Colour();
+            [id(0x00000001), propput, helpstring("The paint colour")]
+            void Colour([in] long rhs);
+            [id(0x00000002), propget, helpstring(" ")]
+            BSTR Serial();
+            [id(0x00000003), propput]
+            void Secret([in] BSTR rhs);
+            [id(0x00000004), helpstring("Turns the gizmo")]
+            double Turn(
+                            [in] double Turns,
+                            [in, optional, defaultvalue(1)] TurnDirection Direction);
+            [id(0x00000005)]
+            void Reset();
+            [id(0x00000006), propget]
+            VARIANT Part([in] long Index);
+    };
+
+    [
+      odl,
+      uuid(7A6B5C4D-0000-4000-8000-00000000B004),
+      helpstring(" "),
+      hidden
+    ]
+    interface _IGizmoAuto : IUnknown {
+        [propget, helpstring("The paint colour")]
+        HRESULT _stdcall Colour([out, retval] long* Colour);
+        [propput, helpstring("The paint colour")]
+        HRESULT _stdcall Colour([in] long Colour);
+        [propget]
+        HRESULT _stdcall Serial([out, retval] BSTR* Serial);
+        [propput]
+        HRESULT _stdcall Secret([in] BSTR Secret);
+        HRESULT _stdcall Turn(
+                        [in] double Turns,
+                        [in, optional, defaultvalue(1)] TurnDirection Direction,
+                        [out, retval] double* Angle);
+        HRESULT _stdcall Reset();
+        [propget]
+        HRESULT _stdcall Part([in] long Index, [out, retval] VARIANT* Part);
+        HRESULT _stdcall Polish([in, out] SAFEARRAY(double)* Grits);
+    };
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B005)
+    ]
+    dispinterface GizmoEvents {
+        properties:
+        methods:
+            [id(0x00000001), helpstring("Raised after a wobble")]
+            void Wobbled([in] double Amount);
+    };
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B006),
+      helpstring("Gizmo class")
+    ]
+    coclass GizmoClass {
+        [default] dispinterface Gizmo;
+        [default, source] dispinterface GizmoEvents;
+    };
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B007)
+    ]
+    dispinterface Sprockets {
+        properties:
+        methods:
+            [id(0x00000001), propget]
+            long Count();
+            [id(00000000)]
+            IDispatch* Item([in] VARIANT Index);
+            [id(0x00000002)]
+            IDispatch* Add();
+    };
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B008)
+    ]
+    dispinterface Cogs {
+        properties:
+        methods:
+            [id(0x00000001), propget]
+            long Count();
+            [id(00000000)]
+            IDispatch* Item([in] VARIANT Index);
+            [id(0x00000002)]
+            IDispatch* Add();
+    };
+
+    [
+      odl,
+      uuid(7A6B5C4D-0000-4000-8000-00000000B009)
+    ]
+    interface _ISprocketsAuto : IUnknown {
+        [propget]
+        HRESULT _stdcall Count([out, retval] long* Count);
+        HRESULT _stdcall Item([in] VARIANT Index, [out, retval] IDispatch** Item);
+        HRESULT _stdcall Add([out, retval] IDispatch** Added);
+    };
+
+    [
+      odl,
+      uuid(7A6B5C4D-0000-4000-8000-00000000B00A)
+    ]
+    interface _IHopperAuto : IUnknown {
+        [propget]
+        HRESULT _stdcall Count([out, retval] long* Count);
+        HRESULT _stdcall Item([in] VARIANT Index, [out, retval] IDispatch** Item);
+        HRESULT _stdcall Add([out, retval] IDispatch** Added);
+    };
+
+    [
+      uuid(7A6B5C4D-0000-4000-8000-00000000B00B),
+      helpstring("Holds a gizmo")
+    ]
+    dispinterface Bracket {
+        properties:
+        methods:
+    };
+
+    [
+      odl,
+      uuid(7A6B5C4D-0000-4000-8000-00000000B00C)
+    ]
+    interface _IBracketAuto : IUnknown {
+        HRESULT _stdcall Tighten([in] double Torque);
+    };
+};

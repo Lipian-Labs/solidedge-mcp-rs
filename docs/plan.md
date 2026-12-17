@@ -4,7 +4,7 @@ The public plan for solidedge-mcp-rs: what it is for, how it is built, the decis
 
 ## Goal
 
-Let an AI client, through the Model Context Protocol, (a) look up the Siemens Solid Edge automation API accurately, from the user's own copy of the Solid Edge SDK, and (b) drive a running Solid Edge safely: read first, write only when allowed, and verify what it wrote.
+Let an AI client, through the Model Context Protocol, (a) look up the Siemens Solid Edge automation API accurately, from the user's own Solid Edge installation (and, optionally, their own copy of the Solid Edge SDK), and (b) drive a running Solid Edge safely: read first, write only when allowed, and verify what it wrote.
 
 ## Architecture
 
@@ -15,32 +15,44 @@ flowchart LR
     server --> com[se-com<br/>STA worker, late-bound COM]
     com -- IDispatch --> se[Running Solid Edge]
     com -. later, fallback only .-> addin[C# add-in<br/>named pipe] --> se
-    sdk[User's SDK copy] -- index build --> index
+    tlb[Installed type libraries] -- index build --> index
+    sdk[User's SDK copy, optional] -. index build .-> index
 ```
 
 - **One binary.** `solidedge-mcp` speaks MCP over stdio, built on the official `rmcp` crate. Its command line is `index build`, `index stats` and `serve`.
+- **API data from the installation first.** The type libraries in `<Solid Edge install>\Program` (`.tlb` files and the DLLs that embed one) are the primary source of signatures, enums and one-line descriptions; reading them needs nothing but a Solid Edge installation, and `index build` uses them by default (`se_com::typelib`). The SDK is optional enrichment: remarks, examples and guides from its compiled help file (issue #14), and real data for developers' tests. The IDL parser stays for cross-platform tests and as the oracle for the type-library reader.
 - **Backend A (primary): pure-Rust late-bound COM.** A dedicated single-threaded-apartment (STA) thread attaches to the running `SolidEdge.Application` and calls members by name through `IDispatch`. Every COM call runs on that thread; tool handlers send it requests and wait with a timeout.
 - **Backend B (fallback only, later): a C# add-in.** A thin .NET Framework 4.8 add-in loaded by Solid Edge, reached over a named pipe. It is used only where A falls short: bulk traversals that are too slow cross-process, calls that must run on Solid Edge's main thread, and events. A measured benchmark decides what routes to it (phase 5).
 
 ## Decisions
 
-1. **The SDK and the index are never committed or redistributed.** The SDK is Siemens-owned. The repository ships the indexer; each user builds the index from their own SDK copy at `sdk/` (a folder or junction, ignored by git), `--sdk <path>` or `SE_MCP_SDK`. The index goes to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db`, overridden by `SE_MCP_INDEX`. Without the SDK, member signatures can come from the type libraries Solid Edge installs (a later phase). CI refuses tracked files that could carry Siemens-owned material (`scripts/check-no-siemens.sh`).
+1. **Signatures need only Solid Edge; the SDK is optional; neither the SDK nor the index is ever committed or redistributed.**
+   - `index build` reads the type libraries (`.tlb` files and the DLLs that embed one) in `<Solid Edge install>\Program`. There is nothing to download. The installation is found from `SE_MCP_INSTALL` or `--install` (the installation root or its `Program` folder), else from the registry: the `SolidEdge.Application` ProgID, its CLSID and that class's `LocalServer32` path, which does not depend on the version.
+   - The SDK is Siemens-owned and optional, with one conventional home: `<Solid Edge install>\SDK`. Solid Edge creates that folder holding only a readme that points at the download. Siemens publishes two archives on its support site (a login is needed; this project never downloads or redistributes them): the SDK archive, whose top-level `SDK` folder holds the compiled help file `sesdk.chm`, `API_Samples` and `Advanced`; and the sample-programs archive, a set of project folders with no single root. The expected layout is `<Solid Edge install>\SDK\sesdk.chm`, `<Solid Edge install>\SDK\API_Samples\`, `<Solid Edge install>\SDK\Advanced\` and `<Solid Edge install>\SDK\Sample_Programs\` (the sample-programs archive extracted there).
+   - The SDK is looked up in this order: `--sdk <path>` or `SE_MCP_SDK` (a folder in the layout above, wherever the user downloaded or extracted it, or an already extracted help folder), else `<Solid Edge install>\SDK`, else none. With none, every lookup tool still works from the signatures and says that remarks, examples and guides are unavailable and how to add them.
+   - Missing parts are reported, not fatal. Each part (help file, API samples, sample programs) is detected on its own; `index build` and `index stats` list which parts were found and, for a missing one, say to place it under `<Solid Edge install>\SDK` as above, so every machine looks the same.
+   - Planned (issue #14, not built yet): a command `solidedge-mcp sdk install <archive or folder>...` and a matching MCP tool take the downloaded archives or extracted folders the user points at, check that they look like the SDK or the sample programs, and extract them into the layout above, falling back to a per-user folder with a clear message when the installation folder is not writable. A user can then set the SDK up by hand, with the command, or by telling their AI client where the downloads are.
+   - The index goes to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db`, overridden by `SE_MCP_INDEX`. CI refuses tracked files that could carry Siemens-owned material (`scripts/check-no-siemens.sh`).
+   - Contributors need no Siemens files for the normal test suite. The real-data tests are `#[ignore]` and use Solid Edge and/or an SDK copy through `SE_MCP_INSTALL` and `SE_MCP_SDK` (or `sdk/` at the workspace root).
 2. **Synthetic test fixtures.** Fixtures are hand-written IDL and HTML that mimic only the shape of the real files and carry the `SYNTHETIC FIXTURE` marker. Tests that need the real SDK are `#[ignore]` and read it from the user's machine.
 3. **No arbitrary code execution.** No tool runs scripts or code the client supplies; there is no "run a C# script" escape hatch. Generic `se_get` / `se_call` exist but are validated against the index and live type information and are bound by the permission mode.
 4. **Permission modes** via `SE_MCP_MODE`: `readonly` (default) reads only; `engineer` may open, save, export and change properties and variables of documents the session opened; `full` adds modeling. Any unknown value fails closed to `readonly`.
 5. **No panics, typed errors, checked input.** Workspace lints deny panicking shortcuts in non-test code. Outside input (SDK files, tool arguments, COM results) is validated at the boundary with size caps. `unsafe` is confined to `se-com`, module by module, each block with a `// SAFETY:` comment.
 6. **Licence `MIT OR Apache-2.0`**, permissive dependencies only (`deny.toml`).
-7. **Prior art.** [solidedge-mcp-server](https://github.com/1337332551-dot/solidedge-mcp-server) (C#, MIT) is a source of ideas only; no code is copied.
+7. **Windows only.** Solid Edge runs only on Windows, so the project is built, tested and supported there and nowhere else. Code does not carry branches, tests or hardening for other platforms.
+8. **Prior art.** [solidedge-mcp-server](https://github.com/1337332551-dot/solidedge-mcp-server) (C#, MIT) is a source of ideas only; no code is copied.
 
 ## Repository layout
 
 | Path | What it holds |
 |---|---|
 | `crates/se-index/` | IDL parser, help-page extractor, sample reader, SQLite full-text index and its queries |
-| `crates/se-com/` | STA worker, attach, late-bound get/call/put, handle table, busy retry, timeouts (Windows only) |
+| `crates/se-com/` | Type-library reader; STA worker, attach, late-bound get/call/put, handle table, busy retry, timeouts (Windows only) |
 | `crates/solidedge-mcp/` | The binary: command line, MCP tools, permission modes, audit log |
 | `addin/` | The C# add-in (phase 5; not there yet) |
 | `scripts/` | Repository checks and the triage-label rules |
+| `installer/` | The Windows Installer package (WiX source, build, inspection and install-test scripts) |
+| `.config/` | The dotnet tool manifest that pins WiX |
 | `docs/` | This plan and how CI works |
 | `sdk/` | The user's own SDK copy or junction; ignored by git, never committed |
 
@@ -48,7 +60,7 @@ flowchart LR
 
 ### Phase 1: API index
 
-The IDL parser, the help-page extractor, the samples reader and the SQLite full-text database they fill. Five lookup tools: `se_api_search`, `se_api_type`, `se_api_member`, `se_api_enum`, `se_api_guide`. Command line `index build`, `index stats` and `serve`. Needs no Solid Edge, only the user's SDK copy; tested with synthetic fixtures.
+The type-library reader, the IDL parser, the help-page extractor, the samples reader and the SQLite full-text database they fill. Five lookup tools: `se_api_search`, `se_api_type`, `se_api_member`, `se_api_enum`, `se_api_guide`. Command line `index build`, `index stats` and `serve`. Signatures, enums and one-line descriptions come from the installed type libraries and need only a Solid Edge installation; the optional SDK adds remarks, examples and guides from its compiled help file (issue #14). The IDL parser covers the same model on every platform and is the oracle the type-library reader is tested against. Tested with synthetic fixtures, plus `#[ignore]` tests on real data.
 
 ### Phase 2: COM core and read-only tools
 
@@ -70,10 +82,38 @@ Backend B: the C# add-in and its named-pipe protocol, with an A-versus-B benchma
 
 Sketch, extrude, cut, revolve, hole, pattern and sheet metal, each with dry-run validation before it changes a model.
 
+## Release and packaging
+
+The server ships as one Windows Installer package, `solidedge-mcp-<version>-x64.msi`, built from `installer/` (how to build, the properties, the silent command lines and the test checklist are in [`installer/README.md`](../installer/README.md)). It has its own milestone, outside the phases.
+
+1. **WiX Toolset 7.0.1, pinned once.** The package is authored in WiX (`.wxs`) and built with the `wix` dotnet tool, pinned in `.config/dotnet-tools.json` for local and CI builds alike. WiX v3 to v5 carry no maintenance fee but their security fixes have ended (v5 on 2026-02-05, per the WiX lifecycle table); v6 introduced the Open Source Maintenance Fee for revenue-generating use; v7's terms (OSMF EULA v1.1) exempt anyone who does not use it for revenue-generating activities or earns under US$10,000 a year, which covers this project. v7 requires accepting that EULA explicitly even when no fee is owed, so `installer/build.ps1` passes `-acceptEula wix7` and says so. Dual-scope authoring (`Scope="perUserOrMachine"`) exists since v4. The package also carries the WixUI dialog definitions (MS-RL); no WiX code runs at install time.
+2. **One package, two scopes.** Per user is the default and needs no administrator rights: `ALLUSERS=2 MSIINSTALLPERUSER=1` (authored), files in `%LOCALAPPDATA%\Programs\solidedge-mcp`. Per machine needs an administrator: `ALLUSERS=1`, or `MSIINSTALLPERUSER=""`, files in `%ProgramFiles%\solidedge-mcp`. The interactive installer asks "just for me" or "everyone"; "everyone" makes Windows Installer ask for elevation. Measured: a silent per-user install from a non-elevated process logs "Package is a dual mode package and is being installed in Per-User mode. No elevation is required." and succeeds.
+3. **No custom action runs code, and no index build during install.** The build fails on any custom action other than property, directory and error setters. Building the index needs Solid Edge, takes about a minute, and deployment tools install as SYSTEM, so each user runs `solidedge-mcp index build` afterwards; the last dialog and the installed readme say so.
+4. **Index and settings stay per user** in both scopes, under `%LOCALAPPDATA%\solidedge-mcp-rs` as before. A shared per-machine index is not built.
+5. **MCP client registration is documentation only.** The installed `README.txt` and the repository README show the client JSON with the command path for each scope.
+6. **PATH is an optional feature, on by default.** The Windows Installer Environment table adds the install folder to the user `PATH` (per user) or the system `Path` (per machine), and uninstall removes exactly what was added. `ADD_TO_PATH=0` (or `ADDLOCAL=Main`) leaves it out. The user entry goes first, because Windows Installer removes an appended entry together with a final `;` the value had (measured), and a prepended one round-trips byte for byte; the user `PATH` follows the system `Path` in every process, so this outranks other user entries only. The system entry goes last, never ahead of the Windows folders.
+7. **Upgrades.** One UpgradeCode, `{4052C8D8-F462-4F60-9295-BF80076DFFBB}`, hard-coded in `installer/solidedge-mcp.wxs` and never to change. A newer package replaces an older one in place; an older one is refused (exit 1603, with a message). The product code is derived from the UpgradeCode and the version, so reinstalling one version is a repair and a different build of an installed version is refused (1638). The package version is the `Cargo.toml` workspace version and nothing else; `0.0.0` cannot show an upgrade, so `build.ps1 -Version` stamps test builds, and the release workflow takes the version from the tag and fails when it differs from `Cargo.toml`.
+8. **Uninstall removes only what the installer put there.** The index, the help cache, the per-user SDK copy and client configurations stay; `installer/README.md` says where they are and how to remove them by hand.
+9. **Installed files:** `solidedge-mcp.exe`, `LICENSE-MIT`, `LICENSE-APACHE` and a short `README.txt` written for the installed product. The Add/Remove Programs entry names the publisher and version and links to the repository. No Start menu shortcut (it is a stdio server, not an app), no desktop icon.
+10. **Not code-signed.** SmartScreen warns when the downloaded package is opened; the docs say so.
+11. **x64 only.** The code has nothing architecture-specific and its dependencies support `aarch64-pc-windows-msvc`, but an ARM64 build, an ARM64 runner and Solid Edge on Windows on ARM have not been tried.
+
+Releases: pushing a tag `v<version>` whose commit is on `main` runs `.github/workflows/release.yml`, which checks the tag against `Cargo.toml`, builds and validates the package and creates a draft GitHub release with the `.msi` and its `.sha256`. CI builds the package on pull requests that touch the installer, the manifests or the CI workflow.
+
+Follow-ups, not in this release:
+
+- Code signing of the binary and the package.
+- A `solidedge-mcp client add` command that writes the client configuration.
+- A shared per-machine index for per-machine installs.
+- An ARM64 package.
+- A winget manifest.
+
 ## Risks
 
 - **Siemens-owned content leaking into the repository.** Mitigated by the ignore rules, `scripts/check-no-siemens.sh` in CI, the CodeRabbit instruction and synthetic fixtures.
 - **SDK format changes between Solid Edge versions.** The parsers tolerate unknown constructs, report what they skipped, and the index records the SDK version it was built from.
+- **The SDK and the installation out of step.** An SDK's IDL dumps can come from an older build than the installed type libraries, with types and members added, moved or changed since. The installed libraries are authoritative for signatures because they are what the running Solid Edge exposes; the SDK only enriches. The oracle test fails on differences only when both sides carry the same MIDL build stamp and otherwise reports them as API changes.
+- **No Solid Edge, or an unusual installation.** Without an installation there are no signatures; `SE_MCP_INSTALL` or `--install` points at one the registry does not know. Type libraries embedded in DLLs are found through their registration, so a library that is installed but not registered is only read when named explicitly.
 - **Cross-process COM is slow for large traversals.** Measured in phase 2; the add-in fallback (phase 5) covers what is too slow.
 - **Solid Edge busy or showing a modal dialog.** Busy retry, per-call timeouts and the modal-dialog probe keep a call from hanging the server.
 - **Late binding misses members** (by-ref outputs, SAFEARRAYs, optional arguments). Phase 4 measures and fixes them from the index.

@@ -12,3 +12,15 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# WHATWG HTML tokenizer for the help pages: MIT, no dependencies of its own.
+html5gum = "0.9.2"
+# SQLite for the index: MIT. `bundled` compiles the SQLite amalgamation (public domain) with a C
+# compiler, FTS5 enabled, so no system SQLite is needed; `cache` gives prepared-statement caching.
+# Default features are off: they only add a WebAssembly backend.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
+# Zip reading for the SDK downloads: MIT. Default features are off (no encryption, bzip2, zstd,
+# lzma, xz, ppmd or deflate64: the downloads use only stored and deflate); deflate is decoded by
+# the pure-Rust zlib-rs (Zlib).
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

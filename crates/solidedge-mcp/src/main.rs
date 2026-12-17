@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `solidedge-mcp`: the MCP server binary (stdio transport).
-//!
-//! It will hold the command line (`index build`, `index stats`, `serve`), the MCP tool
-//! definitions and the permission modes (`SE_MCP_MODE`), wiring `se-index` and `se-com` together.
-//! Nothing is implemented yet: it says so on stderr and exits with a failure code.
+//! `solidedge-mcp`: parse the command line, run it, map the outcome to an exit code (0 ok,
+//! 1 runtime failure, 2 usage error). See the library crate for everything else.
 #![forbid(unsafe_code)]
 
-use std::io::Write as _;
 use std::process::ExitCode;
 
+use solidedge_mcp::cli;
+use solidedge_mcp::output::Console;
+use solidedge_mcp::paths::ProcessEnv;
+
 fn main() -> ExitCode {
-    // stderr, never stdout: on a stdio MCP server stdout carries the protocol. A failed write to
-    // stderr leaves nothing better to report it on, so it is ignored.
-    let _ = writeln!(std::io::stderr(), "solidedge-mcp: not implemented yet (see docs/plan.md)");
-    ExitCode::FAILURE
+    let args = std::env::args_os().skip(1).collect();
+    ExitCode::from(cli::run(args, &ProcessEnv, &mut Console::std()))
 }

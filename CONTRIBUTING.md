@@ -12,7 +12,7 @@ Test fixtures go in `crates/<crate>/tests/fixtures/`, are written by hand to mim
 
 Everything is dual-licensed `MIT OR Apache-2.0`. CI fails a source or config file without an SPDX header in its first three lines (`scripts/check-spdx.sh`).
 
-- First line `// SPDX-License-Identifier: MIT OR Apache-2.0` for Rust and C#; `#` for TOML, YAML, shell, Python and PowerShell. A shell script's header goes on the line after `#!`.
+- First line `// SPDX-License-Identifier: MIT OR Apache-2.0` for Rust and C#; `#` for TOML, YAML, shell, Python and PowerShell. A shell script's header goes on the line after `#!`. WiX sources (`.wxs`) carry it as an XML comment, `<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->`, on the line after the XML declaration.
 - Code from other projects only under a licence compatible with `MIT OR Apache-2.0`, with its copyright line kept. Never code with no licence or a proprietary one.
 
 ## Dependencies
@@ -69,7 +69,7 @@ flowchart TD
     fast --> gate{"ci-approved label?"}
     gate -- "no" --> wait["ci: pending, waiting for ci-approved"]
     wait -. "owner adds ci-approved" .-> heavy
-    gate -- "yes" --> heavy["Heavy checks: tests on Windows and Linux"]
+    gate -- "yes" --> heavy["Heavy checks: tests on Windows"]
     heavy --> ci["ci: green when every job passed"]
     review --> threads["Threads fixed or answered, then resolved"]
     ci --> merge{"merge-approved label?"}
@@ -78,7 +78,7 @@ flowchart TD
 ```
 
 1. Open the pull request. The fast checks run (format and clippy on Windows, licences and SPDX headers, the Siemens-content guard) and CodeRabbit reviews it. `ci` stays pending (yellow) with "the heavy checks wait for the ci-approved label" even when the fast checks pass. That is waiting, not failing: the run is green, so no failure email goes out.
-2. Once the review is in and handled, the owner adds the `ci-approved` label. The heavy checks run (tests on Windows and Linux) and `ci` turns green when every job passed. Every later push runs them all again while the label stays. Removing the label reruns the fast checks and puts `ci` back to pending.
+2. Once the review is in and handled, the owner adds the `ci-approved` label. The heavy checks run (tests on Windows) and `ci` turns green when every job passed. Every later push runs them all again while the label stays. Removing the label reruns the fast checks and puts `ci` back to pending.
 3. The owner adds the `merge-approved` label. GitHub squash-merges the pull request on its own as soon as `ci` is green and every review thread is resolved, then deletes the branch. Removing the label before then cancels the merge.
 
 Any other label starts a run that does no work and posts nothing, so `ci` keeps the real run's status; it never cancels the real run.

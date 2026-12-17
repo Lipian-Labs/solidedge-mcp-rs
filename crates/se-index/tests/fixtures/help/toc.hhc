@@ -1,0 +1,41 @@
+<!DOCTYPE HTML PUBLIC "-//IETF//DTD HTML//EN">
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!-- SYNTHETIC FIXTURE: hand-written sitemap with invented titles. -->
+<HTML>
+<HEAD>
+<meta name="GENERATOR" content="Fixture writer">
+<!-- Sitemap 1.0 -->
+</HEAD><BODY>
+<OBJECT type="text/site properties">
+   <param name="FrameName" value="right">
+</OBJECT>
+<UL>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Welcome">
+        <param name="Local" value="Welcome.html">
+     </OBJECT>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Guide">
+     </OBJECT>
+<UL>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Getting Started's Guide">
+        <param name="Local" value="Getting Started's Guide.html">
+     </OBJECT>
+<UL>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Deep &amp; Narrow">
+        <param name="Local" value="Deep.html">
+     </OBJECT>
+</UL>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Widget Object">
+        <param name="Local" value="FixtureLib~Widget.html">
+     </OBJECT>
+</UL>
+<LI> <OBJECT type="text/sitemap">
+        <param name="Name" value="Reference">
+        <param name="Local" value="FixtureLib_P.html">
+     </OBJECT>
+</UL>
+</BODY></HTML>

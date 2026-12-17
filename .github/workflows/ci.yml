@@ -5,7 +5,10 @@ name: CI
 # "CI gate", posts, not a job's own check, so it can be pending.
 # - Fast checks (format and clippy on Windows, licences, SPDX headers, the Siemens-content guard)
 #   run on every pull request push. Clippy runs on Windows because the COM code is Windows-only.
-# - Heavy checks (tests on Windows and Linux) wait for the owner's ci-approved label, so
+# - The Windows installer job builds, validates and install-tests the .msi like a heavy check, and
+#   on a pull request only when it changes the installer, the manifests it builds from or this file
+#   ("changes" decides). Skipped because nothing relevant changed, it counts as passed.
+# - Heavy checks (tests on Windows, the only platform Solid Edge runs on) wait for the owner's ci-approved label, so
 #   CodeRabbit reviews first and runner minutes go to changes the owner has looked at. Adding the
 #   label starts them in this same workflow; every later push runs them too. A push to develop or
 #   main, and a run started by hand, always run everything.
@@ -83,35 +86,113 @@ jobs:
         run: bash scripts/check-spdx.sh
       - name: No Siemens-owned material tracked
         run: bash scripts/check-no-siemens.sh
-      - name: cargo deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+      # A prebuilt binary, not the Docker-based action: that one pulls its image from Docker Hub on
+      # every run and fails whenever the shared runner's address is rate-limited there.
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
         with:
-          command: check
+          tool: cargo-deny
+      - name: cargo deny
+        run: cargo deny check
 
   rust:
-    name: Tests (${{ matrix.os }})
+    name: Tests (Windows)
     if: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      # On Linux this also proves se-com still compiles (empty) without COM.
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
 
+  changes:
+    # Whether the installer job has anything to do. A pull request's changed files come from the
+    # API; a push or a run started by hand always builds the package.
+    name: Changed paths
+    if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      installer: ${{ steps.paths.outputs.installer }}
+    steps:
+      - name: Look at the changed paths
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename')"
+          # The installer, the manifests the package is built from (workspace, lock file, the
+          # binary crate, the dotnet tool manifest that pins WiX) and this workflow.
+          pattern='^(installer/.*|Cargo\.toml|Cargo\.lock|crates/solidedge-mcp/Cargo\.toml|\.config/dotnet-tools\.json|\.github/workflows/ci\.yml)$'
+          if grep -Eq "$pattern" <<<"$files"; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+            echo "The pull request touches the installer or its inputs: the installer job runs." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "installer=false" >> "$GITHUB_OUTPUT"
+            echo "Nothing the installer depends on changed: the installer job is skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  installer:
+    name: Windows installer (build, validate, per-user install test)
+    needs: changes
+    if: ${{ needs.changes.outputs.installer == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-approved')) && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # WiX 7 (pinned in .config/dotnet-tools.json, restored by build.ps1) runs on .NET 8.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build and validate the package (installer/build.ps1)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1
+      # The runner is an elevated administrator and the test refuses elevation unless told it is on
+      # a disposable CI runner; every install it makes still carries ALLUSERS=2 MSIINSTALLPERUSER=1.
+      - name: Per-user install test (installer/test-install.ps1)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/test-install.ps1 -AllowElevatedCiRunner -ScratchRoot "$env:RUNNER_TEMP\msi-test"
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: solidedge-mcp-msi
+          path: |
+            target/installer/*.msi
+            target/installer/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the install logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-logs
+          path: ${{ runner.temp }}/msi-test/logs
+          if-no-files-found: ignore
+          retention-days: 7
+
   gate:
     # Not named `ci`: the required `ci` is the commit status this job posts (see the top of the file).
     name: CI gate
-    needs: [start, checks, licences, rust]
+    needs: [start, checks, licences, rust, changes, installer]
     # Not on a cancelled run (a newer push or ci-approved replaced it), so it can't overwrite the
     # newer run's status; not on a run another label started.
     if: ${{ !cancelled() && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'ci-approved') }}
@@ -137,13 +218,18 @@ jobs:
           }
           result() { jq -r --arg job "$1" '.[$job].result' <<<"$NEEDS"; }
           failed=""
-          for job in start checks licences; do
+          for job in start checks licences changes; do
             [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
           done
           if [ "$APPROVED" = true ]; then
             for job in rust; do
               [ "$(result "$job")" = success ] || failed="$failed $job=$(result "$job")"
             done
+            # The installer job must pass when it had something to do; skipped because nothing it
+            # depends on changed counts as passed.
+            if [ "$(jq -r '.changes.outputs.installer' <<<"$NEEDS")" = true ]; then
+              [ "$(result installer)" = success ] || failed="$failed installer=$(result installer)"
+            fi
           fi
           if [ -n "$failed" ]; then
             post failure "Jobs that did not pass:$failed"
