@@ -24,7 +24,7 @@ use solidedge_mcp::backend::{
     Element, ExtrudeSpec, FeatureDone, FeatureInfo, FeatureList, FeatureStatus, ListOptions,
     ModelingMode, NamedView, NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList,
     Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchId, SketchSpec, Text,
-    VariableQuery, VariableTable, ViewImage, ViewSpec,
+    VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
@@ -172,6 +172,10 @@ mod support {
 
         fn modeling_registry(&self) -> Registered {
             self.0.lock().unwrap().registry.clone()
+        }
+
+        fn variable_set(&self, _: &VariableSetSpec) -> Result<VariableSetDone, BackendError> {
+            unsupported("variables (see live_variables.rs)")
         }
 
         fn part_new(&self) -> Result<NewPart, BackendError> {
@@ -350,7 +354,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 23)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 24)] {
         let client = connect("list", mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
@@ -361,7 +365,8 @@ async fn the_modeling_tools_are_listed_only_in_full_mode() {
             let a = tool.annotations.as_ref().unwrap();
             assert_eq!(a.read_only_hint, Some(false), "{name}");
             assert_eq!(a.destructive_hint, Some(false), "{name}");
-            assert_eq!(a.idempotent_hint, Some(name == "se_view"), "{name}");
+            let idempotent = matches!(name, "se_view" | "se_variable_set");
+            assert_eq!(a.idempotent_hint, Some(idempotent), "{name}");
             assert!(a.title.is_some(), "{name}");
         }
         if mode != Mode::Full {

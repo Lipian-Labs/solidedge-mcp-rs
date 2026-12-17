@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::safe_text;
 use super::selection::type_text;
+use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
     DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, NewPart, Point,
@@ -145,6 +146,12 @@ pub struct SketchArgs {
     /// length) or two circles or arcs (equal radius), e.g. [[1, 3]].
     #[schemars(length(max = 64))]
     pub equal: Option<Vec<[usize; 2]>>,
+    /// Names, and optional formulas, for dimensions: the length of a line, the diameter of a
+    /// circle or the radius of an arc, e.g. [{"element": 1, "kind": "diameter", "name":
+    /// "TubeOD", "formula": "Width"}]. A named line keeps its length when its loop can do
+    /// without another one.
+    #[schemars(length(max = 64))]
+    pub dimension_names: Option<Vec<DimensionNameArg>>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
 }
@@ -285,7 +292,8 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
             equal.len()
         ));
     }
-    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)
+    let names = dimension_names(args.dimension_names.as_deref())?;
+    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)?.with_names(names)
 }
 
 /// `se_extrude`'s checks.
@@ -360,6 +368,7 @@ pub fn sketch_summary(spec: &SketchSpec) -> String {
         plan.dimensions.iter().map(constraints::Dimension::label),
     );
     section(&mut out, "Left open by the rules", plan.free.iter().cloned());
+    out.push_str(&names_summary(spec, &plan));
     out
 }
 
@@ -400,6 +409,7 @@ fn constraint_text(report: &ConstraintReport) -> String {
     );
     section(&mut out, "Dimensions refused", report.dimensions_refused.iter().map(refused));
     section(&mut out, "Left open by the rules", report.free.iter().cloned());
+    out.push_str(&names_text(report));
     out.push_str(match report.under_defined {
         Some(false) => "\nSolid Edge reports the sketch as fully defined.",
         Some(true) => "\nSolid Edge reports the sketch as UNDER-DEFINED: something can still move.",
@@ -552,6 +562,7 @@ mod tests {
             elements,
             axis: None,
             equal: None,
+            dimension_names: None,
             dry_run: Some(true),
         }
     }

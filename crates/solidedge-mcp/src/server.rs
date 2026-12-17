@@ -103,7 +103,7 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 7] = [
+pub const MODELING_TOOLS: [&str; 8] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
@@ -111,6 +111,7 @@ pub const MODELING_TOOLS: [&str; 7] = [
     "se_cut_extrude",
     "se_cut_revolve",
     "se_view",
+    "se_variable_set",
 ];
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
@@ -1503,6 +1504,43 @@ impl SolidEdgeServer {
             ]),
             (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
         }
+    }
+
+    /// Add or change a variable in a document se_part_new created: `name`, and exactly one of
+    /// `formula` (e.g. "Width/2" or "2 in"; functions such as IF and INT work; links to other
+    /// files do not) or `value` with `units` ("in", "mm", "deg" or "none"). A new name is
+    /// added; an existing variable or named dimension is edited, after a check that the
+    /// formula closes no loop (the loop is printed, e.g. Width -> TubeOD -> Width). An entry
+    /// that has a formula takes no value. Re-reads the variable, what follows it directly, the
+    /// body volume before and after, and any failed feature (an error then). `dry_run: true`
+    /// checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Set a variable in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_variable_set(
+        &self,
+        Parameters(args): Parameters<live::variable_set::VariableSetArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let spec = match live::variable_set::prepare_variable_set(&args, &registered) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            let what = live::variable_set::set_summary(&spec);
+            return text_result(live::modeling::dry_run_text(&what), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.variable_set(&spec)?;
+                Ok(live::variable_set::set_text(&spec, &done))
+            })
+            .await;
+        live_result(answer)
     }
 }
 

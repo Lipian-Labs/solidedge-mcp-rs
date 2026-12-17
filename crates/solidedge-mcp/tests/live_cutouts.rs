@@ -21,7 +21,7 @@ use solidedge_mcp::backend::{
     ExtrudeSpec, FeatureDone, FeatureInfo, FeatureList, FeatureStatus, ListOptions, ModelingMode,
     NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList, Registered, RevolveSpec,
     Selection, SetLookup, Side, SketchDone, SketchId, SketchSpec, Text, VariableQuery,
-    VariableTable, ViewImage, ViewSpec,
+    VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -171,6 +171,10 @@ mod support {
 
         fn modeling_registry(&self) -> Registered {
             self.0.lock().unwrap().registry.clone()
+        }
+
+        fn variable_set(&self, _: &VariableSetSpec) -> Result<VariableSetDone, BackendError> {
+            unsupported("variables")
         }
 
         fn part_new(&self) -> Result<NewPart, BackendError> {

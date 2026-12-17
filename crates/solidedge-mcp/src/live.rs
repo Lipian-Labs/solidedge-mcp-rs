@@ -477,6 +477,7 @@ pub mod modeling;
 pub mod occurrences;
 pub mod properties;
 pub mod selection;
+pub mod variable_set;
 pub mod variables;
 pub mod view;
 

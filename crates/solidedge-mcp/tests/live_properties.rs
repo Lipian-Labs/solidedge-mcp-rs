@@ -292,6 +292,13 @@ mod support {
             solidedge_mcp::backend::Registered::default()
         }
 
+        fn variable_set(
+            &self,
+            _: &solidedge_mcp::backend::VariableSetSpec,
+        ) -> Result<solidedge_mcp::backend::VariableSetDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
         fn part_new(&self) -> Result<solidedge_mcp::backend::NewPart, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
@@ -481,7 +488,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_read_only_in_every_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 23)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 24)] {
         let client = connect("list", mode, workshop()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

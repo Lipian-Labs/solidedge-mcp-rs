@@ -357,6 +357,10 @@ impl Backend for ComBackend {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner).view()
     }
 
+    fn variable_set(&self, spec: &VariableSetSpec) -> Result<VariableSetDone, BackendError> {
+        self.run_model(|reader, registry| modeling::variable_set(reader, registry, spec))
+    }
+
     fn part_new(&self) -> Result<NewPart, BackendError> {
         self.run_model(modeling::part_new)
     }
@@ -929,6 +933,7 @@ use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,
 };
+use super::variable_set::{VariableSetDone, VariableSetSpec};
 use super::view::{ViewImage, ViewSpec};
 use super::{
     DocumentRead, DocumentRef, FeatureList, Page, PropertySetList, Selection, SetLookup,

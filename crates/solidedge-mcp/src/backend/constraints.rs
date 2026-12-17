@@ -21,7 +21,9 @@
 //! - the length of every line, except, in a loop made only of lines, what the loop's closure
 //!   already fixes. Closure is two equations, so with every direction fixed the last lines of
 //!   two direction classes get no length; with one free direction that line gets none; with
-//!   more, every line has its length and each free line after the second its angle;
+//!   more, every line has its length and each free line after the second its angle. A line
+//!   whose length the caller names keeps it: the closure skips another line of its class, or
+//!   a class with an unnamed line, when there is one;
 //! - the angle between the base x axis and the reference line, when it is the axis or other
 //!   lines follow it;
 //! - the same angle for the first line of every other group of parallel slanted lines;
@@ -38,11 +40,12 @@
 
 mod classes;
 
-use self::classes::{Class, class_of, direction, group_free_lines};
+use self::classes::{Class, class_of, closure_skips, direction, group_free_lines};
 use super::modeling::{
     Element, KEY_ARC_END, KEY_ARC_START, KEY_LINE_END, KEY_LINE_START, Point, SketchSpec,
     TOLERANCE_M,
 };
+use super::variable_set::NameDone;
 
 /// Two directions closer than this (radians, as a sine) are one direction.
 pub const ANGLE_TOLERANCE: f64 = 1e-6;
@@ -408,22 +411,7 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         let mut skipped: Vec<usize> = Vec::new();
         if only_lines {
             match free.as_slice() {
-                [] => {
-                    let classes_in_order =
-                        [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular]
-                            .into_iter()
-                            .chain(members.iter().map(|&i| Class::Group(i)));
-                    skipped.extend(
-                        classes_in_order
-                            .filter_map(|class| {
-                                members
-                                    .iter()
-                                    .copied()
-                                    .rfind(|&i| classes.get(i).copied().flatten() == Some(class))
-                            })
-                            .take(2),
-                    );
-                }
+                [] => skipped.extend(closure_skips(&members, &classes, |i| spec.names_length(i))),
                 [only] => skipped.push(*only),
                 [_, _, more @ ..] => {
                     for &i in more {
@@ -556,6 +544,8 @@ pub struct ConstraintReport {
     pub dimensions_refused: Vec<(String, String)>,
     /// What the rules left open.
     pub free: Vec<String>,
+    /// The dimension names asked for: given, or why not.
+    pub names: Vec<NameDone>,
     /// `ProfileSet.IsUnderDefined` after the profile was ended: whether Solid Edge finds the
     /// sketch insufficiently constrained; `None` when it did not answer.
     pub under_defined: Option<bool>,

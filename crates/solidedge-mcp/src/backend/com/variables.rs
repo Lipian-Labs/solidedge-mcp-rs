@@ -29,12 +29,12 @@ use crate::backend::variables::{
 
 /// `Query`'s arguments: every name, by user and system name, dimensions and variables,
 /// ignoring case.
-fn query_args() -> [Value; 4] {
+pub(super) fn query_args() -> [Value; 4] {
     [Value::Str("*".to_owned()), Value::Int(2), Value::Int(3), Value::Bool(true)]
 }
 
 /// An entry's name: its display name, else its name.
-fn entry_name<A: Automation>(
+pub(super) fn entry_name<A: Automation>(
     reader: &mut Reader<'_, A>,
     var: Handle,
 ) -> Result<Option<Text>, BackendError> {

@@ -262,6 +262,8 @@ pub struct SketchSpec {
     pub loop_of: Vec<usize>,
     /// Pairs of elements (0-based) the caller wants equal.
     pub equal: Vec<(usize, usize)>,
+    /// Names and formulas for some dimensions ([`SketchSpec::with_names`]).
+    pub names: Vec<super::variable_set::DimensionName>,
 }
 
 impl SketchSpec {
@@ -288,7 +290,8 @@ impl SketchSpec {
                 return Err("The axis is degenerate: its two points are the same.".to_owned());
             }
         }
-        Ok(Self { document, plane, elements, axis, joints, loops, loop_of, equal: Vec::new() })
+        let (equal, names) = (Vec::new(), Vec::new());
+        Ok(Self { document, plane, elements, axis, joints, loops, loop_of, equal, names })
     }
 
     /// The sketch with `pairs` of elements (1-based, as the caller numbers them) made equal:
