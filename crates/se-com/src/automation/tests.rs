@@ -1756,7 +1756,10 @@ fn a_root_without_a_usable_window_leaves_the_state_unknown() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// One object gone while the server lives (issue #39), in a file of its own beside this one
+// One object gone while the server lives (issue #39), in files of their own beside this one
 
 #[path = "object_gone_tests.rs"]
 mod object_gone_tests;
+
+#[path = "object_gone_proxy_tests.rs"]
+mod object_gone_proxy_tests;
