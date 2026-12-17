@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Added
+
+- `se-com`: the COM backend's core (`se_com::automation`, Windows only, library only): a `Session` whose dedicated single-threaded-apartment worker thread owns every COM object and pumps messages while idle; attaching to the running `SolidEdge.Application` with `GetActiveObject` (never launching it) behind a `Connector` seam, with `NotRunning`, disconnect detection and re-attach; late-bound `get`, `call` and `put` by member name through `IDispatch` with names and argument counts checked first; a typed `Value` model (integers, floats, strings, OLE dates, exact currency and decimal, error codes, object handles, one-dimensional arrays; by-reference values, multi-dimensional arrays and records refused as unsupported); an epoch-tagged, capped handle table with `release`, `release_all` and `type_name`; a timeout per request with a busy rule for calls that cannot be abandoned; and one typed error, `AutomationError`, mapping the `DISP_E_*` and server-gone `HRESULT`s. Tested without Solid Edge on `Scripting.Dictionary`, `Scripting.FileSystemObject` and an `IDispatch` test double; an `#[ignore]` test reads four properties of a running Solid Edge.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

@@ -1,0 +1,828 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The single-threaded-apartment worker and the [`Session`] handle that feeds it.
+//!
+//! # The idle wait
+//!
+//! A single-threaded apartment must pump window messages: COM delivers calls into the apartment
+//! (callbacks, marshaled calls from other threads, and the replies of its own outgoing calls'
+//! modal loop) as messages to a hidden window of the thread, so a thread that blocks without
+//! pumping stalls every caller and can deadlock cross-apartment calls (Microsoft Learn,
+//! "Single-Threaded Apartments": "the apartment's thread must have a message loop"). A blocking
+//! `Receiver::recv` therefore cannot be the idle wait. The worker instead waits in
+//! `MsgWaitForMultipleObjectsEx` on an auto-reset event that callers set after queuing a request,
+//! with `QS_ALLINPUT` and `MWMO_INPUTAVAILABLE`, so it wakes for a request or for any message,
+//! including one already in the queue; it then dispatches every waiting message with
+//! `PeekMessageW`/`DispatchMessageW` and runs the queued requests, pumping again between them.
+//! The test `idle_worker_serves_marshaled_calls` shows the difference: a call marshaled into the
+//! worker's apartment from another thread completes while the worker is idle. An event, rather
+//! than `PostThreadMessageW`, carries the wake-up because a thread message can be lost while a
+//! modal loop (COM's own, during an outgoing call) runs, and an event cannot.
+//!
+//! `CoWaitForMultipleHandles` was considered: in an STA it dispatches only a small set of
+//! special-cased messages unless asked otherwise, and the plain message loop above is what
+//! Microsoft documents for an STA's idle state.
+//!
+//! # Timeouts, busy and the queue
+//!
+//! Requests go into a bounded queue ([`SessionOptions::queue_capacity`]); a full queue is
+//! [`AutomationError::QueueFull`]. Each caller waits for its own reply up to its timeout. A request
+//! still queued when its caller gives up is cancelled and never runs. A request that is already
+//! running cannot be stopped: the caller gets [`AutomationError::Timeout`], the call is marked
+//! abandoned, and every new request fails at once with [`AutomationError::Busy`] (naming the member
+//! and how long it has run) until the server answers. The abandoned call's result is then dropped
+//! on the worker thread, objects included, so nothing reaches the handle table.
+//!
+//! Once a call's result is complete, the worker checks that its objects fit in the handle table
+//! before it tells the caller the result is coming ("claims" it). A result that does not fit is
+//! released while the caller still waits with its timeout, so a `Release` that stalls in the
+//! server can only cost the caller a [`AutomationError::Timeout`]. After the claim the worker only
+//! moves the objects into the table (no COM call can fail or stall there), and the caller waits
+//! for that without a timeout.
+//!
+//! A worker thread that ends for any reason, unwinding included, marks the session dead, so later
+//! requests fail with [`AutomationError::WorkerGone`] rather than [`AutomationError::Busy`].
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
+use windows::Win32::System::Com::IDispatch;
+use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE,
+    PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage,
+};
+use windows::core::PCWSTR;
+
+use super::connect::{ActiveObject, Connector};
+use super::error::{Access, AutomationError, StartCause};
+use super::handles::{DEFAULT_MAX_HANDLES, HandleTable};
+use super::invoke::{self, MAX_ARGUMENTS};
+use super::value::{Handle, Value};
+use super::variant::{self, Budget};
+use crate::typelib::com::ComApartment;
+
+/// The default time a request may take, queueing included.
+pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The default number of requests that may wait for the worker.
+pub const DEFAULT_QUEUE_CAPACITY: usize = 64;
+/// How long dropping the last [`Session`] waits for the worker to finish by default.
+pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+/// The largest [`SessionOptions::queue_capacity`]; larger values are clamped to it.
+pub const MAX_QUEUE_CAPACITY: usize = 4096;
+/// The most window messages dispatched in one go before queued requests get a turn.
+const MAX_MESSAGES_PER_PUMP: usize = 1000;
+
+static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
+
+/// Settings of a [`Session`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SessionOptions {
+    /// The timeout of requests that do not name one ([`DEFAULT_CALL_TIMEOUT`]).
+    pub call_timeout: Duration,
+    /// The cap on live handles ([`DEFAULT_MAX_HANDLES`]). Nothing is allocated for it up front;
+    /// the table grows with the handles actually held.
+    pub max_handles: usize,
+    /// How many requests may wait for the worker ([`DEFAULT_QUEUE_CAPACITY`]); clamped to 1 to
+    /// [`MAX_QUEUE_CAPACITY`] when the session starts.
+    pub queue_capacity: usize,
+    /// How long dropping the last handle waits for the worker to stop
+    /// ([`DEFAULT_SHUTDOWN_TIMEOUT`]); a worker stuck in a call is left to finish on its own.
+    pub shutdown_timeout: Duration,
+}
+
+impl Default for SessionOptions {
+    fn default() -> Self {
+        Self {
+            call_timeout: DEFAULT_CALL_TIMEOUT,
+            max_handles: DEFAULT_MAX_HANDLES,
+            queue_capacity: DEFAULT_QUEUE_CAPACITY,
+            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
+        }
+    }
+}
+
+impl SessionOptions {
+    /// Sets [`SessionOptions::call_timeout`].
+    #[must_use]
+    pub fn with_call_timeout(mut self, timeout: Duration) -> Self {
+        self.call_timeout = timeout;
+        self
+    }
+
+    /// Sets [`SessionOptions::max_handles`].
+    #[must_use]
+    pub fn with_max_handles(mut self, max: usize) -> Self {
+        self.max_handles = max;
+        self
+    }
+
+    /// Sets [`SessionOptions::queue_capacity`], clamped to 1 to [`MAX_QUEUE_CAPACITY`].
+    #[must_use]
+    pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
+        self.queue_capacity = capacity.clamp(1, MAX_QUEUE_CAPACITY);
+        self
+    }
+
+    /// Sets [`SessionOptions::shutdown_timeout`].
+    #[must_use]
+    pub fn with_shutdown_timeout(mut self, timeout: Duration) -> Self {
+        self.shutdown_timeout = timeout;
+        self
+    }
+}
+
+/// What a request addresses: the root object the connector gave, or an object handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Target {
+    /// The root object (for Solid Edge, the `Application`). Attaches first when needed.
+    Root,
+    /// An object from an earlier result.
+    Object(Handle),
+}
+
+impl From<Handle> for Target {
+    fn from(handle: Handle) -> Self {
+        Self::Object(handle)
+    }
+}
+
+/// The connection state of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Status {
+    /// Whether the worker holds a root object.
+    pub connected: bool,
+    /// The connection epoch; it changes on every attach.
+    pub epoch: u32,
+    /// The number of live handles.
+    pub live_handles: usize,
+}
+
+/// An auto-reset event that wakes the worker.
+struct WakeEvent(HANDLE);
+
+// SAFETY: an event handle names a kernel object that any thread of the process may signal, wait
+// on or close; `SetEvent` and the waits are thread-safe by design. The handle is closed once, in
+// `Drop`, when the last owner goes.
+unsafe impl Send for WakeEvent {}
+// SAFETY: as above; `&WakeEvent` only allows `SetEvent` and waiting.
+unsafe impl Sync for WakeEvent {}
+
+impl WakeEvent {
+    fn new() -> windows::core::Result<Self> {
+        // SAFETY: an unnamed auto-reset event, not signalled, with default security; the handle
+        // is owned by the returned value.
+        let handle = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }?;
+        Ok(Self(handle))
+    }
+
+    fn set(&self) {
+        // SAFETY: the handle is a live event owned by `self`. A failure leaves the worker to wake
+        // for the next message or request; nothing unsound follows.
+        let _ = unsafe { SetEvent(self.0) };
+    }
+}
+
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        // SAFETY: the handle was created by `new` and is closed exactly once, here.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The call the worker is running.
+struct InFlight {
+    seq: u64,
+    member: String,
+    started: Instant,
+    /// Its caller timed out; the result is to be dropped.
+    abandoned: bool,
+    /// The worker is about to hand the result over; the caller must wait for it.
+    claimed: bool,
+}
+
+#[derive(Default)]
+struct Progress {
+    next_seq: u64,
+    in_flight: Option<InFlight>,
+    /// The worker thread has ended; nothing will ever run again.
+    dead: bool,
+}
+
+/// What the callers and the worker share.
+struct State {
+    wake: WakeEvent,
+    progress: Mutex<Progress>,
+}
+
+impl State {
+    fn lock(&self) -> MutexGuard<'_, Progress> {
+        // Nothing panics while holding the lock; if something ever did, the state is still
+        // consistent field by field, so recover it rather than fail every later request.
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Marks the session dead when the worker thread ends, however it ends (unwinding included), so
+/// callers get [`AutomationError::WorkerGone`] instead of a [`AutomationError::Busy`] that never
+/// clears.
+struct ExitGuard(Arc<State>);
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        let mut progress = self.0.lock();
+        progress.dead = true;
+        progress.in_flight = None;
+    }
+}
+
+/// Lets a running job check, before it moves objects into the handle table, that its caller still
+/// waits. See [`Ticket::claim`].
+pub(crate) struct Ticket<'a> {
+    state: &'a State,
+    seq: u64,
+}
+
+impl Ticket<'_> {
+    /// Returns `false` when the caller has given up (the result must then be dropped); otherwise
+    /// marks the result as being handed over, after which the caller waits for it.
+    pub(crate) fn claim(&self) -> bool {
+        let mut progress = self.state.lock();
+        match progress.in_flight.as_mut() {
+            Some(f) if f.seq == self.seq && !f.abandoned => {
+                f.claimed = true;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+type Work = Box<dyn FnOnce(&mut Worker, &Ticket<'_>) + Send>;
+
+struct Job {
+    seq: u64,
+    member: String,
+    cancelled: Arc<AtomicBool>,
+    work: Work,
+}
+
+/// What lives on the worker thread: the connector, the root object and the handle table.
+pub(crate) struct Worker {
+    connector: Box<dyn Connector>,
+    root: Option<IDispatch>,
+    pub(crate) table: HandleTable<IDispatch>,
+}
+
+impl Worker {
+    fn status(&self) -> Status {
+        Status {
+            connected: self.root.is_some(),
+            epoch: self.table.epoch(),
+            live_handles: self.table.len(),
+        }
+    }
+
+    /// The root object, attaching when there is none. Every attach starts a new epoch.
+    fn root(&mut self) -> Result<IDispatch, AutomationError> {
+        if let Some(root) = &self.root {
+            return Ok(root.clone());
+        }
+        let root = self.connector.connect()?;
+        self.table.new_epoch();
+        self.root = Some(root.clone());
+        Ok(root)
+    }
+
+    pub(crate) fn target(&mut self, target: Target) -> Result<IDispatch, AutomationError> {
+        match target {
+            Target::Root => self.root(),
+            Target::Object(handle) => self.table.get(handle).cloned(),
+        }
+    }
+
+    /// Drops every handle and the root: their server is gone. The next request attaches again.
+    fn disconnect(&mut self) {
+        self.table.new_epoch();
+        self.root = None;
+    }
+
+    /// Notes a disconnect in `result` before passing it on.
+    fn watch<T>(&mut self, result: Result<T, AutomationError>) -> Result<T, AutomationError> {
+        if matches!(result, Err(AutomationError::Disconnected { .. })) {
+            self.disconnect();
+        }
+        result
+    }
+
+    fn member(
+        &mut self,
+        ticket: &Ticket<'_>,
+        target: Target,
+        name: &str,
+        access: Access,
+        args: &[Value],
+        value: Option<&Value>,
+    ) -> Result<Value, AutomationError> {
+        let disp = self.target(target)?;
+        let mut budget = Budget::new();
+        let table = &self.table;
+        let resolve = |handle| table.get(handle).cloned();
+        let mut built = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            built.push(variant::to_variant(
+                arg,
+                &mut budget,
+                &resolve,
+                &format!("{name} argument {index}"),
+            )?);
+        }
+        let value = value
+            .map(|v| variant::to_variant(v, &mut budget, &resolve, &format!("{name} value")))
+            .transpose()?;
+        let sent = args.len().saturating_add(usize::from(value.is_some()));
+        let outcome = invoke::dispid(&disp, name, access, sent)
+            .and_then(|id| invoke::invoke(&disp, id, name, access, built, value));
+        let result = self.watch(outcome)?;
+        let raw = variant::from_variant(
+            result.get(),
+            &mut Budget::new(),
+            &format!("the result of {name}"),
+        );
+        drop(result);
+        // A disconnect can show up while converting (an `IUnknown` asked for `IDispatch`).
+        let raw = self.watch(raw)?;
+        // Check the room before claiming: a result that does not fit is released here, while the
+        // caller still waits with its timeout (a `Release` may stall in the server).
+        let objects = variant::object_count(&raw);
+        if objects > self.table.free() {
+            drop(raw);
+            return Err(AutomationError::HandleTableFull { limit: self.table.limit() });
+        }
+        if !ticket.claim() {
+            // Nobody waits for this result: drop it here, objects included.
+            drop(raw);
+            return Err(AutomationError::WorkerGone);
+        }
+        // Fits (checked above), so this only moves objects into the table: no COM call.
+        variant::into_value(raw, &mut self.table)
+    }
+
+    fn run_job(&mut self, job: Job, state: &State) {
+        {
+            let mut progress = state.lock();
+            if job.cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            progress.in_flight = Some(InFlight {
+                seq: job.seq,
+                member: job.member,
+                started: Instant::now(),
+                abandoned: false,
+                claimed: false,
+            });
+        }
+        let ticket = Ticket { state, seq: job.seq };
+        (job.work)(self, &ticket);
+    }
+}
+
+/// The worker thread's body.
+fn run(
+    rx: &Receiver<Job>,
+    state: &State,
+    connector: Box<dyn Connector>,
+    (session, max_handles): (u32, usize),
+    ready: &SyncSender<Result<(), AutomationError>>,
+) {
+    // Declared first, so it is dropped last: every COM object below is released inside the
+    // apartment.
+    let _apartment = match ComApartment::enter() {
+        Ok(apartment) => apartment,
+        Err(source) => {
+            let _ = ready.send(Err(AutomationError::WorkerStart {
+                context: "CoInitializeEx".to_owned(),
+                source: StartCause::Com(source),
+            }));
+            return;
+        }
+    };
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a live local. With `PM_NOREMOVE` this only makes sure the thread has its
+    // message queue before any caller can wake it.
+    let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE) };
+    // Seam for the message filter (issue #32): `CoRegisterMessageFilter` belongs here, after the
+    // apartment exists and before the first call, and is revoked before `_apartment` drops.
+    let table = HandleTable::new(session, max_handles);
+    let mut worker = Worker { connector, root: None, table };
+    if ready.send(Ok(())).is_err() {
+        return;
+    }
+    loop {
+        pump();
+        match rx.try_recv() {
+            Ok(job) => worker.run_job(job, state),
+            Err(TryRecvError::Disconnected) => break,
+            Err(TryRecvError::Empty) => wait(&state.wake),
+        }
+    }
+    // The last session handle is gone: release every object, children first, then the root.
+    worker.table.clear();
+    worker.root = None;
+    drop(worker);
+}
+
+/// Dispatches the window messages waiting for this thread.
+fn pump() {
+    let mut msg = MSG::default();
+    for _ in 0..MAX_MESSAGES_PER_PUMP {
+        // SAFETY: `msg` is a live local the call fills; no window filter, any message.
+        let got = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) };
+        if !got.as_bool() {
+            break;
+        }
+        // SAFETY: `msg` was just filled by `PeekMessageW`; these are the standard message-loop
+        // calls and only read it.
+        unsafe {
+            let _ = TranslateMessage(&raw const msg);
+            DispatchMessageW(&raw const msg);
+        }
+    }
+}
+
+/// Sleeps until a request is queued or a message arrives (see the module docs).
+fn wait(wake: &WakeEvent) {
+    let handles = [wake.0];
+    // SAFETY: `handles` holds one live event handle that outlives the call.
+    let result = unsafe {
+        MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+    };
+    if result == WAIT_FAILED {
+        // Cannot happen with a live handle; avoid spinning if it ever does.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What all clones of a [`Session`] share; dropping it stops the worker.
+struct Shared {
+    session: u32,
+    tx: Option<SyncSender<Job>>,
+    state: Arc<State>,
+    queue_capacity: usize,
+    done: Mutex<Option<Receiver<()>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    shutdown_timeout: Duration,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        // No sender left: the worker sees the queue disconnected once it is empty, releases every
+        // object and leaves the apartment.
+        drop(self.tx.take());
+        self.state.wake.set();
+        let stuck = self.state.lock().in_flight.as_ref().is_some_and(|f| f.abandoned);
+        let done = self.done.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        let thread = self.thread.get_mut().unwrap_or_else(PoisonError::into_inner).take();
+        if stuck {
+            // The worker finishes, releases and exits on its own once the server answers.
+            return;
+        }
+        if let Some(done) = done {
+            match done.recv_timeout(self.shutdown_timeout) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                    if let Some(thread) = thread {
+                        let _ = thread.join();
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
+/// A connection to one automation server through a dedicated STA worker thread.
+///
+/// Cheap to clone and `Send + Sync`: every clone feeds the same worker, which owns every COM object
+/// and makes every COM call. Only plain values ([`Value`], [`Handle`]) cross threads. Dropping the
+/// last clone stops the worker, which releases every object and leaves its apartment. See the
+/// module docs for the timeout, busy and queueing rules.
+#[derive(Clone)]
+pub struct Session {
+    shared: Arc<Shared>,
+    timeout: Duration,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("session", &self.shared.session)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl Session {
+    /// Starts a worker whose root object comes from `connector`. Nothing is attached until the
+    /// first request that needs the root ([`Session::attach`] forces it).
+    ///
+    /// # Errors
+    ///
+    /// [`AutomationError::WorkerStart`] when the thread, its event or its apartment cannot be
+    /// created.
+    pub fn start(
+        connector: impl Connector,
+        options: SessionOptions,
+    ) -> Result<Self, AutomationError> {
+        let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        let wake = WakeEvent::new().map_err(|source| AutomationError::WorkerStart {
+            context: "CreateEventW".to_owned(),
+            source: StartCause::Com(source),
+        })?;
+        let state = Arc::new(State { wake, progress: Mutex::new(Progress::default()) });
+        let capacity = options.queue_capacity.clamp(1, MAX_QUEUE_CAPACITY);
+        let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker_state = Arc::clone(&state);
+        let limits = (session, options.max_handles);
+        let connector: Box<dyn Connector> = Box::new(connector);
+        let thread = std::thread::Builder::new()
+            .name(format!("se-com-sta-{session}"))
+            .spawn(move || {
+                let _exit = ExitGuard(Arc::clone(&worker_state));
+                run(&rx, &worker_state, connector, limits, &ready_tx);
+                drop(rx);
+                let _ = done_tx.send(());
+            })
+            .map_err(|e| AutomationError::WorkerStart {
+                context: "spawning the thread".to_owned(),
+                source: StartCause::Spawn(e),
+            })?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(AutomationError::WorkerGone),
+        }
+        Ok(Self {
+            shared: Arc::new(Shared {
+                session,
+                tx: Some(tx),
+                state,
+                queue_capacity: capacity,
+                done: Mutex::new(Some(done_rx)),
+                thread: Mutex::new(Some(thread)),
+                shutdown_timeout: options.shutdown_timeout,
+            }),
+            timeout: options.call_timeout,
+        })
+    }
+
+    /// A session attached to the running Solid Edge (`SolidEdge.Application`), never launching it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::start`]. Whether Solid Edge runs is found out by the first request.
+    pub fn solid_edge(options: SessionOptions) -> Result<Self, AutomationError> {
+        Self::start(ActiveObject::solid_edge(), options)
+    }
+
+    /// A clone of this session whose requests use `timeout`.
+    #[must_use]
+    pub fn with_timeout(&self, timeout: Duration) -> Self {
+        Self { shared: Arc::clone(&self.shared), timeout }
+    }
+
+    /// The timeout this clone's requests use.
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Runs `work` on the worker thread and waits for its result up to the timeout.
+    pub(crate) fn submit<R, F>(&self, member: &str, work: F) -> Result<R, AutomationError>
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Worker, &Ticket<'_>) -> Result<R, AutomationError> + Send + 'static,
+    {
+        let tx = self.shared.tx.as_ref().ok_or(AutomationError::WorkerGone)?;
+        let state = &self.shared.state;
+        let seq = {
+            let mut progress = state.lock();
+            if progress.dead {
+                return Err(AutomationError::WorkerGone);
+            }
+            if let Some(f) = progress.in_flight.as_ref().filter(|f| f.abandoned) {
+                return Err(AutomationError::Busy {
+                    member: f.member.clone(),
+                    running_for: f.started.elapsed(),
+                });
+            }
+            progress.next_seq = progress.next_seq.wrapping_add(1);
+            progress.next_seq
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<R, AutomationError>>(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_state = Arc::clone(state);
+        let job = Job {
+            seq,
+            member: member.to_owned(),
+            cancelled: Arc::clone(&cancelled),
+            work: Box::new(move |worker, ticket| {
+                let result = work(worker, ticket);
+                let mut progress = worker_state.lock();
+                let abandoned =
+                    progress.in_flight.as_ref().is_some_and(|f| f.seq == seq && f.abandoned);
+                if !abandoned {
+                    // Capacity 1 and one send: never blocks. A caller that is gone is fine.
+                    let _ = reply_tx.send(result);
+                }
+                // An abandoned result (objects included) is dropped here, on the worker thread.
+                progress.in_flight = None;
+            }),
+        };
+        match tx.try_send(job) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                return Err(AutomationError::QueueFull { capacity: self.shared.queue_capacity });
+            }
+            Err(TrySendError::Disconnected(_)) => return Err(AutomationError::WorkerGone),
+        }
+        state.wake.set();
+        match reply_rx.recv_timeout(self.timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Disconnected) => Err(AutomationError::WorkerGone),
+            Err(RecvTimeoutError::Timeout) => {
+                let mut progress = state.lock();
+                match progress.in_flight.as_mut() {
+                    Some(f) if f.seq == seq && f.claimed => {
+                        // The result is being handed over right now; take it.
+                        drop(progress);
+                        reply_rx.recv().unwrap_or(Err(AutomationError::WorkerGone))
+                    }
+                    Some(f) if f.seq == seq => {
+                        f.abandoned = true;
+                        Err(AutomationError::Timeout {
+                            member: member.to_owned(),
+                            waited: self.timeout,
+                        })
+                    }
+                    _ => {
+                        // Either finished just now (the reply is in the channel, sent under this
+                        // lock) or not started (cancel it so it never runs).
+                        if let Ok(result) = reply_rx.try_recv() {
+                            return result;
+                        }
+                        cancelled.store(true, Ordering::Relaxed);
+                        Err(AutomationError::Timeout {
+                            member: member.to_owned(),
+                            waited: self.timeout,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    fn checked(name: &str, args: &[Value]) -> Result<(), AutomationError> {
+        invoke::validate_name(name)?;
+        if args.len() > MAX_ARGUMENTS {
+            return Err(AutomationError::TooManyArguments {
+                given: args.len(),
+                limit: MAX_ARGUMENTS,
+            });
+        }
+        Ok(())
+    }
+
+    fn member(
+        &self,
+        target: Target,
+        name: &str,
+        access: Access,
+        args: &[Value],
+        value: Option<Value>,
+    ) -> Result<Value, AutomationError> {
+        Self::checked(name, args)?;
+        let args = args.to_vec();
+        let owned = name.to_owned();
+        self.submit(name, move |worker, ticket| {
+            worker.member(ticket, target, &owned, access, &args, value.as_ref())
+        })
+    }
+
+    /// Reads property `name` of `target` (`DISPATCH_PROPERTYGET`), with positional `args` for an
+    /// indexed property.
+    ///
+    /// # Errors
+    ///
+    /// Any [`AutomationError`]; see the module docs for how COM failures map.
+    pub fn get(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, AutomationError> {
+        self.member(target, name, Access::Get, args, None)
+    }
+
+    /// Calls method `name` of `target` (`DISPATCH_METHOD`) with positional `args`; a method with
+    /// no result returns [`Value::Empty`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`AutomationError`]; see the module docs for how COM failures map.
+    pub fn call(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, AutomationError> {
+        self.member(target, name, Access::Call, args, None)
+    }
+
+    /// Sets property `name` of `target` to `value` (`DISPATCH_PROPERTYPUT`, the value passed as
+    /// the named argument `DISPID_PROPERTYPUT`), with positional `args` for an indexed property.
+    ///
+    /// # Errors
+    ///
+    /// [`AutomationError::ObjectPutRefused`] when `value` is or holds an object, which would need
+    /// `DISPATCH_PROPERTYPUTREF`; otherwise any [`AutomationError`].
+    pub fn put(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Value],
+        value: Value,
+    ) -> Result<(), AutomationError> {
+        Self::checked(name, args)?;
+        if args.len() >= MAX_ARGUMENTS {
+            return Err(AutomationError::TooManyArguments {
+                given: args.len().saturating_add(1),
+                limit: MAX_ARGUMENTS,
+            });
+        }
+        if value.holds_object() {
+            return Err(AutomationError::ObjectPutRefused { member: name.to_owned() });
+        }
+        self.member(target, name, Access::Put, args, Some(value)).map(|_| ())
+    }
+
+    /// Releases the object behind `handle`; the handle is stale from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`AutomationError::StaleHandle`] when it was not live; the worker errors otherwise.
+    pub fn release(&self, handle: Handle) -> Result<(), AutomationError> {
+        self.submit("release", move |worker, _| worker.table.remove(handle).map(drop))
+    }
+
+    /// Releases every object handle (the root stays attached) and returns how many there were.
+    ///
+    /// # Errors
+    ///
+    /// Only the worker errors ([`AutomationError::Timeout`], [`AutomationError::Busy`], ...).
+    pub fn release_all(&self) -> Result<usize, AutomationError> {
+        self.submit("release_all", |worker, _| Ok(worker.table.clear()))
+    }
+
+    /// The type name `target` reports through its type information (`IDispatch::GetTypeInfo`),
+    /// or `None` when it offers none.
+    ///
+    /// # Errors
+    ///
+    /// [`AutomationError::StaleHandle`], [`AutomationError::Disconnected`], the worker errors, or
+    /// [`AutomationError::Com`] when the type information fails.
+    pub fn type_name(&self, target: Target) -> Result<Option<String>, AutomationError> {
+        self.submit("type_name", move |worker, _| {
+            let disp = worker.target(target)?;
+            let name = invoke::type_name(&disp);
+            worker.watch(name)
+        })
+    }
+
+    /// Attaches now when not attached, and returns the state.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the connector reports, typically [`AutomationError::NotRunning`].
+    pub fn attach(&self) -> Result<Status, AutomationError> {
+        self.submit("attach", |worker, _| {
+            worker.root()?;
+            Ok(worker.status())
+        })
+    }
+
+    /// The state, without attaching.
+    ///
+    /// # Errors
+    ///
+    /// Only the worker errors.
+    pub fn status(&self) -> Result<Status, AutomationError> {
+        self.submit("status", |worker, _| Ok(worker.status()))
+    }
+}

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "se-com"
-description = "COM access to Solid Edge: reads the automation API from the installed type libraries, and later drives a running Solid Edge late-bound from a dedicated STA thread. Windows only; empty elsewhere."
+description = "COM access to Solid Edge: reads the automation API from the installed type libraries, and drives a running Solid Edge late-bound from a dedicated STA thread. Windows only; empty elsewhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,16 +17,25 @@ workspace = true
 # The data model the type-library reader fills (`se_index::idl`), shared with the IDL parser. Only
 # the Windows-only reader uses it, so other platforms do not build it for this crate.
 se-index = { path = "../se-index" }
-# Microsoft's Windows API bindings, MIT OR Apache-2.0. Only the OLE Automation type-library
-# interfaces, COM initialisation and the registry reads that find the installation.
+# Microsoft's Windows API bindings, MIT OR Apache-2.0. The OLE Automation type-library and
+# `IDispatch` interfaces, COM initialisation, the registry reads that find the installation, and
+# for the automation worker its wake-up event (`Win32_System_Threading`, whose `CreateEventW`
+# signature needs `Win32_Security`) and its message loop (`Win32_UI_WindowsAndMessaging`).
 windows = { version = "0.101.0", features = [
   "Win32_Foundation",
+  "Win32_Security",
   "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_System_Registry",
+  "Win32_System_Threading",
   "Win32_System_Variant",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Tests only: `GetShortPathNameW`, to give the long-path test a real 8.3 short path.
 windows = { version = "0.101.0", features = ["Win32_Storage_FileSystem"] }
+# Tests only: the `#[implement]` macro the automation tests' `IDispatch` double is built with
+# expands to paths under `::windows_core`, so the crate must be named directly. Already in the
+# dependency tree through `windows` (same version), so nothing new is built or licensed.
+windows-core = "0.101.0"
