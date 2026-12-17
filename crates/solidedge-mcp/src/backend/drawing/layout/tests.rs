@@ -146,6 +146,18 @@ fn without_dimensions_the_scale_is_never_smaller() {
 }
 
 #[test]
+fn a_view_exactly_on_the_border_fits_in_spite_of_rounding() {
+    // Solid Edge's centred crops of a 40 x 1 x 1 mm bar give sizes a hair over the true ones.
+    let bar = block_part(0.040_000_000_000_000_01, 0.001, 0.001, (0.03, 0.03));
+    let p = plan(&room(SheetSize::AnsiC), &bar, &ask(&ANSI_SCALES, None));
+    assert!(p.fits, "{p:?}");
+    let inside = Rect { left: 0.02, bottom: 0.02, right: 0.4, top: 0.3 };
+    let rounded = Rect { left: 0.02 - 1e-16, ..inside };
+    assert!(rounded.within(&inside));
+    assert!(!Rect { left: 0.019, ..inside }.within(&inside));
+}
+
+#[test]
 fn rectangles_overlap_only_when_they_share_area() {
     let a = Rect { left: 0.0, bottom: 0.0, right: 1.0, top: 1.0 };
     let touching = Rect { left: 1.0, bottom: 0.0, right: 2.0, top: 1.0 };

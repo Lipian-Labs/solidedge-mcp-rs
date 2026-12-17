@@ -102,7 +102,7 @@ fn file_error(what: &str, error: &std::io::Error) -> BackendError {
     BackendError::Failed { cause: format!("{what} ({})", error.kind()) }
 }
 
-/// A picture file that did not exist before, deleted with its folder when dropped. The folder
+/// A file that did not exist before (a picture, or a PDF on its way), deleted with its folder when dropped. The folder
 /// is removed only when it is empty, so a file this guard did not create is never deleted.
 #[derive(Debug)]
 pub(crate) struct TempImage {
@@ -111,15 +111,20 @@ pub(crate) struct TempImage {
 }
 
 impl TempImage {
-    /// A new file name in `dir` ([`picture_folder`] in use), created when missing. Nothing is
-    /// written to the file.
+    /// A new `.png` file name in `dir` ([`picture_folder`] in use), created when missing.
+    /// Nothing is written to the file.
     pub(crate) fn in_folder(dir: PathBuf) -> Result<Self, BackendError> {
+        Self::with_extension(dir, "png")
+    }
+
+    /// As [`TempImage::in_folder`], for a file with `extension`.
+    pub(crate) fn with_extension(dir: PathBuf, extension: &str) -> Result<Self, BackendError> {
         fs::create_dir_all(&dir)
-            .map_err(|e| file_error("the temporary folder for the picture was not created", &e))?;
+            .map_err(|e| file_error("the temporary folder was not created", &e))?;
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         for _ in 0..MAX_NAME_TRIES {
             let number = NEXT_NAME.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("view-{number}-{nanos}.png"));
+            let path = dir.join(format!("view-{number}-{nanos}.{extension}"));
             match path.try_exists() {
                 Ok(false) => return Ok(Self { dir, path }),
                 Ok(true) => {}
@@ -131,7 +136,7 @@ impl TempImage {
         }
         let _ = fs::remove_dir(&dir);
         Err(BackendError::Failed {
-            cause: "no unused name for the temporary picture file was found".to_owned(),
+            cause: "no unused name for the temporary file was found".to_owned(),
         })
     }
 

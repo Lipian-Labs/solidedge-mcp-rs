@@ -30,7 +30,8 @@ pub(super) fn set_up<A: Automation>(
     let height = reader.float(setup.into(), "SheetHeight", "SheetSetup.SheetHeight")?;
     reader.release(setup);
     let background = background(reader, (draft, sheet), size)?;
-    Ok((width.zip(height), background))
+    let size = width.zip(height).filter(|(w, h)| w.is_finite() && h.is_finite());
+    Ok((size, background))
 }
 
 /// Put the background sheet for `size` on `sheet`, when there is one.

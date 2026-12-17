@@ -12,8 +12,8 @@ use serde::Deserialize;
 use super::modeling::{document_id, dry_run_text};
 use super::{MAX_NAME_CHARS, MAX_PATH_CHARS, safe_text};
 use crate::backend::drawing::{
-    Background, DimensionsDone, DrawingDone, DrawingSpec, SheetSize, ViewDone, ViewKind,
-    check_pdf_path, check_scale, scale_label,
+    Background, DimensionsDone, DrawingDone, DrawingSpec, MAX_PDF_PATH_BYTES, SheetSize, ViewDone,
+    ViewKind, check_pdf_path, check_scale, scale_label,
 };
 use crate::backend::modeling::Registered;
 
@@ -87,6 +87,9 @@ pub struct DrawingArgs {
     pub dry_run: Option<bool>,
 }
 
+/// The longest `document` read, in bytes.
+const MAX_DOCUMENT_BYTES: usize = 64;
+
 /// `se_drawing`'s checks: a part this session created, the scale, and the PDF path (which
 /// must not exist yet).
 ///
@@ -94,6 +97,13 @@ pub struct DrawingArgs {
 ///
 /// The text of an error result.
 pub fn prepare_drawing(args: &DrawingArgs, registered: &Registered) -> Result<DrawingSpec, String> {
+    // Before any trimming, so padding does not get past the caps.
+    if args.document.len() > MAX_DOCUMENT_BYTES {
+        return Err(format!("`document` is longer than {MAX_DOCUMENT_BYTES} bytes."));
+    }
+    if args.pdf.as_ref().is_some_and(|p| p.len() > MAX_PDF_PATH_BYTES) {
+        return Err(format!("`pdf` is longer than {MAX_PDF_PATH_BYTES} bytes; shorten it."));
+    }
     let document = document_id(&args.document, registered)?;
     let sheet = args.sheet.map_or(SheetSize::AnsiB, SheetArg::sheet);
     let scale = args.scale.map(check_scale).transpose()?;
@@ -246,7 +256,7 @@ fn dimension_lines(out: &mut String, dimensions: Option<&DimensionsDone>) {
             );
         }
         None => out.push_str(
-            "Dimensions: retrieved into the front, top and right views; how many is unknown \
+            "Dimensions: asked for in the front, top and right views; how many came is unknown \
              (the sheet's count was not answered).\n",
         ),
     }

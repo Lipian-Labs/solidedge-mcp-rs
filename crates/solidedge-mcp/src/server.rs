@@ -1579,11 +1579,17 @@ impl SolidEdgeServer {
         &self,
         Parameters(args): Parameters<live::drawing::DrawingArgs>,
     ) -> CallToolResult {
-        let spec = match live::drawing::prepare_drawing(&args, &self.backend.modeling_registry()) {
-            Ok(spec) => spec,
-            Err(text) => return error_result(text),
+        let registry = self.backend.modeling_registry();
+        let dry_run = args.dry_run == Some(true);
+        // On the blocking pool: the PDF's folder can be on a slow drive.
+        let checked =
+            tokio::task::spawn_blocking(move || live::drawing::prepare_drawing(&args, &registry));
+        let spec = match checked.await {
+            Ok(Ok(spec)) => spec,
+            Ok(Err(text)) => return error_result(text),
+            Err(err) => return error_result(format!("The check stopped unexpectedly: {err}")),
         };
-        if args.dry_run == Some(true) {
+        if dry_run {
             return text_result(live::drawing::drawing_dry_run(&spec), "");
         }
         let asked = spec.clone();
