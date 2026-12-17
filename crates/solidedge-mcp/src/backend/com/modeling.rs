@@ -33,7 +33,7 @@
 //!   `Model.RevolvedProtrusions` (properties), their `AddFinite(profile, [axis,] profile side,
 //!   plane side, distance or angle)` (methods; profile side `igLeft` as in the samples).
 //! - Re-read: the feature list members `se_features` reads, and `Model.Body` -> `Body.Volume`
-//!   (read-only properties, cubic metres).
+//!   (cubic metres) and `Body.Shells` -> `Shells.Count` (read-only properties).
 
 use se_com::automation::{AutomationError, Handle, Target, Value};
 
@@ -566,9 +566,9 @@ fn add_feature<A: Automation>(
         method
     };
     let (after, last) = last_feature(reader, doc)?;
-    let volume = body_volume(reader, models)?;
+    let (volume, shells) = body_facts(reader, models)?;
     reader.release(models);
-    Ok(FeatureDone { method, before, after, feature: last, volume })
+    Ok(FeatureDone { method, before, after, feature: last, volume, shells })
 }
 
 fn missing_axis(sketch: SketchId) -> BackendError {
@@ -616,22 +616,31 @@ fn last_feature<A: Automation>(
     Ok((total, last))
 }
 
-/// The first model's body volume, `None` when not answered.
-fn body_volume<A: Automation>(
+/// The first model's body volume and number of shells (one for a connected body), `None`
+/// when not answered.
+fn body_facts<A: Automation>(
     reader: &mut Reader<'_, A>,
     models: Handle,
-) -> Result<Option<f64>, BackendError> {
+) -> Result<(Option<f64>, Option<usize>), BackendError> {
     let Some(model) = item(reader, models, 0, "Models.Item")? else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let body = reader.object(model.into(), "Body", "Model.Body")?;
     reader.release(model);
     let Object::Some(body) = body else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let volume = reader.float(body.into(), "Volume", "Body.Volume")?;
+    let shells = match reader.object(body.into(), "Shells", "Body.Shells")? {
+        Object::Some(shells) => {
+            let n = count(reader, shells, "Shells.Count")?;
+            reader.release(shells);
+            n
+        }
+        Object::Nothing | Object::Unknown => None,
+    };
     reader.release(body);
-    Ok(volume)
+    Ok((volume, shells))
 }
 
 #[cfg(test)]

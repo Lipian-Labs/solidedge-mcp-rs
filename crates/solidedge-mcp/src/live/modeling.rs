@@ -450,6 +450,13 @@ pub fn feature_text(what: &str, document: DocId, done: &FeatureDone) -> Result<S
     if let Some(v) = done.volume {
         let _ = writeln!(out, "Body volume: {v:.6e} m^3 ({:.6} in^3).", v * CUBIC_INCHES_PER_M3);
     }
+    if let Some(n) = done.shells {
+        let _ = writeln!(
+            out,
+            "Body shells: {n}{}.",
+            if n == 1 { " (one connected solid)" } else { " (not one connected solid)" }
+        );
+    }
     if ok { Ok(out) } else { Err(out) }
 }
 
@@ -564,6 +571,7 @@ mod tests {
             after: Some(after),
             feature: Some(feature(status)),
             volume: Some(1.0e-5),
+            shells: Some(1),
         };
         let ok = feature_text("Revolve", DocId(1), &done(FeatureStatus::Ok, 1, 2)).unwrap();
         assert!(ok.contains("status OK") && ok.contains("1 entries before, 2 after"), "{ok}");

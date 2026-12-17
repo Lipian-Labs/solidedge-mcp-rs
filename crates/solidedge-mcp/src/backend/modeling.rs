@@ -527,6 +527,8 @@ pub struct FeatureDone {
     pub feature: Option<FeatureInfo>,
     /// The model body's volume afterwards, in cubic metres.
     pub volume: Option<f64>,
+    /// The number of shells of the body afterwards: 1 for one connected solid.
+    pub shells: Option<usize>,
 }
 
 /// What the registry holds, for checks without Solid Edge.
