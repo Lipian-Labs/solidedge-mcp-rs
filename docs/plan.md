@@ -56,6 +56,15 @@ flowchart LR
     - The variable table is the variables collection's `Query("*", 2, 3, true)` result, not the collection itself, which also holds unnamed internal variables (measured, issue #34); collection `Item` members the type libraries declare as methods are called as methods, 1-based.
     - Occurrence reads (issue #35) never read `OccurrenceDocument` or `SubOccurrenceDocument`, which hand out the referenced document: files are told by the occurrences' file-name strings, and the bill of materials has no property columns until a property read is shown not to load documents.
     - The feature list (issue #36) is a part or sheet metal document's `DesignEdgebarFeatures`, which the type libraries describe as the ordered features; synchronous documents are refused until a real session shows what that list holds there. The selection is the document's `SelectSet`, read through `Count` and `Item` only; its changing methods are never called.
+11. **A first modeling slice is pulled forward from phase 6**: `se_part_new`, `se_sketch`, `se_extrude`, `se_revolve` and `se_view`, so an AI client can build and look at a simple revolved or extruded part now.
+    - Offered only in `full` mode; `readonly` and `engineer` do not list them.
+    - Only documents the session created. `se_part_new` registers its new part under an id (`doc-1`, ...) and every other modeling tool names a document by that id, so a document the server did not create cannot be named or changed. Sketches are registered the same way (`sketch-1`, ...).
+    - The registry's handles (the documents, and each sketch's profile and axis) are the one exception to decision 10's rule that every handle is released before a call returns: a document never saved has no path, so a later call could not prove by name that it is the same one. The registry is capped, cleared when the connection is lost and gone with the server.
+    - Every dimension is checked against the drawn size before it drives. Dimensions are created driven, so `Constraint` is put to true only after the dimension's `Value` matches the geometry; one that measures something else does not drive and is removed.
+    - After each change the window shows the iso view, fitted, and a view Solid Edge refuses there does not fail the change. `se_view` applies a named view and saves the window as a PNG through a new file in a per-process temporary folder, deleted on every path; the client never gives or sees the path.
+    - "Fully defined" is Solid Edge's own answer, `ProfileSet.IsUnderDefined` after the profile is ended; when it does not answer, the result says Solid Edge did not say.
+    - Measured in Solid Edge 2026: dimensions are created driven, so `Constraint` is put to true. `AddDistanceBetweenObjects` measures the wrong way for some points unless `MeasurementAxisDirection` is put to true. A redundant dimension stays driven and is removed. Plane 1 maps sketch x, y to model X, Y, plane 2 to Y, Z and plane 3 to X, Z. Side `right` on plane 3 with a vertical axis revolves toward -Y. Arcs run counter-clockwise. The named views are `top`, `front`, `right`, `iso`, `dimetric` and `trimetric`; `View.SaveAsImage` writes a PNG when the path ends in `.png`, about 70 to 120 KB at 1280 x 960.
+    - A 90 degree slip joint elbow in inches (a tube-wall bend revolved 90 degrees on plane 3, then each leg's stepped half section revolved 360 degrees on plane 1) came out as one connected solid of 1.196093 in^3; the call sequence is in `crates/solidedge-mcp/README.md`.
 
 ## Repository layout
 
@@ -95,7 +104,7 @@ Backend B: the C# add-in and its named-pipe protocol, with an A-versus-B benchma
 
 ### Phase 6: Modeling tools
 
-Sketch, extrude, cut, revolve, hole, pattern and sheet metal, each with dry-run validation before it changes a model.
+Sketch, extrude, cut, revolve, hole, pattern and sheet metal, each with dry-run validation before it changes a model. A first slice (new part, sketch, extrude, revolve, view) came early; see decision 11.
 
 ## Release and packaging
 

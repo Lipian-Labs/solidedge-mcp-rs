@@ -25,7 +25,7 @@ use solidedge_mcp::backend::{
     Page, PropertySetList, Selection, SetLookup, VariableQuery, VariableTable,
 };
 use solidedge_mcp::mode::Mode;
-use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
+use solidedge_mcp::server::{MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
 
 const BUILD: &str = "solidedge-mcp index build";
 
@@ -178,6 +178,43 @@ mod support {
         ) -> Result<DocumentRead<FeatureList>, BackendError> {
             Err(BackendError::Unsupported { what: "features in this stand-in".into() })
         }
+
+        // The modeling tools are tested end to end in `live_modeling.rs`.
+        fn modeling_registry(&self) -> solidedge_mcp::backend::Registered {
+            solidedge_mcp::backend::Registered::default()
+        }
+
+        fn part_new(&self) -> Result<solidedge_mcp::backend::NewPart, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn sketch(
+            &self,
+            _: &solidedge_mcp::backend::SketchSpec,
+        ) -> Result<solidedge_mcp::backend::SketchDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn extrude(
+            &self,
+            _: &solidedge_mcp::backend::ExtrudeSpec,
+        ) -> Result<solidedge_mcp::backend::FeatureDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn revolve(
+            &self,
+            _: &solidedge_mcp::backend::RevolveSpec,
+        ) -> Result<solidedge_mcp::backend::FeatureDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn view(
+            &self,
+            _: &solidedge_mcp::backend::ViewSpec,
+        ) -> Result<solidedge_mcp::backend::ViewImage, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
     }
 
     pub(crate) fn doc(name: &str, kind: DocumentKind, active: bool, path: &str) -> DocumentInfo {
@@ -322,6 +359,9 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         ]);
         if install {
             expected.push("se_sdk_install");
+        }
+        if mode == Mode::Full {
+            expected.extend(MODELING_TOOLS);
         }
         expected.sort_unstable();
         assert_eq!(names, expected, "{mode:?}");

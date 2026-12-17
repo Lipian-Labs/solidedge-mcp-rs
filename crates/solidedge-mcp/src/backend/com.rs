@@ -62,6 +62,8 @@ use super::{
 const RPC_E_CALL_REJECTED: i32 = 0x8001_0001_u32 as i32;
 /// `RPC_E_SERVERCALL_RETRYLATER`: the server asked to retry later (it is busy).
 const RPC_E_SERVERCALL_RETRYLATER: i32 = 0x8001_010A_u32 as i32;
+/// `DISP_E_MEMBERNOTFOUND`.
+const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003_u32 as i32;
 
 /// The late-bound calls the readers need; [`Session`] provides them, tests provide a double.
 pub(super) trait Automation {
@@ -69,6 +71,15 @@ pub(super) trait Automation {
     fn get(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
     /// A method call.
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
+    /// A property put (the modeling tools only, on documents the server created). The
+    /// readers' test doubles never put, so they keep this refusal.
+    fn put(&self, _target: Target, name: &str, _value: Value) -> Result<(), AutomationError> {
+        Err(AutomationError::MemberNotFound {
+            member: name.to_owned(),
+            access: se_com::automation::Access::Put,
+            hresult: DISP_E_MEMBERNOTFOUND,
+        })
+    }
     /// Gives an object back.
     fn release(&self, handle: Handle) -> Result<(), AutomationError>;
     /// The dialog probe; must not wait for a running call.
@@ -82,6 +93,10 @@ impl Automation for Session {
 
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
         Session::call(self, target, name, args)
+    }
+
+    fn put(&self, target: Target, name: &str, value: Value) -> Result<(), AutomationError> {
+        Session::put(self, target, name, &[], value)
     }
 
     fn release(&self, handle: Handle) -> Result<(), AutomationError> {
@@ -133,6 +148,9 @@ pub struct ComBackend {
     session: Mutex<Option<Session>>,
     /// Held for a whole call.
     calls: Mutex<CallState>,
+    /// The documents and sketches the modeling tools created; taken while `calls` is held,
+    /// or alone and briefly to answer what it holds.
+    registry: Mutex<modeling::Registry>,
 }
 
 impl ComBackend {
@@ -152,6 +170,7 @@ impl ComBackend {
             timeout,
             session: Mutex::default(),
             calls: Mutex::default(),
+            registry: Mutex::default(),
         }
     }
 
@@ -212,9 +231,30 @@ impl ComBackend {
         let session = self.session()?;
         let CallState { leftover, item } = &mut *calls;
         retry_releases(&session, leftover);
-        let mut reader = Reader::new(&session, leftover, item);
-        read(&mut reader)
-        // `reader` is dropped here, releasing what it still holds.
+        let result = {
+            let mut reader = Reader::new(&session, leftover, item);
+            read(&mut reader)
+            // `reader` is dropped here, releasing what it still holds.
+        };
+        if matches!(result, Err(BackendError::Disconnected { .. })) {
+            let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+            modeling::forget_all(&session, &mut registry, leftover);
+        }
+        result
+    }
+
+    /// As [`ComBackend::run`], for a modeling call: `act` also gets the registry. A call that
+    /// finds the connection lost clears the registry (its handles are stale then).
+    fn run_model<T>(
+        &self,
+        act: impl FnOnce(&mut Reader<'_, Session>, &mut modeling::Registry) -> Result<T, BackendError>,
+    ) -> Result<T, BackendError> {
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = self.session()?;
+        let CallState { leftover, item } = &mut *calls;
+        retry_releases(&session, leftover);
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        modeling::run(&session, leftover, item, &mut registry, act)
     }
 }
 
@@ -312,6 +352,41 @@ impl Backend for ComBackend {
     ) -> Result<DocumentRead<FeatureList>, BackendError> {
         self.run(|reader| features::read_features(reader, document, page))
     }
+
+    fn modeling_registry(&self) -> Registered {
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner).view()
+    }
+
+    fn part_new(&self) -> Result<NewPart, BackendError> {
+        self.run_model(modeling::part_new)
+    }
+
+    fn sketch(&self, spec: &SketchSpec) -> Result<SketchDone, BackendError> {
+        self.run_model(|reader, registry| modeling::sketch(reader, registry, spec))
+    }
+
+    fn extrude(&self, spec: &ExtrudeSpec) -> Result<FeatureDone, BackendError> {
+        self.run_model(|reader, registry| modeling::extrude(reader, registry, spec))
+    }
+
+    fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError> {
+        self.run_model(|reader, registry| modeling::revolve(reader, registry, spec))
+    }
+
+    fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
+        self.run_model(|reader, registry| view::show(reader, registry, spec))
+    }
+}
+
+/// How [`Reader::act`] reaches a member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    /// A property get.
+    Get,
+    /// A method call.
+    Call,
+    /// A property put of the first argument.
+    Put,
 }
 
 /// An error that concerns the whole connection, as a [`BackendError`]; every other error is
@@ -494,6 +569,21 @@ impl<'a, A: Automation> Reader<'a, A> {
         })
     }
 
+    /// A number property; an integer answer counts too.
+    pub(super) fn float(
+        &mut self,
+        target: Target,
+        member: &str,
+        what: &str,
+    ) -> Result<Option<f64>, BackendError> {
+        Ok(match self.value(target, member, &[], what)? {
+            Some(Value::Float(f)) => Some(f),
+            #[allow(clippy::cast_precision_loss)]
+            Some(Value::Int(n)) => Some(n as f64),
+            _ => None,
+        })
+    }
+
     pub(super) fn object(
         &mut self,
         target: Target,
@@ -510,6 +600,46 @@ impl<'a, A: Automation> Reader<'a, A> {
     /// How many gets and method calls this reader made so far.
     pub(super) fn reads(&self) -> usize {
         self.reads
+    }
+
+    /// Stop recording `handle`: it is kept past this call (the modeling registry owns it).
+    pub(super) fn keep(&mut self, handle: Handle) {
+        if let Some(at) = self.held.iter().rposition(|h| *h == handle) {
+            self.held.swap_remove(at);
+        }
+    }
+
+    /// A get, call or put whose objects are recorded, for the modeling tools: every error
+    /// fails the call, naming `what` (the member) and Solid Edge's own description and
+    /// `HRESULT`; none makes a field unknown.
+    pub(super) fn act(
+        &mut self,
+        how: Act,
+        target: Target,
+        member: &str,
+        args: &[Value],
+        what: &str,
+    ) -> Result<Value, BackendError> {
+        self.reads = self.reads.saturating_add(1);
+        let answer = match how {
+            Act::Get => self.auto.get(target, member, args),
+            Act::Call => self.auto.call(target, member, args),
+            Act::Put => {
+                let value = args.first().cloned().unwrap_or(Value::Empty);
+                self.auto.put(target, member, value).map(|()| Value::Empty)
+            }
+        };
+        match answer {
+            Ok(value) => {
+                self.track(&value);
+                Ok(value)
+            }
+            Err(e) if degrades(&e) => {
+                let code = e.hresult().map(|h| format!(" [HRESULT {h:#010X}]")).unwrap_or_default();
+                Err(BackendError::Failed { cause: format!("{what} failed: {e}{code}") })
+            }
+            Err(e) => Err(fatal(e, what)),
+        }
     }
 
     /// `Documents.Count`.
@@ -781,10 +911,16 @@ mod tests;
 
 mod document;
 mod features;
+mod modeling;
 mod occurrences;
 mod properties;
 mod selection;
 mod variables;
+mod view;
+use super::modeling::{
+    ExtrudeSpec, FeatureDone, NewPart, Registered, RevolveSpec, SketchDone, SketchSpec,
+};
+use super::view::{ViewImage, ViewSpec};
 use super::{
     DocumentRead, DocumentRef, FeatureList, Page, PropertySetList, Selection, SetLookup,
     VariableQuery, VariableTable,

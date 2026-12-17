@@ -102,6 +102,9 @@ pub const MAX_INSTALL_SOURCES: usize = 16;
 pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
+/// The modeling tools, removed from the router unless the mode is `full`.
+pub const MODELING_TOOLS: [&str; 5] =
+    ["se_part_new", "se_sketch", "se_extrude", "se_revolve", "se_view"];
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
 /// maximum.
@@ -473,6 +476,11 @@ impl SolidEdgeServer {
         let mut tool_router = Self::tool_router();
         if !options.mode.allows_writes() {
             tool_router.remove_route(INSTALL_TOOL);
+        }
+        if options.mode != Mode::Full {
+            for name in MODELING_TOOLS {
+                tool_router.remove_route(name);
+            }
         }
         Self {
             index: options.index,
@@ -1250,6 +1258,177 @@ impl SolidEdgeServer {
             })
             .await;
         live_result(answer)
+    }
+
+    /// Create a new part document in the running Solid Edge (ordered modeling) for the
+    /// modeling tools, and return its id (`doc-1`, ...). Only documents created this way can
+    /// be changed by se_sketch, se_extrude and se_revolve. The document is never saved or
+    /// closed by this server. `dry_run: true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Create a Solid Edge part document",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_part_new(
+        &self,
+        Parameters(args): Parameters<live::modeling::PartNewArgs>,
+    ) -> CallToolResult {
+        if let Err(text) = live::modeling::prepare_part(&self.backend.modeling_registry()) {
+            return error_result(text);
+        }
+        if args.dry_run == Some(true) {
+            return text_result(
+                live::modeling::dry_run_text("a new part document would be created."),
+                "",
+            );
+        }
+        let answer =
+            self.run_live(|b| b.part_new().map(|part| Ok(live::modeling::part_text(&part)))).await;
+        live_result(answer)
+    }
+
+    /// Draw a closed profile on a base reference plane (1, 2 or 3) of a document se_part_new
+    /// created: lines, arcs and circles in `units` ("in" or "mm"), each line or arc end
+    /// meeting exactly one other, with an optional `axis` of revolution for se_revolve and
+    /// optional `equal` pairs. Relations (key points, horizontal, vertical, parallel,
+    /// perpendicular, concentric, tangent) and driving dimensions are derived from the geometry
+    /// and each is reported as added or refused. The profile is ended with closed-profile
+    /// validation; a valid one gets an id (`sketch-1`, ...). `dry_run: true` checks the geometry
+    /// and lists what would be added. `full` mode only.
+    #[tool(annotations(
+        title = "Sketch a closed profile in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_sketch(
+        &self,
+        Parameters(args): Parameters<live::modeling::SketchArgs>,
+    ) -> CallToolResult {
+        let spec = match live::modeling::prepare_sketch(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            let what = live::modeling::sketch_summary(&spec);
+            return text_result(live::modeling::dry_run_text(&what), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.sketch(&spec)?;
+                Ok(live::modeling::sketch_text(&spec, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Extrude a sketch se_sketch ended into a finite protrusion: `distance` in `units`,
+    /// `side` "right" (default), "left" or "symmetric". The first feature of a part creates
+    /// its model. Re-reads the feature list and reports the new entry's name, type and status
+    /// (an error when it is not OK) and the body volume. `dry_run: true` checks only. `full`
+    /// mode only.
+    #[tool(annotations(
+        title = "Extrude a sketch in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_extrude(
+        &self,
+        Parameters(args): Parameters<live::modeling::ExtrudeArgs>,
+    ) -> CallToolResult {
+        let spec = match live::modeling::prepare_extrude(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            let what = format!(
+                "{} would be extruded {} m to the {} side in {}.",
+                spec.sketch,
+                spec.distance,
+                spec.side.label(),
+                spec.document
+            );
+            return text_result(live::modeling::dry_run_text(&what), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.extrude(&spec)?;
+                Ok(live::modeling::feature_text("Extruded protrusion", spec.document, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Revolve a sketch se_sketch ended with an `axis` into a finite protrusion: `angle_deg`
+    /// above 0 and at most 360, `side` "right" (default), "left" or "symmetric". The first
+    /// feature of a part creates its model. Re-reads the feature list and reports the new
+    /// entry's name, type and status (an error when it is not OK) and the body volume.
+    /// `dry_run: true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Revolve a sketch in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_revolve(
+        &self,
+        Parameters(args): Parameters<live::modeling::RevolveArgs>,
+    ) -> CallToolResult {
+        let spec = match live::modeling::prepare_revolve(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            let what = format!(
+                "{} would be revolved {} degrees to the {} side in {}.",
+                spec.sketch,
+                args.angle_deg,
+                spec.side.label(),
+                spec.document
+            );
+            return text_result(live::modeling::dry_run_text(&what), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.revolve(&spec)?;
+                Ok(live::modeling::feature_text("Revolved protrusion", spec.document, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Show a document se_part_new created from a named view ("iso" by default, "dimetric",
+    /// "trimetric", "top", "front" or "right"), fit the model in its window, and return a
+    /// short text and a PNG picture of the window to look at the part. Changes what the window
+    /// shows, never the model. `full` mode only.
+    #[tool(annotations(
+        title = "Show a picture of a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_view(
+        &self,
+        Parameters(args): Parameters<live::view::ViewArgs>,
+    ) -> CallToolResult {
+        let spec = match live::view::prepare_view(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        match self.run_live(move |b| b.view(&spec)).await {
+            (Ok(image), _) => CallToolResult::success(vec![
+                ContentBlock::text(live::view::view_text(&spec, &image)),
+                ContentBlock::image(live::view::png_base64(&image.png), "image/png"),
+            ]),
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
     }
 }
 

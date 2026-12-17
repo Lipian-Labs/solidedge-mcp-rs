@@ -1,6 +1,6 @@
 # solidedge-mcp
 
-The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents`, `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection` and `se_features`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
+The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents`, `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection` and `se_features`. A first modeling slice, pulled forward from phase 6 and offered only in `full` mode, adds `se_part_new`, `se_sketch`, `se_extrude`, `se_revolve` and `se_view` ([Modeling tools](#modeling-tools)). The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
 
 ## Command line
 
@@ -27,7 +27,7 @@ solidedge-mcp serve [--index <file>]
 
 ## Permission modes
 
-`SE_MCP_MODE` is `readonly` (the default), `engineer` or `full`, compared after trimming and ignoring case; empty counts as unset, and any other value fails closed to `readonly` with a warning on stderr. Today the mode decides one thing: `se_sdk_install` is offered only in `engineer` and `full`. In `readonly` mode it is removed from the tool router, so it is neither listed nor callable.
+`SE_MCP_MODE` is `readonly` (the default), `engineer` or `full`, compared after trimming and ignoring case; empty counts as unset, and any other value fails closed to `readonly` with a warning on stderr. Today the mode decides two things: `se_sdk_install` is offered only in `engineer` and `full`, and the five modeling tools (`se_part_new`, `se_sketch`, `se_extrude`, `se_revolve`, `se_view`) only in `full`. A tool a mode does not offer is removed from the tool router, so it is neither listed nor callable.
 
 ## Tools
 
@@ -51,6 +51,11 @@ The five lookup tools are annotated read-only, non-destructive, idempotent and c
 | `se_bom` | `document?`, `levels?` (`all`, or `top`), `limit?` (200, max 1000), `offset?` (0), `max_occurrences?` (2000, max 10000), `paths?` (false) | One row per distinct referenced file, sorted by file name ignoring case, with its total quantity and whether it is an assembly; what was left out and why; the `offset` of the rest |
 | `se_selection` | `document?`, `limit?` (100, max 500), `offset?` (0) | What is selected in a document: how many objects, and per object its position, its type in words (or `object type N`) and its name, or `(unnamed)`. Documents of every type but the viewers |
 | `se_features` | `document?`, `limit?` (200, max 1000), `offset?` (0) | The feature list of a part or sheet metal document in tree order: per feature its position, name, type in words (or `object type N`) and the flags it answers: `suppressed`, `failed`, `warning`, `rolled back`, `synchronous` |
+| `se_part_new` | `dry_run?` | Creates a part document in ordered modeling and returns its id (`doc-1`, ...); at most 6 per session; never saved or closed by the server. `full` mode only |
+| `se_sketch` | `document`, `plane` (1 to 3), `units` (`in` or `mm`), `elements` (1 to 64 lines, arcs and circles), `axis?`, `equal?`, `dry_run?` | A closed profile on a base reference plane and its id (`sketch-1`, ...): the relations and dimensions added and refused, and whether Solid Edge reports it fully defined, `UNDER-DEFINED`, or did not say. `full` mode only |
+| `se_extrude` | `document`, `sketch`, `distance`, `units`, `side?` (`right`, `left`, `symmetric`), `dry_run?` | A finite extruded protrusion, then the feature list re-read: the new entry's name, type and status (an error result when it is not OK), the body volume and its shell count. `full` mode only |
+| `se_revolve` | `document`, `sketch` (with an axis), `angle_deg` (above 0, at most 360), `side?`, `dry_run?` | A finite revolved protrusion, re-read like `se_extrude`. `full` mode only |
+| `se_view` | `document`, `view?` (`iso`, `dimetric`, `trimetric`, `top`, `front`, `right`) | Two content blocks: a short text (document, view, picture size) and a 1280 x 960 PNG image of the window after the view is applied and fitted. Annotated not read-only (it changes the window), not destructive, idempotent. `full` mode only |
 
 The tools never print paths, with two exceptions: the SDK tools exist to tell the user where the SDK is, so `se_sdk_status` shows the SDK home (and the places it looked when there is none) and the part names, and `se_sdk_install` shows the home and the sources it was given; and `se_document` exists to show one open document's full path (and, when a name matches several open documents, its error lists their full paths so one can be picked). `se_documents` prints names only. `se_occurrences` and `se_bom` print the file names occurrences reference, and their full paths only when called with `paths: true`. `se_sdk_install` reads only the paths it is given and writes only below the SDK home (`se_index::sdk` enforces both); it does not rebuild the index (that takes a minute and is the user's call): its answer says to run `solidedge-mcp index build`. The install runs on tokio's blocking pool: rmcp runs a synchronous tool function inline on the runtime thread, and the server's runtime has one thread, so a several-second unpack would otherwise stall every other message.
 
@@ -231,9 +236,37 @@ Features of "Widget.par" (part): 6 in tree order
 "Frame.asm" (assembly) cannot be read by se_features: it reads part and sheet metal documents (their ordered feature list; synchronous part and sheet metal documents are not read).
 ```
 
+## Modeling tools
+
+Offered only in `full` mode. They change only documents the session created: `se_part_new` adds a part document and keeps its handle in a small registry under an id (`doc-1`, ...), and every other modeling tool takes that id, so a document the server did not create cannot be named. Sketches are kept the same way (`sketch-1`, ...). The registry is cleared when the connection to Solid Edge is lost. Every argument is checked before anything is sent: an unknown id, a sketch of another document, `se_revolve` on a sketch without an axis, an outline that is not closed and a unit other than `in` or `mm` are refused with nothing sent. Lengths go to Solid Edge in metres and angles in radians. `dry_run: true` stops after the checks; the `se_sketch` dry run lists the relations and driving dimensions it would add.
+
+- Relations and dimensions are derived from the geometry. Each dimension is checked against the drawn size before it is made driving, and one that measures something else, or that Solid Edge finds redundant, is removed and listed as refused. Whether the sketch is fully defined is Solid Edge's own answer (`ProfileSet.IsUnderDefined`).
+- After each sketch or feature the window shows the model in the iso view, fitted; a view Solid Edge refuses there does not fail the change. `se_view` shows a named view and returns a picture: Solid Edge saves the window to a new file in a folder of this process under the temporary folder, the server reads it back (at most 8 MiB, checked to be a PNG) and deletes the file and the folder, on errors too. The path is never taken from the client and never shown.
+- Plane 1 maps sketch x, y to model X, Y; plane 2 to Y, Z; plane 3 to X, Z. Arcs run counter-clockwise from start to end. With side `right`, a sketch on plane 3 with a vertical axis revolves toward -Y (measured in Solid Edge 2026).
+
+A 90 degree slip joint elbow in inches, as an AI client called it in Solid Edge 2026:
+
+```text
+se_part_new  {}
+se_sketch    {"document": "doc-1", "plane": 3, "units": "in",
+              "elements": [{"type": "circle", "xc": 1.70, "yc": 0, "r": 0.625},
+                           {"type": "circle", "xc": 1.70, "yc": 0, "r": 0.593}],
+              "axis": {"x1": 0, "y1": 0, "x2": 0, "y2": 1}}
+se_revolve   {"document": "doc-1", "sketch": "sketch-1", "angle_deg": 90}
+se_sketch    {"document": "doc-1", "plane": 1, "units": "in",
+              "elements": [ the stepped half section of the first leg: tube, taper, socket, nut ring ],
+              "axis": { along that leg }}
+se_revolve   {"document": "doc-1", "sketch": "sketch-2", "angle_deg": 360}
+se_sketch    { the same for the second leg }
+se_revolve   {"document": "doc-1", "sketch": "sketch-3", "angle_deg": 360}
+se_view      {"document": "doc-1"}
+```
+
+The bend is the tube wall (two circles) on plane 3 swept 90 degrees about the model's vertical axis; each leg is a closed half section of lines on plane 1 revolved a full turn about the leg's own axis. The result was one connected solid (`Body shells: 1`) of 1.196093 in^3, and `se_view` returned the iso picture of it.
+
 ## Tests
 
-`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`, `tests/live_properties.rs` for properties and variables, `tests/live_occurrences.rs` for the occurrence tools, against invented assemblies of up to four levels and a few hundred occurrences, and `tests/live_selection.rs` for the selection and the feature list), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
+`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`, `tests/live_properties.rs` for properties and variables, `tests/live_occurrences.rs` for the occurrence tools, against invented assemblies of up to four levels and a few hundred occurrences, `tests/live_selection.rs` for the selection and the feature list, and `tests/live_modeling.rs` for the modeling tools and `se_view`, against a stand-in that keeps an in-memory registry), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
 
 Ignored tests run on real data and print counts, sizes and timings only:
 
