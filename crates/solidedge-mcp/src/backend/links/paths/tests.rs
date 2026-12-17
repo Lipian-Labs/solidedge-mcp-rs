@@ -147,7 +147,18 @@ fn only_the_root_files_own_server_is_not_another_one() {
     assert!(other_server(local, "//srv/share/a.par"));
     assert!(!other_server(shared, r"\\srv\other\a.par"));
     assert!(other_server(shared, r"\\elsewhere\share\a.par"));
-    assert!(other_server(shared, r"\\?\UNC\elsewhere\share\a.par"));
+    for odd in [
+        r"\\?\UNC\elsewhere\share\a.par",
+        r"\\.\UNC\elsewhere\share\a.par",
+        r"\??\UNC\elsewhere\share\a.par",
+        r" \\elsewhere\share\a.par",
+        r"\share\a.par",
+        "C:a.par",
+        "a.par",
+        "",
+    ] {
+        assert!(other_server(local, odd) && other_server(shared, odd), "{odd:?}");
+    }
 }
 
 #[test]

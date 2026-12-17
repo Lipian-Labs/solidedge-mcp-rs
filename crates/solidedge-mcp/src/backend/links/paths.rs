@@ -5,10 +5,9 @@
 //! Every path the user gives must be absolute and not a network path (`\\server\share`, with
 //! either slash): merely looking such a path up signs in to the server it names. A mapped drive
 //! letter is taken, since the user connected it. Links inside a file are looked up on a server
-//! only when it is the root file's own ([`other_server`]).
+//! only when it is the root file's own ([`other_server`]), and otherwise only on a drive letter.
 //!
-//! A path is made canonical (`std::fs::canonicalize`,
-//! which resolves `..`, symlinks and junctions and gives the `\\?\` form, which is then
+//! A path is made canonical (`std::fs::canonicalize`, which resolves `..`, symlinks and junctions and gives the `\\?\` form, which is then
 //! taken off), so "inside the folder" is decided on the real location. For a repoint the
 //! folder must not be a drive root, nothing written may be on a network drive (a UNC path, or a
 //! drive letter Windows reports as remote; a mapped drive's canonical form is UNC already), and
@@ -108,14 +107,28 @@ pub fn server_of(path: &str) -> Option<&str> {
     rest.split(slash).next()
 }
 
-/// Whether `path` names a server (or a device) that is not the one `root` is on.
+/// Whether `path` is `X:\` and more (either slash): a local or mapped drive.
+fn on_drive(path: &str) -> bool {
+    let mut chars = path.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && matches!(chars.next(), Some('\\' | '/'))
+}
+
+/// Whether `path` is anything but a path on a drive letter or on the server `root` is on.
+/// Every other form (device and `\??\` paths, odd or relative ones) counts as another server,
+/// so that a form not thought of is never looked up.
 #[must_use]
 pub fn other_server(root: &str, path: &str) -> bool {
-    match (server_of(path), server_of(root)) {
-        (None, _) => false,
-        (Some(server), Some(own)) => !same_file_name(server, own),
-        (Some(_), None) => true,
-    }
+    let same = match (server_of(path), server_of(root)) {
+        (Some(server), Some(own)) => {
+            !path.starts_with(char::is_whitespace)
+                && !matches!(server, "" | "." | "?")
+                && same_file_name(server, own)
+        }
+        _ => false,
+    };
+    !same && !on_drive(path)
 }
 
 /// `text` in double quotes, made safe to show.

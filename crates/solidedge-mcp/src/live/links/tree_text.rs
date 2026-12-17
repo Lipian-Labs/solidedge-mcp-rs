@@ -42,7 +42,7 @@ fn link_line(info: &LinkInfo, base: &str, depth: usize) -> String {
         line.push_str(", not on disk");
     }
     if info.other_server {
-        line.push_str(", on another server (not looked up, its own links not read)");
+        line.push_str(", on another server or of an unusual form (not looked up, its own links not read)");
     }
     if let Some(instead) = info.opens_instead.as_deref() {
         let instead = shown(base, instead);
