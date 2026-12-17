@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, CO_E_SERVER_STOPPING, DISP_E_BADPARAMCOUNT, DISP_E_BADVARTYPE,
     DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_OVERFLOW, DISP_E_PARAMNOTFOUND,
-    DISP_E_PARAMNOTOPTIONAL, DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_NOTIMPL,
+    DISP_E_PARAMNOTOPTIONAL, DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_NOINTERFACE, E_NOTIMPL,
     RPC_E_CALL_REJECTED, RPC_E_CONNECTION_TERMINATED, RPC_E_DISCONNECTED, RPC_E_INVALID_OBJECT,
     RPC_E_SERVER_DIED, RPC_E_SERVER_DIED_DNE, RPC_E_SERVERCALL_RETRYLATER, TYPE_E_ELEMENTNOTFOUND,
 };
@@ -78,21 +78,26 @@ pub(crate) fn is_server_busy(hr: HRESULT) -> bool {
     hr == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER
 }
 
-/// What the root object answered to [`probe_root`].
+/// What an object answered to [`probe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RootProbe {
-    /// It answered: the server lives.
+pub(crate) enum Liveness {
+    /// It answered: the object (and its server) lives.
     Alive,
     /// It refused the probe as busy ([`is_server_busy`]): the server lives (only a running
     /// server's message filter refuses), but it would not say more within the request's budget.
     Busy,
-    /// It failed with a server-gone `HRESULT` ([`is_disconnect`]): the server is gone.
+    /// It failed with a server-gone `HRESULT` ([`is_disconnect`]) or with `E_NOINTERFACE`: the
+    /// object is gone (and, on the root, the server). `GetTypeInfoCount` is part of every
+    /// `IDispatch`, so a live object has no reason to answer `E_NOINTERFACE`; a dead proxy does,
+    /// at times (see [`is_gone_candidate`]).
     Gone,
     /// It failed any other way.
     Failed,
 }
 
-/// Asks the root object whether it is still there, with `IDispatch::GetTypeInfoCount`.
+/// Asks an object whether it is still there, with `IDispatch::GetTypeInfoCount`: the root, to
+/// tell one object gone from the server gone, and a handle, to tell an `E_NOINTERFACE` of a dead
+/// proxy from one its object returned (see [`is_gone_candidate`]).
 ///
 /// Why this call: it exists on every `IDispatch`, so it needs no knowledge of the server's
 /// members; it only returns a count and changes nothing; and on a proxy it is not answered
@@ -102,14 +107,32 @@ pub(crate) enum RootProbe {
 /// `the_root_probe_fails_on_a_disconnected_root` (a cut-off root fails it with a server-gone
 /// code) show both. It runs on the worker inside the request, so the worker's message filter
 /// retries a busy refusal only within the request's own retry budget.
-pub(crate) fn probe_root(root: &IDispatch) -> RootProbe {
-    // SAFETY: `root` is a live interface owned by the caller; the call only returns a count.
-    match unsafe { root.GetTypeInfoCount() } {
-        Ok(_) => RootProbe::Alive,
-        Err(e) if is_disconnect(e.code()) => RootProbe::Gone,
-        Err(e) if is_server_busy(e.code()) => RootProbe::Busy,
-        Err(_) => RootProbe::Failed,
+pub(crate) fn probe(object: &IDispatch) -> Liveness {
+    // SAFETY: `object` is a live interface owned by the caller; the call only returns a count.
+    match unsafe { object.GetTypeInfoCount() } {
+        Ok(_) => Liveness::Alive,
+        Err(e) if is_disconnect(e.code()) || e.code() == E_NOINTERFACE => Liveness::Gone,
+        Err(e) if is_server_busy(e.code()) => Liveness::Busy,
+        Err(_) => Liveness::Failed,
     }
+}
+
+/// Whether `error`, from `GetIDsOfNames` or `Invoke` on an object handle, may mean that the
+/// handle's object is gone although it is not a server-gone `HRESULT`: a plain `E_NOINTERFACE`.
+///
+/// Measured with real proxies (`a_cut_off_proxy_can_answer_e_nointerface_and_is_object_gone_either_way`
+/// and its notes in the crate README): a call through a proxy whose object was disconnected
+/// usually fails with `RPC_E_DISCONNECTED`, but when the server's process marshals other
+/// interfaces meanwhile, a call sometimes fails with `E_NOINTERFACE` instead (about 1 in 15 in a
+/// loaded test process, none without that activity, and never on a proxy that was not cut off).
+/// A following call on the same proxy mostly fails with `RPC_E_DISCONNECTED`, sometimes with
+/// `E_NOINTERFACE` again. A healthy object can also return `E_NOINTERFACE` from one of its
+/// members, and nothing in the error tells the two apart, so this is only a candidate: the worker
+/// asks the handle itself with [`probe`], and only [`Liveness::Gone`] treats it as gone. A member's `E_NOINTERFACE` inside an
+/// exception (`scode`) is the server answering and never a candidate, and neither is the
+/// `E_NOINTERFACE` of the result conversion, which means the result is no automation object.
+pub(crate) fn is_gone_candidate(error: &AutomationError) -> bool {
+    matches!(error, AutomationError::Com { hresult, .. } if *hresult == E_NOINTERFACE.0)
 }
 
 /// Cuts a name for an error message.

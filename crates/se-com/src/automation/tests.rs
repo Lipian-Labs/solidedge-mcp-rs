@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND,
-    DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_CALL_REJECTED,
+    DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_FAIL, E_NOINTERFACE, E_NOTIMPL, RPC_E_CALL_REJECTED,
     RPC_E_DISCONNECTED, RPC_E_SERVERCALL_RETRYLATER,
 };
 use windows::Win32::Media::Audio::{IMessageFilter, IMessageFilter_Impl};
@@ -108,6 +108,10 @@ struct Counters {
     root_answer: AtomicI32,
     /// When set, the children's `GetTypeInfoCount` fails with `RPC_E_DISCONNECTED`.
     children_gone: AtomicBool,
+    /// How many times a child answered `GetTypeInfoCount`: the worker's probe of a handle.
+    child_probes: AtomicUsize,
+    /// When not 0, the `HRESULT` a child's `GetTypeInfoCount` fails with.
+    child_answer: AtomicI32,
     /// When not 0, the `HRESULT` `Vanish` fails with; `RPC_E_DISCONNECTED` otherwise.
     vanish_code: AtomicI32,
 }
@@ -135,7 +139,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 15] = [
+const MEMBERS: [(&str, i32); 16] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -151,6 +155,7 @@ const MEMBERS: [(&str, i32); 15] = [
     ("MismatchNoArg", 13),
     ("hWnd", 14),
     ("Vanish", 15),
+    ("NoInterface", 16),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -241,6 +246,8 @@ impl IDispatch_Impl for Probe_Impl {
         let counters = &self.counters;
         if self.root {
             counters.root_probes.fetch_add(1, Ordering::SeqCst);
+        } else {
+            counters.child_probes.fetch_add(1, Ordering::SeqCst);
         }
         if counters.server_gone.load(Ordering::SeqCst) {
             return Err(RPC_E_DISCONNECTED.into());
@@ -251,6 +258,10 @@ impl IDispatch_Impl for Probe_Impl {
         }
         if !self.root && counters.children_gone.load(Ordering::SeqCst) {
             return Err(RPC_E_DISCONNECTED.into());
+        }
+        let answer = counters.child_answer.load(Ordering::SeqCst);
+        if !self.root && answer != 0 {
+            return Err(HRESULT(answer).into());
         }
         Ok(0)
     }
@@ -395,6 +406,8 @@ impl IDispatch_Impl for Probe_Impl {
                 None => return Err(DISP_E_MEMBERNOTFOUND.into()),
             },
             // Only this object goes; the server (and its root) stays.
+            // What a dead proxy can answer, and a live object too.
+            16 => return Err(E_NOINTERFACE.into()),
             15 => {
                 let code = self.counters.vanish_code.load(Ordering::SeqCst);
                 let code = if code == 0 { RPC_E_DISCONNECTED } else { HRESULT(code) };
@@ -2057,7 +2070,7 @@ fn cutting_one_object_off_is_object_gone_and_cutting_the_root_off_disconnects() 
     cut_off(&far, b_cookie);
     let err = near.get(b.into(), "Count", &[]).unwrap_err();
     assert!(
-        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && invoke::is_disconnect(HRESULT(*hresult))),
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && cut_off_code(*hresult)),
         "{err:?}"
     );
     assert!(matches!(near.get(b.into(), "Count", &[]), Err(AutomationError::StaleHandle { .. })));
@@ -2092,21 +2105,20 @@ fn the_root_probe_crosses_the_apartment() {
     let server = busy_server();
     let near = near(&server, Duration::from_secs(30));
     let probe = |near: &Session| {
-        near.submit("probe", |worker, _| Ok(invoke::probe_root(&worker.target(Target::Root)?)))
-            .unwrap()
+        near.submit("probe", |worker, _| Ok(invoke::probe(&worker.target(Target::Root)?))).unwrap()
     };
     server.rejections.arm(1, LATER);
-    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+    assert_eq!(probe(&near), invoke::Liveness::Alive);
     assert_eq!(server.rejections.count(), 1, "refused once, retried, answered");
     // Refused for good: busy, within the request's budget.
     let short = near.with_timeout(Duration::from_millis(1500));
     server.rejections.arm(-1, LATER);
     let started = Instant::now();
-    assert_eq!(probe(&short), invoke::RootProbe::Busy);
+    assert_eq!(probe(&short), invoke::Liveness::Busy);
     assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
     assert!(server.rejections.count() >= 2, "{}", server.rejections.count());
     server.rejections.disarm();
-    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+    assert_eq!(probe(&near), invoke::Liveness::Alive);
 }
 
 /// On a cut-off root the probe fails with a server-gone code.
@@ -2117,12 +2129,11 @@ fn the_root_probe_fails_on_a_disconnected_root() {
     let near = Session::start(move || proxy(cookie), options()).unwrap();
     near.attach().unwrap();
     let probe = |near: &Session| {
-        near.submit("probe", |worker, _| Ok(invoke::probe_root(&worker.target(Target::Root)?)))
-            .unwrap()
+        near.submit("probe", |worker, _| Ok(invoke::probe(&worker.target(Target::Root)?))).unwrap()
     };
-    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+    assert_eq!(probe(&near), invoke::Liveness::Alive);
     cut_off(&far, cookie);
-    assert_eq!(probe(&near), invoke::RootProbe::Gone);
+    assert_eq!(probe(&near), invoke::Liveness::Gone);
     drop(near);
     revoke(&far, cookie);
 }
@@ -2151,7 +2162,7 @@ fn a_root_that_stays_busy_during_the_probe_is_object_gone_inside_the_timeout() {
     let took = started.elapsed();
     server.rejections.disarm();
     assert!(
-        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && invoke::is_disconnect(HRESULT(*hresult))),
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && cut_off_code(*hresult)),
         "{err:?}"
     );
     assert!(took < timeout, "{took:?}");
@@ -2164,3 +2175,387 @@ fn a_root_that_stays_busy_during_the_probe_is_object_gone_inside_the_timeout() {
     revoke_all(&server.far, vec![b_in_far, c_cookie]);
     revoke(&other, b_cookie);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `E_NOINTERFACE` from a dead proxy
+
+/// A code a call on a cut-off proxy fails with: a server-gone one, or `E_NOINTERFACE` (see
+/// `invoke::is_gone_candidate`).
+fn cut_off_code(hresult: i32) -> bool {
+    invoke::is_disconnect(HRESULT(hresult)) || hresult == E_NOINTERFACE.0
+}
+
+/// `E_NOINTERFACE` from a child whose own probe then fails with a server-gone code (or with
+/// `E_NOINTERFACE` again), root alive: the child is gone, `ObjectGone` with the call's code,
+/// that handle released, the rest kept.
+#[test]
+fn e_nointerface_from_a_child_that_is_gone_is_object_gone() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let keep = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    for (round, answer) in
+        [RPC_E_DISCONNECTED, CO_E_OBJNOTCONNECTED, E_NOINTERFACE].into_iter().enumerate()
+    {
+        let gone = handle(session.get(Target::Root, "Child", &[]).unwrap());
+        counters.child_answer.store(answer.0, Ordering::SeqCst);
+        let err = session.get(gone.into(), "NoInterface", &[]).unwrap_err();
+        counters.child_answer.store(0, Ordering::SeqCst);
+        assert!(
+            matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "NoInterface" && *hresult == E_NOINTERFACE.0),
+            "{answer:?}: {err:?}"
+        );
+        let n = round.saturating_add(1);
+        assert_eq!(counters.child_probes.load(Ordering::SeqCst), n, "one probe of the handle");
+        assert_eq!(counters.root_probes.load(Ordering::SeqCst), n, "then one of the root");
+        assert!(matches!(
+            session.get(gone.into(), "Id", &[]),
+            Err(AutomationError::StaleHandle { .. })
+        ));
+        assert!(session.get(keep.into(), "Id", &[]).is_ok());
+        assert_eq!(counters.live(), 2, "root and keep");
+    }
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+}
+
+/// The same with the root gone too: a full disconnect.
+#[test]
+fn e_nointerface_from_a_gone_child_with_a_dead_root_disconnects_fully() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    counters.child_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    counters.root_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    let err = session.get(a.into(), "NoInterface", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::Disconnected { member, hresult } if member == "NoInterface" && *hresult == E_NOINTERFACE.0),
+        "{err:?}"
+    );
+    assert_eq!(counters.child_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.live(), 0);
+    let status = session.status().unwrap();
+    assert!(!status.connected);
+    assert_eq!(status.live_handles, 0);
+}
+
+/// `E_NOINTERFACE` from a child that answers its probe (or refuses it as busy, or fails it some
+/// other way) is that member's own answer: a plain `Com` error, no root probe, nothing released.
+#[test]
+fn e_nointerface_from_a_live_child_stays_a_com_error() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    for (answer, probes) in
+        [(0, 1), (RPC_E_SERVERCALL_RETRYLATER.0, 2), (RPC_E_CALL_REJECTED.0, 3), (E_FAIL.0, 4)]
+    {
+        counters.child_answer.store(answer, Ordering::SeqCst);
+        let err = session.get(a.into(), "NoInterface", &[]).unwrap_err();
+        assert!(
+            matches!(&err, AutomationError::Com { hresult, .. } if *hresult == E_NOINTERFACE.0),
+            "{answer:#010X}: {err:?}"
+        );
+        assert_eq!(counters.child_probes.load(Ordering::SeqCst), probes, "{answer:#010X}");
+    }
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 0);
+    counters.child_answer.store(0, Ordering::SeqCst);
+    assert!(session.get(a.into(), "Id", &[]).is_ok(), "the handle stays live");
+    assert_eq!(counters.live(), 2);
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+}
+
+/// `E_NOINTERFACE` on the root is a plain `Com` error: no probe of any kind.
+#[test]
+fn e_nointerface_on_the_root_is_a_com_error_without_a_probe() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.get(Target::Root, "NoInterface", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::Com { hresult, .. } if *hresult == E_NOINTERFACE.0),
+        "{err:?}"
+    );
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.child_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.live(), 2);
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+}
+
+/// The result conversion's `E_NOINTERFACE` (an `IUnknown` that is no `IDispatch`) on a handle is
+/// `UnsupportedType`, as before: it is no candidate, so no probe runs and nothing is released.
+#[test]
+fn a_result_that_is_no_automation_object_is_not_a_gone_candidate() {
+    let counters = Arc::new(Counters::default());
+    let hook: Hook = Arc::new(|| {
+        let plain: IUnknown = Rejector(Arc::new(Rejections::default())).into();
+        let mut v = VARIANT::default();
+        let header = header_mut(&mut v);
+        header.vt = VT_UNKNOWN;
+        header.Anonymous.punkVal = ManuallyDrop::new(Some(plain));
+        v
+    });
+    let session = probe_session_with(&counters, None, Some(hook), options());
+    let before = session.attach().unwrap();
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.get(a.into(), "Hook", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::UnsupportedType { .. }), "{err:?}");
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(counters.child_probes.load(Ordering::SeqCst), 0);
+    assert!(session.get(a.into(), "Id", &[]).is_ok());
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+}
+
+/// Threads that keep marshaling fresh dictionaries between apartments of this process until
+/// `stop`: the server-side activity that makes a cut-off proxy answer `E_NOINTERFACE`.
+fn marshal_churn(threads: usize, stop: &Arc<AtomicBool>) -> Vec<std::thread::JoinHandle<()>> {
+    (0..threads)
+        .map(|_| {
+            let stop = Arc::clone(stop);
+            std::thread::spawn(move || {
+                let owner = dictionary();
+                let user = dictionary();
+                while !stop.load(Ordering::SeqCst) {
+                    let cookie = owner
+                        .submit("make", |_, _| share(&create("Scripting.Dictionary")?))
+                        .unwrap();
+                    user.submit("use", move |_, _| {
+                        invoke::dispid(&proxy(cookie)?, "Count", Access::Get, 0)
+                    })
+                    .unwrap();
+                    revoke(&owner, cookie);
+                }
+            })
+        })
+        .collect()
+}
+
+/// The evidence with real proxies, and the production rule under it: while this process keeps
+/// marshaling other interfaces, a call through a proxy whose object was cut off with
+/// `CoDisconnectObject` fails now with `RPC_E_DISCONNECTED`, now with `E_NOINTERFACE` (about one
+/// in ten here, measured). Either way the session answers `ObjectGone`, and that handle is stale
+/// afterwards while the root stays. Before the handle probe, the `E_NOINTERFACE` trials were a
+/// plain `Com` error and kept the dead handle.
+#[test]
+fn a_cut_off_proxy_can_answer_e_nointerface_and_is_object_gone_either_way() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let churn = marshal_churn(8, &stop);
+    let mut no_interface = 0_usize;
+    for _ in 0..60 {
+        let other = dictionary();
+        let cookie = share_root(&other);
+        let near = dictionary();
+        near.submit("hold", move |worker, _| {
+            let root = worker.target(Target::Root)?;
+            let args = vec![owned(plain_variant(&s("b"))), owned(object_variant(proxy(cookie)?))];
+            let id = invoke::dispid(&root, "Add", Access::Call, 2)?;
+            invoke::invoke(&root, id, "Add", Access::Call, args, None).map(drop)
+        })
+        .unwrap();
+        let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+        assert_eq!(near.get(b.into(), "Count", &[]).unwrap(), Value::Int(0));
+        cut_off(&other, cookie);
+        // Give the churn time to reuse what the cut freed.
+        std::thread::sleep(Duration::from_millis(20));
+        let err = near.get(b.into(), "Count", &[]).unwrap_err();
+        match &err {
+            AutomationError::ObjectGone { hresult, .. } if *hresult == E_NOINTERFACE.0 => {
+                no_interface = no_interface.saturating_add(1);
+            }
+            AutomationError::ObjectGone { hresult, .. } if cut_off_code(*hresult) => {}
+            _ => panic!("{err:?}"),
+        }
+        assert!(matches!(
+            near.get(b.into(), "Count", &[]),
+            Err(AutomationError::StaleHandle { .. })
+        ));
+        assert_eq!(near.get(Target::Root, "Count", &[]).unwrap(), Value::Int(1));
+        assert_eq!(near.status().unwrap().live_handles, 0);
+        revoke(&other, cookie);
+    }
+    stop.store(true, Ordering::SeqCst);
+    for thread in churn {
+        thread.join().unwrap();
+    }
+    eprintln!("{no_interface} of 60 cut-off calls answered E_NOINTERFACE");
+}
+
+// EXPERIMENT-BEGIN (temporary, not committed)
+#[test]
+#[ignore = "experiment"]
+fn zz_experiment_cut_off_codes() {
+    let mode = std::env::var("EXP_MODE").unwrap_or_default();
+    let n: usize = std::env::var("EXP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(50);
+    let delay: u64 = std::env::var("EXP_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut tally: std::collections::BTreeMap<String, usize> = Default::default();
+    for _ in 0..n {
+        let other = dictionary();
+        let b_cookie = share_root(&other);
+        let code = if mode == "single" {
+            let near = Session::start(dictionary_connector(), options()).unwrap();
+            near.attach().unwrap();
+            // keep a proxy on the near worker across requests: use a handle via a dictionary
+            let h = near
+                .submit("hold", move |worker, _| {
+                    let b = proxy(b_cookie)?;
+                    let root = worker.target(Target::Root)?;
+                    let args = vec![owned(plain_variant(&s("b"))), owned(object_variant(b))];
+                    let id = invoke::dispid(&root, "Add", Access::Call, 2)?;
+                    invoke::invoke(&root, id, "Add", Access::Call, args, None)?;
+                    Ok(())
+                })
+                .unwrap();
+            let _ = h;
+            let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+            near.get(b.into(), "Count", &[]).unwrap();
+            if std::env::var("EXP_NOCUT").is_err() {
+                cut_off(&other, b_cookie);
+            }
+            std::thread::sleep(Duration::from_millis(delay));
+            let r = near.submit("raw", move |worker, _| {
+                let d = worker.target(b.into())?;
+                let first = invoke::dispid(&d, "Count", Access::Get, 0)
+                    .err()
+                    .and_then(|e| e.hresult())
+                    .unwrap_or(0);
+                if first == windows::Win32::Foundation::E_NOINTERFACE.0 {
+                    // SAFETY: experiment.
+                    let tic =
+                        unsafe { d.GetTypeInfoCount() }.err().map(|e| e.code().0).unwrap_or(0);
+                    let again = invoke::dispid(&d, "Count", Access::Get, 0)
+                        .err()
+                        .and_then(|e| e.hresult())
+                        .unwrap_or(0);
+                    eprintln!("EXP follow-up: tic={tic:#010X} again={again:#010X}");
+                }
+                Ok(first)
+            });
+            r.unwrap()
+        } else {
+            let far = dictionary();
+            let root_cookie = share_root(&far);
+            let b_in_far = far_add(&far, "b", move || proxy(b_cookie));
+            let near = Session::start(move || proxy(root_cookie), options()).unwrap();
+            near.attach().unwrap();
+            let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+            near.get(b.into(), "Count", &[]).unwrap();
+            if std::env::var("EXP_NOCUT").is_err() {
+                cut_off(&other, b_cookie);
+            }
+            std::thread::sleep(Duration::from_millis(delay));
+            let r = near.submit("raw", move |worker, _| {
+                let d = worker.target(b.into())?;
+                invoke::dispid(&d, "Count", Access::Get, 0)
+            });
+            let code = r.err().and_then(|e| e.hresult()).unwrap_or(0);
+            drop(near);
+            revoke_all(&far, vec![b_in_far, root_cookie]);
+            code
+        };
+        *tally.entry(format!("{code:#010X}")).or_default() += 1;
+        revoke(&other, b_cookie);
+    }
+    eprintln!("EXP mode={mode} delay={delay} n={n} {tally:?}");
+}
+
+fn dictionary_connector() -> impl Fn() -> Result<IDispatch, AutomationError> + Send + 'static {
+    || create("Scripting.Dictionary")
+}
+
+#[test]
+#[ignore = "experiment"]
+fn zz_experiment_chain() {
+    let server = busy_server();
+    let other = dictionary();
+    let b_cookie = share_root(&other);
+    let b_in_far = far_add(&server.far, "b", move || proxy(b_cookie));
+    let near = near(&server, Duration::from_millis(1500));
+    let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+    near.get(b.into(), "Count", &[]).unwrap();
+    server.rejections.arm(-1, LATER);
+    let r = near.get(b.into(), "Count", &[]);
+    let refused_b = server.rejections.count();
+    let r2 = near.get(Target::Root, "Count", &[]);
+    let refused_root = server.rejections.count();
+    server.rejections.disarm();
+    eprintln!(
+        "EXP chain: b={r:?} refusals_after_b={refused_b} root={r2:?} refusals_after_root={refused_root}"
+    );
+    drop(near);
+    revoke_all(&server.far, vec![b_in_far]);
+    revoke(&other, b_cookie);
+}
+
+/// Background marshaling churn in this process: threads that register, unmarshal from another
+/// apartment and revoke fresh dictionaries until `stop`.
+fn zz_churn(threads: usize, stop: Arc<AtomicBool>) -> Vec<std::thread::JoinHandle<()>> {
+    (0..threads)
+        .map(|_| {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let owner = dictionary();
+                let user = dictionary();
+                while !stop.load(Ordering::SeqCst) {
+                    let cookie = owner
+                        .submit("make", |_, _| share(&create("Scripting.Dictionary")?))
+                        .unwrap();
+                    let _ = user.submit("use", move |_, _| {
+                        let p = proxy(cookie)?;
+                        invoke::dispid(&p, "Count", Access::Get, 0)?;
+                        Ok(())
+                    });
+                    revoke(&owner, cookie);
+                }
+            })
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "experiment"]
+fn zz_experiment_churn() {
+    let threads: usize =
+        std::env::var("EXP_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+    let stop = Arc::new(AtomicBool::new(false));
+    let churn = zz_churn(threads, Arc::clone(&stop));
+    zz_experiment_cut_off_codes();
+    stop.store(true, Ordering::SeqCst);
+    for t in churn {
+        t.join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "experiment"]
+fn zz_experiment_conversion_churn() {
+    let n: usize = std::env::var("EXP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(100);
+    let stop = Arc::new(AtomicBool::new(false));
+    let churn = marshal_churn(8, &stop);
+    let mut fails = [0usize; 2];
+    for _ in 0..n {
+        if std::panic::catch_unwind(a_disconnect_during_conversion_on_a_handle_is_object_gone)
+            .is_err()
+        {
+            fails[0] += 1;
+        }
+        if std::panic::catch_unwind(a_disconnect_during_conversion_drops_the_session).is_err() {
+            fails[1] += 1;
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    for t in churn {
+        t.join().unwrap();
+    }
+    eprintln!("EXP conversion n={n} on_handle_fails={} drops_session_fails={}", fails[0], fails[1]);
+}
+// EXPERIMENT-END
