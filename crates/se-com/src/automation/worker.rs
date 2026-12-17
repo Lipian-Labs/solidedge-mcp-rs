@@ -226,9 +226,7 @@ fn confirm_gone<T>(
         None => return Err(error),
     };
     match invoke::probe(asked.object) {
-        Liveness::Gone => {
-            Err(AutomationError::Disconnected { member: member.to_owned(), hresult })
-        }
+        Liveness::Gone => Err(AutomationError::Disconnected { member: member.to_owned(), hresult }),
         Liveness::Alive | Liveness::Busy | Liveness::Failed => Err(error),
     }
 }
