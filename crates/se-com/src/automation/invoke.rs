@@ -8,8 +8,8 @@ use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, CO_E_SERVER_STOPPING, DISP_E_BADPARAMCOUNT, DISP_E_BADVARTYPE,
     DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_OVERFLOW, DISP_E_PARAMNOTFOUND,
     DISP_E_PARAMNOTOPTIONAL, DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_NOTIMPL,
-    RPC_E_CONNECTION_TERMINATED, RPC_E_DISCONNECTED, RPC_E_INVALID_OBJECT, RPC_E_SERVER_DIED,
-    RPC_E_SERVER_DIED_DNE, TYPE_E_ELEMENTNOTFOUND,
+    RPC_E_CALL_REJECTED, RPC_E_CONNECTION_TERMINATED, RPC_E_DISCONNECTED, RPC_E_INVALID_OBJECT,
+    RPC_E_SERVER_DIED, RPC_E_SERVER_DIED_DNE, RPC_E_SERVERCALL_RETRYLATER, TYPE_E_ELEMENTNOTFOUND,
 };
 use windows::Win32::System::Com::{
     DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
@@ -19,6 +19,7 @@ use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
 use windows::core::{BSTR, GUID, HRESULT, PCWSTR};
 
 use super::error::{Access, AutomationError};
+use super::filter;
 use super::variant::OwnedVariant;
 
 /// The longest member name accepted, in characters.
@@ -69,6 +70,13 @@ pub(crate) fn is_disconnect(hr: HRESULT) -> bool {
     DISCONNECT_HRESULTS.contains(&hr)
 }
 
+/// Whether an `HRESULT` means the server refused the call as busy: `RPC_E_SERVERCALL_RETRYLATER`
+/// (no filter retried it) or `RPC_E_CALL_REJECTED` (the message filter gave up, or the server
+/// answered `SERVERCALL_REJECTED`).
+pub(crate) fn is_server_busy(hr: HRESULT) -> bool {
+    hr == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER
+}
+
 /// Cuts a name for an error message.
 fn shown(name: &str) -> String {
     name.chars().take(MAX_NAME_LEN).collect()
@@ -107,6 +115,8 @@ pub(crate) fn map_hresult(
     let member = member.to_owned();
     if is_disconnect(hr) {
         AutomationError::Disconnected { member, hresult: hr.0 }
+    } else if is_server_busy(hr) {
+        AutomationError::ServerBusy { member, waited: filter::waited(), hresult: hr.0 }
     } else if hr == DISP_E_UNKNOWNNAME || hr == DISP_E_MEMBERNOTFOUND {
         AutomationError::MemberNotFound { member, access, hresult: hr.0 }
     } else if hr == DISP_E_BADPARAMCOUNT || hr == DISP_E_PARAMNOTOPTIONAL {
@@ -275,6 +285,12 @@ pub(crate) fn type_name(disp: &IDispatch) -> Result<Option<String>, AutomationEr
                 member: "type information".to_owned(),
                 hresult: e.code().0,
             }
+        } else if is_server_busy(e.code()) {
+            AutomationError::ServerBusy {
+                member: "type information".to_owned(),
+                waited: filter::waited(),
+                hresult: e.code().0,
+            }
         } else {
             AutomationError::Com {
                 hresult: e.code().0,
@@ -367,10 +383,13 @@ mod tests {
             assert!(matches!(map(hr), AutomationError::Disconnected { .. }), "{hr:?}");
         }
         assert!(matches!(map(windows::Win32::Foundation::E_FAIL), AutomationError::Com { .. }));
-        assert!(matches!(
-            map(windows::Win32::Foundation::RPC_E_CALL_REJECTED),
-            AutomationError::Com { .. }
-        ));
+        // The server refusing as busy: a filter that gave up, or none that retried.
+        for hr in [RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER] {
+            assert!(
+                matches!(map(hr), AutomationError::ServerBusy { ref member, hresult, .. } if member == "M" && hresult == hr.0),
+                "{hr:?}"
+            );
+        }
         // Every mapped kind keeps the HRESULT it came from.
         for hr in [
             DISP_E_UNKNOWNNAME,

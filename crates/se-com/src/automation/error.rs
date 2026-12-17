@@ -170,6 +170,20 @@ pub enum AutomationError {
         /// How long it has run so far.
         running_for: Duration,
     },
+    /// The server refused the call as busy (`RPC_E_SERVERCALL_RETRYLATER`, or
+    /// `RPC_E_CALL_REJECTED` once the worker's message filter stopped retrying) and kept refusing
+    /// until the request's retry budget, a margin inside its timeout, ran out; or it rejected the
+    /// call outright (`SERVERCALL_REJECTED`), which is not retried. The call did not run and the
+    /// worker is free. Solid Edge refuses calls while it shows a modal dialog, among other states;
+    /// [`Session::dialog_state`](super::Session::dialog_state) tells.
+    ServerBusy {
+        /// The member asked for.
+        member: String,
+        /// How long the request had run when it gave up.
+        waited: Duration,
+        /// The `HRESULT` the call failed with.
+        hresult: i32,
+    },
     /// The worker's request queue is full; the caller may retry later.
     QueueFull {
         /// The queue's capacity.
@@ -254,10 +268,19 @@ impl AutomationError {
             | Self::ParameterNotFound { hresult, .. }
             | Self::TypeMismatch { hresult, .. }
             | Self::Disconnected { hresult, .. }
+            | Self::ServerBusy { hresult, .. }
             | Self::Com { hresult, .. } => Some(*hresult),
             Self::Exception { scode, .. } if *scode != 0 => Some(*scode),
             _ => None,
         }
+    }
+
+    /// Whether the server did not answer in time or refused as busy: [`AutomationError::Timeout`],
+    /// [`AutomationError::Busy`] or [`AutomationError::ServerBusy`]. After one of these,
+    /// [`Session::dialog_state`](super::Session::dialog_state) says whether a dialog is the reason.
+    #[must_use]
+    pub fn is_unresponsive(&self) -> bool {
+        matches!(self, Self::Timeout { .. } | Self::Busy { .. } | Self::ServerBusy { .. })
     }
 }
 
@@ -321,6 +344,11 @@ impl fmt::Display for AutomationError {
                 f,
                 "busy: an earlier call to {member} timed out and has been running for {} ms",
                 running_for.as_millis()
+            ),
+            Self::ServerBusy { member, waited, hresult } => write!(
+                f,
+                "{member}: the server refused the call as busy for {} ms (HRESULT {hresult:#010X}); it may be waiting on a dialog",
+                waited.as_millis()
             ),
             Self::QueueFull { capacity } => {
                 write!(f, "the COM worker's queue is full ({capacity} requests)")
@@ -387,5 +415,25 @@ mod tests {
         assert_eq!(com.hresult(), Some(hr.0));
         assert!(com.source().unwrap().downcast_ref::<windows::core::Error>().is_some());
         assert!(com.to_string().contains("0x8007000E"), "{com}");
+    }
+
+    #[test]
+    fn server_busy_keeps_its_hresult_and_counts_as_unresponsive() {
+        let hr = windows::Win32::Foundation::RPC_E_CALL_REJECTED.0;
+        let busy = AutomationError::ServerBusy {
+            member: "Documents".to_owned(),
+            waited: Duration::from_millis(1500),
+            hresult: hr,
+        };
+        assert_eq!(busy.hresult(), Some(hr));
+        let text = busy.to_string();
+        assert!(text.contains("Documents") && text.contains("1500 ms"), "{text}");
+        assert!(text.contains("0x80010001"), "{text}");
+        assert!(busy.is_unresponsive());
+        let timeout = AutomationError::Timeout { member: "x".to_owned(), waited: Duration::ZERO };
+        assert!(timeout.is_unresponsive());
+        let busy = AutomationError::Busy { member: "x".to_owned(), running_for: Duration::ZERO };
+        assert!(busy.is_unresponsive());
+        assert!(!AutomationError::WorkerGone.is_unresponsive());
     }
 }

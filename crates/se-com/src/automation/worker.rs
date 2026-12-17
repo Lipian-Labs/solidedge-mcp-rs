@@ -59,10 +59,12 @@ use windows::core::PCWSTR;
 
 use super::connect::{ActiveObject, Connector};
 use super::error::{Access, AutomationError, StartCause};
+use super::filter::{CallScope, FilterRegistration, MessageFilter, RetryPolicy};
 use super::handles::{DEFAULT_MAX_HANDLES, HandleTable};
 use super::invoke::{self, MAX_ARGUMENTS};
 use super::value::{Handle, Value};
-use super::variant::{self, Budget};
+use super::variant::{self, Budget, Raw};
+use super::window::{self, DialogState, MainWindow};
 use crate::typelib::com::ComApartment;
 
 /// The default time a request may take, queueing included.
@@ -75,6 +77,9 @@ pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_QUEUE_CAPACITY: usize = 4096;
 /// The most window messages dispatched in one go before queued requests get a turn.
 const MAX_MESSAGES_PER_PUMP: usize = 1000;
+/// The most time reading the main window at attach may spend retrying a busy server; the window
+/// is optional, the attach is not.
+const WINDOW_READ_BUDGET: Duration = Duration::from_secs(2);
 
 static NEXT_SESSION: AtomicU32 = AtomicU32::new(1);
 
@@ -218,6 +223,9 @@ struct Progress {
 struct State {
     wake: WakeEvent,
     progress: Mutex<Progress>,
+    /// The server's main window as read at the last attach: plain integers, so the dialog probe
+    /// runs on any thread without the worker. The lock is held only to copy it.
+    window: Mutex<MainWindow>,
 }
 
 impl State {
@@ -225,6 +233,14 @@ impl State {
         // Nothing panics while holding the lock; if something ever did, the state is still
         // consistent field by field, so recover it rather than fail every later request.
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn window(&self) -> MainWindow {
+        *self.window.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_window(&self, window: MainWindow) {
+        *self.window.lock().unwrap_or_else(PoisonError::into_inner) = window;
     }
 }
 
@@ -238,6 +254,8 @@ impl Drop for ExitGuard {
         let mut progress = self.0.lock();
         progress.dead = true;
         progress.in_flight = None;
+        drop(progress);
+        self.0.set_window(MainWindow::NotAttached);
     }
 }
 
@@ -268,7 +286,11 @@ type Work = Box<dyn FnOnce(&mut Worker, &Ticket<'_>) + Send>;
 struct Job {
     seq: u64,
     member: String,
+    /// Set when the caller gives up: before the job starts, it never runs; while it runs, the
+    /// message filter stops retrying.
     cancelled: Arc<AtomicBool>,
+    /// When the message filter must stop retrying (see [`RetryPolicy::retry_deadline`]).
+    deadline: Option<Instant>,
     work: Work,
 }
 
@@ -277,6 +299,29 @@ pub(crate) struct Worker {
     connector: Box<dyn Connector>,
     root: Option<IDispatch>,
     pub(crate) table: HandleTable<IDispatch>,
+    state: Arc<State>,
+}
+
+/// Reads the root object's `hWnd` once, with a retry budget of its own inside the request's.
+/// Only a disconnect is an error; anything else leaves the window unknown.
+fn read_main_window(root: &IDispatch) -> Result<MainWindow, AutomationError> {
+    let _scope = CallScope::narrow(WINDOW_READ_BUDGET);
+    let outcome = invoke::dispid(root, "hWnd", Access::Get, 0)
+        .and_then(|id| invoke::invoke(root, id, "hWnd", Access::Get, Vec::new(), None));
+    let result = match outcome {
+        Ok(result) => result,
+        Err(AutomationError::MemberNotFound { .. }) => return Ok(MainWindow::NotExposed),
+        Err(e @ AutomationError::Disconnected { .. }) => return Err(e),
+        Err(_) => return Ok(MainWindow::NotRead),
+    };
+    match variant::from_variant(result.get(), &mut Budget::new(), "the result of hWnd") {
+        // Window handles are 32-bit significant and travel as `VT_I4` (sign-extended back).
+        Ok(Raw::Plain(Value::Int(raw))) => {
+            Ok(isize::try_from(raw).map_or(MainWindow::NotAWindow, window::identify))
+        }
+        Err(e @ AutomationError::Disconnected { .. }) => Err(e),
+        _ => Ok(MainWindow::NotRead),
+    }
 }
 
 impl Worker {
@@ -296,6 +341,14 @@ impl Worker {
         let root = self.connector.connect()?;
         self.table.new_epoch();
         self.root = Some(root.clone());
+        match read_main_window(&root) {
+            Ok(window) => self.state.set_window(window),
+            Err(e) => {
+                drop(root);
+                self.disconnect();
+                return Err(e);
+            }
+        }
         Ok(root)
     }
 
@@ -310,6 +363,7 @@ impl Worker {
     fn disconnect(&mut self) {
         self.table.new_epoch();
         self.root = None;
+        self.state.set_window(MainWindow::NotAttached);
     }
 
     /// Notes a disconnect in `result` before passing it on.
@@ -374,6 +428,7 @@ impl Worker {
     }
 
     fn run_job(&mut self, job: Job, state: &State) {
+        let started = Instant::now();
         {
             let mut progress = state.lock();
             if job.cancelled.load(Ordering::Relaxed) {
@@ -382,12 +437,14 @@ impl Worker {
             progress.in_flight = Some(InFlight {
                 seq: job.seq,
                 member: job.member,
-                started: Instant::now(),
+                started,
                 abandoned: false,
                 claimed: false,
             });
         }
         let ticket = Ticket { state, seq: job.seq };
+        // Tells the message filter this request's retry budget and whether its caller left.
+        let _scope = CallScope::enter(started, job.deadline, Arc::clone(&job.cancelled));
         (job.work)(self, &ticket);
     }
 }
@@ -395,7 +452,7 @@ impl Worker {
 /// The worker thread's body.
 fn run(
     rx: &Receiver<Job>,
-    state: &State,
+    state: &Arc<State>,
     connector: Box<dyn Connector>,
     (session, max_handles): (u32, usize),
     ready: &SyncSender<Result<(), AutomationError>>,
@@ -416,10 +473,21 @@ fn run(
     // SAFETY: `msg` is a live local. With `PM_NOREMOVE` this only makes sure the thread has its
     // message queue before any caller can wake it.
     let _ = unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_NOREMOVE) };
-    // Seam for the message filter (issue #32): `CoRegisterMessageFilter` belongs here, after the
-    // apartment exists and before the first call, and is revoked before `_apartment` drops.
+    // The busy-retry filter (`filter.rs`): registered once the apartment exists and before the
+    // first call; declared after `_apartment`, so it is revoked (the previous filter restored)
+    // before the apartment is left, on every exit path, unwinding included.
+    let _filter = match FilterRegistration::register(&MessageFilter::create()) {
+        Ok(registration) => registration,
+        Err(source) => {
+            let _ = ready.send(Err(AutomationError::WorkerStart {
+                context: "CoRegisterMessageFilter".to_owned(),
+                source: StartCause::Com(source),
+            }));
+            return;
+        }
+    };
     let table = HandleTable::new(session, max_handles);
-    let mut worker = Worker { connector, root: None, table };
+    let mut worker = Worker { connector, root: None, table, state: Arc::clone(state) };
     if ready.send(Ok(())).is_err() {
         return;
     }
@@ -543,7 +611,11 @@ impl Session {
             context: "CreateEventW".to_owned(),
             source: StartCause::Com(source),
         })?;
-        let state = Arc::new(State { wake, progress: Mutex::new(Progress::default()) });
+        let state = Arc::new(State {
+            wake,
+            progress: Mutex::new(Progress::default()),
+            window: Mutex::new(MainWindow::NotAttached),
+        });
         let capacity = options.queue_capacity.clamp(1, MAX_QUEUE_CAPACITY);
         let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -625,6 +697,9 @@ impl Session {
             progress.next_seq = progress.next_seq.wrapping_add(1);
             progress.next_seq
         };
+        // The retry budget ends a margin before this caller stops waiting, so a busy server is
+        // reported to it as `ServerBusy` rather than a `Timeout`; it is never added to the timeout.
+        let deadline = RetryPolicy::retry_deadline(Instant::now(), self.timeout);
         let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<R, AutomationError>>(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_state = Arc::clone(state);
@@ -632,6 +707,7 @@ impl Session {
             seq,
             member: member.to_owned(),
             cancelled: Arc::clone(&cancelled),
+            deadline,
             work: Box::new(move |worker, ticket| {
                 let result = work(worker, ticket);
                 let mut progress = worker_state.lock();
@@ -666,6 +742,8 @@ impl Session {
                     }
                     Some(f) if f.seq == seq => {
                         f.abandoned = true;
+                        // Stops the message filter retrying for nobody.
+                        cancelled.store(true, Ordering::Relaxed);
                         Err(AutomationError::Timeout {
                             member: member.to_owned(),
                             waited: self.timeout,
@@ -824,5 +902,17 @@ impl Session {
     /// Only the worker errors.
     pub fn status(&self) -> Result<Status, AutomationError> {
         self.submit("status", |worker, _| Ok(worker.status()))
+    }
+
+    /// Whether the server's main window is waiting on a modal dialog, disabled, not responding,
+    /// or free. Never waits for the worker: it probes, on the calling thread, the window the
+    /// worker read from the root's `hWnd` property at the last attach, so it answers while a call
+    /// is stuck, for example after [`AutomationError::Timeout`], [`AutomationError::Busy`] or
+    /// [`AutomationError::ServerBusy`]. It only reads window-manager state and sends no window a
+    /// message. Before an attach, after a disconnect, or when the root has no usable `hWnd`, the
+    /// answer is [`DialogState::Unknown`].
+    #[must_use]
+    pub fn dialog_state(&self) -> DialogState {
+        self.shared.state.window().dialog_state()
     }
 }

@@ -96,9 +96,13 @@ mod value;
 #[allow(unsafe_code)]
 mod connect;
 #[allow(unsafe_code)]
+mod filter;
+#[allow(unsafe_code)]
 mod invoke;
 #[allow(unsafe_code)]
 mod variant;
+#[allow(unsafe_code)]
+mod window;
 #[allow(unsafe_code)]
 mod worker;
 
@@ -108,12 +112,14 @@ mod tests;
 
 pub use connect::{ActiveObject, Connector, MAX_PROG_ID_LEN, SOLID_EDGE_PROG_ID};
 pub use error::{Access, AutomationError, StartCause};
+pub use filter::{MAX_REPLY_MARGIN, RETRY_MAX_DELAY, RETRY_MIN_DELAY};
 pub use handles::DEFAULT_MAX_HANDLES;
 pub use invoke::{MAX_ARGUMENTS, MAX_INFO_UNITS, MAX_NAME_LEN};
 pub use value::{
     CivilDateTime, Currency, Decimal, Handle, HandleParseError, MISSING_SCODE, OleDate, Value,
 };
 pub use variant::{MAX_ARRAY_ELEMENTS, MAX_STRING_UNITS, MAX_TOTAL_STRING_UNITS};
+pub use window::{DialogState, MAX_CLASS_UNITS, MAX_TITLE_UNITS, WhyUnknown};
 pub use worker::{
     DEFAULT_CALL_TIMEOUT, DEFAULT_QUEUE_CAPACITY, DEFAULT_SHUTDOWN_TIMEOUT, MAX_QUEUE_CAPACITY,
     Session, SessionOptions, Status, Target,
