@@ -4,6 +4,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-17
+
 ### Added
 
 - Repository scaffold: Cargo workspace with placeholder crates `se-index`, `se-com` and `solidedge-mcp`, workspace lints, pinned toolchain, `MIT OR Apache-2.0` licence files.
@@ -43,4 +45,5 @@ All notable changes to this project are documented in this file. The format is b
 - After a label-driven merge, a workflow closes the issues the pull request names; the bot merge leaves them open by itself.
 - The project is Windows only: CI no longer builds or tests on Linux. `se-index` and `solidedge-mcp` stop with a `compile_error!` on other platforms and carry no other-platform code or tests: `SdkError::Unsupported` and `BuildError::TypeLibrariesNeedWindows` are gone, `paths::data_dir` and `paths::default_index_path` lose their `windows` parameter (the per-user data folder is `%LOCALAPPDATA%\solidedge-mcp-rs` only, no `XDG_DATA_HOME` / `HOME` fallback), and the Unix-only pipe, permission and link tests are removed.
 
-[Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/commits/develop
+[Unreleased]: https://github.com/Lipian-Labs/solidedge-mcp-rs/compare/v0.1.0...develop
+[0.1.0]: https://github.com/Lipian-Labs/solidedge-mcp-rs/releases/tag/v0.1.0
