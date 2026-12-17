@@ -209,6 +209,20 @@ mod support {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
 
+        fn cut_extrude(
+            &self,
+            _: &solidedge_mcp::backend::CutExtrudeSpec,
+        ) -> Result<solidedge_mcp::backend::CutDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn cut_revolve(
+            &self,
+            _: &solidedge_mcp::backend::CutRevolveSpec,
+        ) -> Result<solidedge_mcp::backend::CutDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
         fn view(
             &self,
             _: &solidedge_mcp::backend::ViewSpec,

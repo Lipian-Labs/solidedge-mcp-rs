@@ -40,8 +40,8 @@ pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
 pub use modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, NewPart, Point, Registered, RevolveSpec, Side,
-    SketchDone, SketchId, SketchSpec, Units,
+    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
+    NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
@@ -587,6 +587,22 @@ pub trait Backend: Send + Sync + fmt::Debug {
     ///
     /// As [`Backend::sketch`].
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError>;
+
+    /// An extruded cutout (finite or through all) from a registered sketch into the part's
+    /// body, with the body's volume read before and after. A cut that misses is still added.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet.
+    fn cut_extrude(&self, spec: &CutExtrudeSpec) -> Result<CutDone, BackendError>;
+
+    /// A finite revolved cutout from a registered sketch with an axis, as
+    /// [`Backend::cut_extrude`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::cut_extrude`].
+    fn cut_revolve(&self, spec: &CutRevolveSpec) -> Result<CutDone, BackendError>;
 
     /// Show a registered document from the named view of `spec`, fit the model in its window,
     /// and return the window as a PNG picture. Changes what the window shows, never the model.
