@@ -106,10 +106,7 @@ mod support {
         let status = done.feature.feature.as_ref().and_then(|f| f.status);
         println!(
             "  {}, status {status:?}, volume {:?} -> {:?} m^3, shells {:?}",
-            done.feature.method,
-            done.volume_before,
-            done.feature.volume,
-            done.feature.shells
+            done.feature.method, done.volume_before, done.feature.volume, done.feature.shells
         );
         assert_eq!(status, Some(FeatureStatus::Ok), "{label}");
         assert_eq!(done.removed_material(), Some(true), "{label}");

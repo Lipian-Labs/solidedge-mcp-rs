@@ -145,11 +145,8 @@ pub fn cut_text(what: &str, document: DocId, done: &CutDone) -> Result<String, S
     let removed = done.removed_material();
     match (done.removed(), removed) {
         (Some(r), Some(true)) => {
-            let _ = writeln!(
-                out,
-                "Volume removed: {r:.6e} m^3 ({:.6} in^3).",
-                r * CUBIC_INCHES_PER_M3
-            );
+            let _ =
+                writeln!(out, "Volume removed: {r:.6e} m^3 ({:.6} in^3).", r * CUBIC_INCHES_PER_M3);
         }
         (_, Some(false)) => {
             ok = false;

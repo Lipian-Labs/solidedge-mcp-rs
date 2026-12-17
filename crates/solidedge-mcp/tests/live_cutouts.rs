@@ -389,19 +389,20 @@ async fn depths_arrive_in_metres_and_angles_in_radians() {
     let turn = json!({"document": "doc-1", "sketch": "sketch-1", "angle_deg": 360,
                       "side": "left"});
     answer(&client, ("se_cut_revolve", turn), false).await;
-    let s = backend.0.lock().unwrap();
-    assert_eq!(s.calls, ["cut_extrude", "cut_extrude", "cut_revolve"]);
-    let CutExtent::Finite(depth) = s.extrudes[0].extent else { panic!("{:?}", s.extrudes[0]) };
-    assert!((depth - 0.0127).abs() < 1e-12, "{depth}");
-    assert_eq!((s.extrudes[0].sketch, s.extrudes[0].side), (SketchId(2), Side::Symmetric));
-    assert_eq!((s.extrudes[1].extent, s.extrudes[1].side), (CutExtent::ThroughAll, Side::Left));
-    let revolve = s.revolves[0];
-    assert_eq!(
-        (revolve.document, revolve.sketch, revolve.side),
-        (DocId(1), SketchId(1), Side::Left)
-    );
-    assert!((revolve.angle - TAU).abs() < 1e-12, "{}", revolve.angle);
-    drop(s);
+    {
+        let s = backend.0.lock().unwrap();
+        assert_eq!(s.calls, ["cut_extrude", "cut_extrude", "cut_revolve"]);
+        let CutExtent::Finite(depth) = s.extrudes[0].extent else { panic!("{:?}", s.extrudes[0]) };
+        assert!((depth - 0.0127).abs() < 1e-12, "{depth}");
+        assert_eq!((s.extrudes[0].sketch, s.extrudes[0].side), (SketchId(2), Side::Symmetric));
+        assert_eq!((s.extrudes[1].extent, s.extrudes[1].side), (CutExtent::ThroughAll, Side::Left));
+        let revolve = s.revolves[0];
+        assert_eq!(
+            (revolve.document, revolve.sketch, revolve.side),
+            (DocId(1), SketchId(1), Side::Left)
+        );
+        assert!((revolve.angle - TAU).abs() < 1e-12, "{}", revolve.angle);
+    }
     client.cancel().await.unwrap();
 }
 
