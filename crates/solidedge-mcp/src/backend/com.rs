@@ -148,9 +148,12 @@ pub struct ComBackend {
     session: Mutex<Option<Session>>,
     /// Held for a whole call.
     calls: Mutex<CallState>,
-    /// The documents and sketches the modeling tools created; taken while `calls` is held,
-    /// or alone and briefly to answer what it holds.
+    /// The documents and sketches the modeling tools created; taken only while `calls` is
+    /// held, for as long as a modeling call runs.
     registry: Mutex<modeling::Registry>,
+    /// What `registry` held after the last call that could change it. Only ever locked to copy
+    /// it, so asking never waits for a running call (the server asks on its runtime thread).
+    registered: Mutex<Registered>,
 }
 
 impl ComBackend {
@@ -171,6 +174,7 @@ impl ComBackend {
             session: Mutex::default(),
             calls: Mutex::default(),
             registry: Mutex::default(),
+            registered: Mutex::default(),
         }
     }
 
@@ -239,6 +243,7 @@ impl ComBackend {
         if matches!(result, Err(BackendError::Disconnected { .. })) {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             modeling::forget_all(&session, &mut registry, leftover);
+            self.publish(&registry);
         }
         result
     }
@@ -254,7 +259,14 @@ impl ComBackend {
         let CallState { leftover, item } = &mut *calls;
         retry_releases(&session, leftover);
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        modeling::run(&session, leftover, item, &mut registry, act)
+        let result = modeling::run(&session, leftover, item, &mut registry, act);
+        self.publish(&registry);
+        result
+    }
+
+    /// Let [`Backend::modeling_registry`] answer what `registry` holds now.
+    fn publish(&self, registry: &modeling::Registry) {
+        *self.registered.lock().unwrap_or_else(PoisonError::into_inner) = registry.view();
     }
 }
 
@@ -354,7 +366,7 @@ impl Backend for ComBackend {
     }
 
     fn modeling_registry(&self) -> Registered {
-        self.registry.lock().unwrap_or_else(PoisonError::into_inner).view()
+        self.registered.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn part_new(&self) -> Result<NewPart, BackendError> {

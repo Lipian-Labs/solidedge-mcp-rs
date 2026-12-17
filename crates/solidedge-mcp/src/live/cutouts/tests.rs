@@ -134,9 +134,11 @@ fn a_missed_or_failed_cut_is_an_error_that_says_to_try_the_other_side() {
 }
 
 #[test]
-fn an_unknown_volume_is_said_and_does_not_fail_an_ok_cut() {
+fn an_unknown_volume_is_an_error_that_says_the_cut_was_added() {
     let mut cut = done(FeatureStatus::Ok, 2.0e-5, 1.5e-5);
     cut.volume_before = None;
-    let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();
-    assert!(text.contains("Volume removed: unknown"), "{text}");
+    let err = cut_text("Extruded cutout", DocId(1), &cut).unwrap_err();
+    assert!(err.contains("Volume removed: unknown"), "{err}");
+    assert!(err.contains("The cutout was added; check it with se_features"), "{err}");
+    assert!(!err.contains("try the other `side`"), "{err}");
 }

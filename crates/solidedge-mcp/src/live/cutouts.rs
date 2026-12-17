@@ -2,7 +2,8 @@
 //! The cutout tools' arguments, checks and text: `se_cut_extrude` and `se_cut_revolve`
 //! (offered only in `full` mode). They follow the protrusion tools of [`super::modeling`]: the
 //! server calls the `prepare_*` functions first (a dry run stops after them) and renders the
-//! backend's answer with [`cut_text`], which is an error when the cut removed nothing.
+//! backend's answer with [`cut_text`], which is an error when the cut removed nothing or is not
+//! confirmed.
 
 use std::fmt::Write as _;
 
@@ -125,7 +126,7 @@ pub fn cut_revolve_dry_run(spec: &CutRevolveSpec, angle_deg: f64) -> String {
 
 /// `se_cut_extrude` / `se_cut_revolve`'s text: the feature as the protrusions report it, the
 /// volume before and the volume removed. An error when the feature is not OK or no new entry
-/// appeared (as for a protrusion), or when the volume did not go down.
+/// appeared (as for a protrusion), or when the volume did not go down or could not be read.
 ///
 /// # Errors
 ///
@@ -152,7 +153,14 @@ pub fn cut_text(what: &str, document: DocId, done: &CutDone) -> Result<String, S
             ok = false;
             out.push_str("Volume removed: none; the body's volume did not go down.\n");
         }
-        _ => out.push_str("Volume removed: unknown (a volume could not be read).\n"),
+        _ => {
+            ok = false;
+            out.push_str(
+                "Volume removed: unknown (a volume could not be read), so the cut is not \
+                 confirmed. The cutout was added; check it with se_features and se_view before \
+                 cutting again.\n",
+            );
+        }
     }
     let status = done.feature.feature.as_ref().and_then(|f| f.status);
     if removed == Some(false) || status == Some(FeatureStatus::Failed) {
