@@ -302,7 +302,11 @@ try {
     $installedHere[$A.ProductCode] = $true
     Check 'msiexec exit code 0' ($r.ExitCode -eq 0) "$($r.ExitCode)"
     $log = Get-Content -LiteralPath $r.Log
-    Check 'Windows Installer: dual mode package, per-user mode, no elevation required' (@($log | Select-String -SimpleMatch 'MSI_LUA: Package is a dual mode package and is being installed in Per-User mode. No elevation is required.').Count -ge 1)
+    if (-not (Test-Elevated)) {
+        # The line records Windows Installer's no-elevation decision; checked only when not elevated
+        # (on a CI runner the process is elevated already and the line may not be written).
+        Check 'Windows Installer: dual mode package, per-user mode, no elevation required' (@($log | Select-String -SimpleMatch 'MSI_LUA: Package is a dual mode package and is being installed in Per-User mode. No elevation is required.').Count -ge 1)
+    }
     $pf64 = @($log | Select-String -Pattern '^Property\(S\): ProgramFiles64Folder = (.*)$' | ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() }) | Select-Object -Last 1
     $expectedPf = (Join-Path $env:LOCALAPPDATA 'Programs') + '\'
     Check 'per-user context resolves ProgramFiles64Folder to %LOCALAPPDATA%\Programs' ($pf64 -ieq $expectedPf) $pf64
