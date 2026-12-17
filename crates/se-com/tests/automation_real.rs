@@ -3,8 +3,8 @@
 //!
 //! `cargo test -p se-com --test automation_real -- --ignored --nocapture`
 //!
-//! It never starts Solid Edge and only reads: the application's `Version` and `Visible`
-//! properties, its `Documents` collection and that collection's `Count`. No method is called and
+//! It never starts Solid Edge and only reads: the application's `Name` and `Version` properties,
+//! its `Documents` collection and that collection's `Count`. No method is called and
 //! nothing about the documents is read or printed but their number. Each read has a 10 s timeout;
 //! on a timeout or a busy server the test stops at once without retrying, since the user may have
 //! a dialog open. When Solid Edge is not running it says so and passes.
@@ -49,10 +49,10 @@ fn attach_to_the_running_solid_edge() {
         Err(e) => panic!("attach failed after {} us: {e}", took.as_micros()),
         Ok(_) => println!("Solid Edge: attached ({} us)", took.as_micros()),
     }
+    let name = read("Name", &|| session.get(Target::Root, "Name", &[]));
+    println!("  name: {name:?}");
     let version = read("Version", &|| session.get(Target::Root, "Version", &[]));
     println!("  version: {version:?}");
-    let visible = read("Visible", &|| session.get(Target::Root, "Visible", &[]));
-    println!("  visible: {visible:?}");
     let documents = read("Documents", &|| session.get(Target::Root, "Documents", &[]));
     let Some(documents) = documents.as_handle() else {
         panic!("Documents is not an object: {documents:?}");

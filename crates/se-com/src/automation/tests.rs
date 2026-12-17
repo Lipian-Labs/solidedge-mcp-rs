@@ -848,10 +848,23 @@ fn share_root(session: &Session) -> u32 {
         .unwrap()
 }
 
+/// The other side of a marshaled call: `ready` fires once the proxy is unmarshaled, the thread
+/// then waits for `go`, fires `calling` right before its first COM call through the proxy, and
+/// sends the result on `result`.
+struct Caller {
+    ready: Receiver<()>,
+    go: SyncSender<()>,
+    calling: Receiver<()>,
+    result: Receiver<Value>,
+}
+
 /// From another thread (its own STA), calls `Count` on the worker's root through a marshaled
-/// proxy and reports the result.
-fn count_from_another_apartment(cookie: u32) -> Receiver<Value> {
-    let (tx, rx) = mpsc::sync_channel(1);
+/// proxy once told to go.
+fn count_from_another_apartment(cookie: u32) -> Caller {
+    let (ready_tx, ready) = mpsc::sync_channel(1);
+    let (go, go_rx) = mpsc::sync_channel::<()>(1);
+    let (calling_tx, calling) = mpsc::sync_channel(1);
+    let (tx, result) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let _apartment = ComApartment::enter().unwrap();
         let mut raw = std::ptr::null_mut();
@@ -860,13 +873,16 @@ fn count_from_another_apartment(cookie: u32) -> Receiver<Value> {
             .unwrap();
         // SAFETY: `raw` is the non-null interface the call just returned, owned from here on.
         let proxy = unsafe { IDispatch::from_raw(raw) };
+        ready_tx.send(()).unwrap();
+        go_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        calling_tx.send(()).unwrap();
         let id = invoke::dispid(&proxy, "Count", Access::Get, 0).unwrap();
         let result = invoke::invoke(&proxy, id, "Count", Access::Get, Vec::new(), None).unwrap();
         let converted = variant::from_variant(result.get(), &mut Budget::new(), "Count");
         let Ok(Raw::Plain(value)) = converted else { panic!("not a plain value") };
         let _ = tx.send(value);
     });
-    rx
+    Caller { ready, go, calling, result }
 }
 
 fn revoke(session: &Session, cookie: u32) {
@@ -885,33 +901,44 @@ fn idle_worker_serves_marshaled_calls() {
     let dict = dictionary();
     dict.call(Target::Root, "Add", &[s("x"), Value::Int(1)]).unwrap();
     let cookie = share_root(&dict);
-    let count = count_from_another_apartment(cookie).recv_timeout(Duration::from_secs(20));
-    assert_eq!(count, Ok(Value::Int(1)));
+    let caller = count_from_another_apartment(cookie);
+    caller.ready.recv_timeout(Duration::from_secs(20)).unwrap();
+    caller.go.send(()).unwrap();
+    assert_eq!(caller.result.recv_timeout(Duration::from_secs(20)), Ok(Value::Int(1)));
     revoke(&dict, cookie);
 }
 
 /// The control: while the worker blocks without pumping (here a job waiting on a channel), the
 /// same marshaled call cannot get in; it completes once the worker is back in its pumping wait.
+/// The check starts only once the worker is inside the blocking job and the other thread is
+/// about to make its call, so it cannot pass by checking too early.
 #[test]
 fn a_worker_that_does_not_pump_stalls_marshaled_calls() {
     let dict = dictionary();
     let cookie = share_root(&dict);
+    let caller = count_from_another_apartment(cookie);
+    caller.ready.recv_timeout(Duration::from_secs(20)).expect("no proxy");
+    let (entered_tx, entered_rx) = mpsc::sync_channel::<()>(1);
     let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
     let blocker = dict.clone();
     let blocked = std::thread::spawn(move || {
         blocker.submit("block", move |_, _| {
+            let _ = entered_tx.send(());
             let _ = release_rx.recv_timeout(Duration::from_secs(30));
             Ok(())
         })
     });
-    let result = count_from_another_apartment(cookie);
-    assert!(
-        result.recv_timeout(Duration::from_millis(500)).is_err(),
-        "the call got in although the worker did not pump"
-    );
+    entered_rx.recv_timeout(Duration::from_secs(10)).expect("the worker never entered the job");
+    caller.go.send(()).unwrap();
+    caller.calling.recv_timeout(Duration::from_secs(10)).expect("the call was never made");
+    match caller.result.recv_timeout(Duration::from_millis(500)) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the calling thread failed"),
+        Ok(value) => panic!("the call got in although the worker did not pump: {value:?}"),
+    }
     release_tx.send(()).unwrap();
     blocked.join().unwrap().unwrap();
-    assert_eq!(result.recv_timeout(Duration::from_secs(20)), Ok(Value::Int(0)));
+    assert_eq!(caller.result.recv_timeout(Duration::from_secs(20)), Ok(Value::Int(0)));
     revoke(&dict, cookie);
 }
 
