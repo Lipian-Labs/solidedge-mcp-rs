@@ -41,7 +41,7 @@ use se_index::help::{
 };
 use se_index::idl::{Library, ParseOptions, parse_idl_file};
 use se_index::sdk::{
-    CACHE_MARKER, PartStatus, SampleRootKind, SdkError, SdkPart, SdkSource, SdkStatus, cache_key,
+    PartStatus, SampleRootKind, SdkError, SdkPart, SdkSource, SdkStatus, cached_decompile,
     contents_file, decompile_help, sample_roots,
 };
 
@@ -497,8 +497,7 @@ fn resolve_sdk(
     if let Some(chm) = status.path(SdkPart::HelpFile) {
         match &plan.help_cache {
             Some(cache) => {
-                let cached =
-                    cache_key(chm).is_ok_and(|key| cache.join(key).join(CACHE_MARKER).is_file());
+                let cached = cached_decompile(chm, cache).is_some();
                 progress(if cached {
                     "using the decompiled help from the cache"
                 } else {
@@ -582,6 +581,17 @@ fn decompile_failure(err: &SdkError, cache: &Path) -> String {
              `solidedge-mcp index build` again.",
             cache.display()
         ),
+        SdkError::IncompleteDecompile { path_limit: true, .. } => format!(
+            "The help cache folder {} has too long a path for hh.exe: set SE_MCP_HELP_CACHE to a \
+             folder with a short path (for example C:\\se-help) and run `solidedge-mcp index \
+             build` again.",
+            cache.display()
+        ),
+        SdkError::IncompleteDecompile { .. } => {
+            "Nothing was cached; run `solidedge-mcp index build` again, and if it keeps failing, \
+             replace the help file with `solidedge-mcp sdk install --replace <SDK archive>`."
+                .to_owned()
+        }
         _ => "The help file may be damaged: replace it with `solidedge-mcp sdk install --replace \
               <SDK archive>` and run `solidedge-mcp index build` again."
             .to_owned(),
@@ -934,8 +944,19 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
         }
     }
     lines.push(format!("Index: {} ({})", summary.index.display(), human_size(summary.index_bytes)));
-    lines.push(format!("Time: {:.1?}", summary.elapsed));
+    lines.push(format!("Time: {}", ascii_duration(summary.elapsed)));
     lines
+}
+
+/// A duration as `<n> ms` below a second, else `<n.n> s`: ASCII only, unlike `Duration`'s
+/// `Debug` (which writes `µs`), because Windows consoles are often not UTF-8.
+#[must_use]
+pub fn ascii_duration(elapsed: Duration) -> String {
+    if elapsed < Duration::from_secs(1) {
+        format!("{} ms", elapsed.as_millis())
+    } else {
+        format!("{:.1} s", elapsed.as_secs_f64())
+    }
 }
 
 fn part_words(part: SdkPart, sdk: &SdkSummary) -> String {
@@ -1044,6 +1065,13 @@ pub fn stats_lines(path: &Path, size: u64, stats: &IndexStats) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_are_ascii() {
+        assert_eq!(ascii_duration(Duration::from_micros(250)), "0 ms");
+        assert_eq!(ascii_duration(Duration::from_millis(26)), "26 ms");
+        assert_eq!(ascii_duration(Duration::from_millis(62_340)), "62.3 s");
+    }
 
     #[test]
     fn rfc3339_dates() {

@@ -92,9 +92,69 @@ pub fn put(root: &Path, rel: &str, text: &[u8]) {
     fs::write(path, text).unwrap();
 }
 
-/// A help file stand-in: the compiled-help magic followed by invented text.
+/// An `ENCINT`: 7 bits per byte, most significant group first.
+fn encint(mut value: u64) -> Vec<u8> {
+    let mut groups = vec![(value & 0x7F) as u8];
+    value >>= 7;
+    while value > 0 {
+        groups.push((value & 0x7F) as u8 | 0x80);
+        value >>= 7;
+    }
+    groups.reverse();
+    groups
+}
+
+/// A minimal compiled help file whose directory lists `names`, one 4096-byte listing chunk.
+/// Nothing else is in it: only the directory is ever read (the decompiler is a stand-in).
+#[allow(clippy::arithmetic_side_effects)]
+pub fn chm_listing(names: &[String]) -> Vec<u8> {
+    const CHUNK: usize = 4096;
+    let mut entries = Vec::new();
+    for name in names {
+        entries.extend(encint(name.len() as u64));
+        entries.extend_from_slice(name.as_bytes());
+        entries.extend([0u8, 0, 0]);
+    }
+    assert!(20 + entries.len() <= CHUNK, "too many names for one chunk");
+    let mut chunk = b"PMGL".to_vec();
+    chunk.extend_from_slice(&((CHUNK - 20 - entries.len()) as u32).to_le_bytes());
+    chunk.extend_from_slice(&0u32.to_le_bytes());
+    chunk.extend_from_slice(&(-1i32).to_le_bytes());
+    chunk.extend_from_slice(&(-1i32).to_le_bytes());
+    chunk.extend(entries);
+    chunk.resize(CHUNK, 0);
+    let mut itsp = b"ITSP".to_vec();
+    itsp.extend_from_slice(&1u32.to_le_bytes());
+    itsp.extend_from_slice(&84u32.to_le_bytes());
+    itsp.resize(16, 0);
+    itsp.extend_from_slice(&(CHUNK as u32).to_le_bytes());
+    itsp.resize(44, 0);
+    itsp.extend_from_slice(&1u32.to_le_bytes());
+    itsp.resize(84, 0);
+    itsp.extend(chunk);
+    let mut file = b"ITSF".to_vec();
+    file.extend_from_slice(&3u32.to_le_bytes());
+    file.extend_from_slice(&96u32.to_le_bytes());
+    file.resize(72, 0);
+    file.extend_from_slice(&96u64.to_le_bytes());
+    file.extend_from_slice(&(itsp.len() as u64).to_le_bytes());
+    file.resize(96, 0);
+    file.extend(itsp);
+    file
+}
+
+/// A help file stand-in whose directory lists the fixture help pages and contents file, which
+/// [`fixture_decompiler`] writes.
 pub fn fake_chm() -> Vec<u8> {
-    b"ITSF invented help file stand-in".to_vec()
+    let mut names: Vec<String> = fs::read_dir(fixtures().join("help"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| format!("/{}", e.file_name().to_string_lossy()))
+        .collect();
+    names.sort();
+    names.insert(0, "/".to_owned());
+    chm_listing(&names)
 }
 
 /// Invented sample programs: three projects in C#, classic Visual Basic and C++.

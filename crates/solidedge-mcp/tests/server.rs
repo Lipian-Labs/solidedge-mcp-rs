@@ -603,6 +603,9 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
 
     // The status shows the home and the part names, no other path.
     let text = ok(&client, "se_sdk_status", json!({})).await;
+    let with_path: Vec<&str> =
+        text.lines().filter(|l| l.contains(dir.to_str().unwrap()) || l.contains(":\\")).collect();
+    assert_eq!(with_path, [format!("SDK home: {} (the per-user SDK folder)", user.display())]);
     assert_eq!(
         text,
         format!(

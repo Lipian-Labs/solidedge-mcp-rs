@@ -494,3 +494,66 @@ fn install_falls_back_to_the_per_user_folder_and_says_why() {
     );
     assert!(named.join("API_Samples").is_dir());
 }
+
+#[test]
+fn a_short_decompile_is_not_cached_and_the_build_says_so() {
+    let p = Place::new("sdk-build-short");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), true, true, false, false);
+    let index = p.dir.join("index.db");
+    let calls = Cell::new(0u32);
+    // Leaves out one page the help file lists, every time.
+    let short = |chm: &Path, cache: &Path| -> Result<PathBuf, SdkError> {
+        decompile_help_with(chm, cache, |_, out| {
+            calls.set(calls.get() + 1);
+            fixture_help_into(out);
+            fs::remove_file(out.join("FixtureLib~Widget~Spin.html")).unwrap();
+            Ok(())
+        })
+    };
+    let hooks = Hooks { decompile: &short, writable: None };
+    let args = ["index", "build", "--idl", s(&src.idl), "--index", s(&index)];
+    let ran = run_in(&args, &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert_eq!(calls.get(), 3, "tried once and retried twice");
+    let chm = p.sdk().join("sesdk.chm");
+    assert!(
+        ran.out.contains(&format!(
+            "Help pages were not added: decompiling {} wrote only 9 of the 10 pages it lists, \
+             also when tried again. Nothing was cached; run `solidedge-mcp index build` again, \
+             and if it keeps failing, replace the help file with `solidedge-mcp sdk install \
+             --replace <SDK archive>`.\n",
+            chm.display()
+        )),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("SDK parts used: API_Samples\n"), "{}", ran.out);
+    // Nothing cached: the next build decompiles again (and now completely).
+    let cache = p.data.join("solidedge-mcp-rs").join("help-cache");
+    let folders = fs::read_dir(&cache).unwrap().filter(|e| e.as_ref().unwrap().path().is_dir());
+    assert_eq!(folders.count(), 0);
+    let ran = run_in(&args, &p.vars(), support::hooks());
+    assert!(ran.err.contains("the first run takes about a minute"), "{}", ran.err);
+    assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+    assert!(ran.out.is_ascii() && ran.err.is_ascii(), "{}{}", ran.out, ran.err);
+}
+
+#[test]
+fn console_output_is_ascii() {
+    let p = Place::new("sdk-ascii");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), true, true, false, true);
+    let index = p.dir.join("index.db");
+    for args in [
+        vec!["sdk", "status"],
+        vec!["index", "build", "--idl", s(&src.idl), "--index", s(&index)],
+        vec!["index", "stats", "--index", s(&index)],
+        vec!["sdk", "install", s(&p.dir.join("missing.zip"))],
+        vec!["--help"],
+    ] {
+        let ran = run_in(&args, &p.vars(), hooks());
+        assert!(ran.out.is_ascii(), "{args:?}: {}", ran.out);
+        assert!(ran.err.is_ascii(), "{args:?}: {}", ran.err);
+    }
+}

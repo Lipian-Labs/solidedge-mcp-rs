@@ -22,7 +22,7 @@ use std::time::Instant;
 use se_index::help::{PageOutcome, list_pages, read_page, read_sample_programs, read_toc};
 use se_index::sdk::{
     CACHE_MARKER, InstallOptions, SdkHome, SdkPart, SourceKind, contents_file, decompile_help,
-    identify_source, install_sources, sample_roots,
+    identify_source, install_sources, listed_pages, sample_roots,
 };
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
@@ -113,6 +113,33 @@ fn real_help_file_decompiles_and_parses() {
     assert_eq!(again, out);
 
     let pages = list_pages(&out).unwrap();
+    // A second decompile into another cache root, after the first: the same pages, and every
+    // page the help file's directory lists.
+    let other = scratch("help cache 2");
+    let started = Instant::now();
+    let out2 = decompile_help(&chm, &other).unwrap();
+    let third = started.elapsed();
+    let pages2 = list_pages(&out2).unwrap();
+    let listed = listed_pages(&chm).unwrap().len();
+    println!(
+        "pages listed by the help file's directory: {listed}; first decompile {}, second \
+         decompile (other cache root, {third:.2?}) {}",
+        pages.len(),
+        pages2.len()
+    );
+    assert_eq!(pages.len(), pages2.len());
+    let html = |dir: &Path| {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".html") || name.ends_with(".htm")
+            })
+            .count()
+    };
+    assert_eq!(html(&out), listed);
+    assert_eq!(html(&out2), listed);
+    fs::remove_dir_all(&other).unwrap();
     let toc_path = contents_file(&out).expect("no contents file");
     let toc = read_toc(&toc_path).unwrap();
     let started = Instant::now();

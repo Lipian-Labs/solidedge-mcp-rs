@@ -327,7 +327,8 @@ mod decompile {
 
     use se_index::help::{list_pages, read_toc};
     use se_index::sdk::{
-        CACHE_MARKER, SdkError, cache_key, contents_file, decompile_help, decompile_help_with,
+        CACHE_FORMAT, CACHE_MARKER, DECOMPILE_RETRIES, SdkError, cache_key, cached_decompile,
+        contents_file, decompile_help, decompile_help_with, listed_files, listed_pages,
     };
 
     #[cfg(unix)]
@@ -335,7 +336,7 @@ mod decompile {
     use super::support::{put, scratch};
 
     /// A stand-in decompiler: writes two invented pages and a contents file into `out`.
-    fn fake(calls: &Cell<u32>) -> impl FnOnce(&Path, &Path) -> Result<(), SdkError> + '_ {
+    fn fake(calls: &Cell<u32>) -> impl FnMut(&Path, &Path) -> Result<(), SdkError> + '_ {
         move |_chm, out| {
             calls.set(calls.get().saturating_add(1));
             put(out, "toc.hhc", "<ul><li><object type=\"text/sitemap\"></object></li></ul>");
@@ -343,6 +344,93 @@ mod decompile {
             put(out, "FixtureLib~Widget~Spin.html", "<html><title>Spin</title></html>");
             Ok(())
         }
+    }
+
+    /// The pages [`fake`] writes, as the help file's directory lists them.
+    const FAKE_PAGES: [&str; 2] = ["/FixtureLib~Widget.html", "/FixtureLib~Widget~Spin.html"];
+
+    /// An `ENCINT`: 7 bits per byte, most significant group first.
+    fn encint(mut value: u64) -> Vec<u8> {
+        let mut groups = vec![(value & 0x7F) as u8];
+        value >>= 7;
+        while value > 0 {
+            groups.push((value & 0x7F) as u8 | 0x80);
+            value >>= 7;
+        }
+        groups.reverse();
+        groups
+    }
+
+    /// A minimal compiled help file whose directory lists `names` (plus a few non-page entries),
+    /// split over listing chunks of `chunk` bytes, with an index chunk first. Nothing else is in
+    /// it: only the directory is ever read.
+    #[allow(clippy::arithmetic_side_effects)]
+    fn chm_bytes(names: &[&str], chunk: usize) -> Vec<u8> {
+        let mut all: Vec<&str> = vec!["/", "/#SYSTEM", "/toc.hhc", "/images/", "/images/a.gif"];
+        all.extend_from_slice(names);
+        let mut chunks: Vec<Vec<u8>> = vec![{
+            let mut index = b"PMGI".to_vec();
+            index.resize(chunk, 0);
+            index
+        }];
+        let mut entries = Vec::new();
+        let flush = |entries: &mut Vec<u8>, chunks: &mut Vec<Vec<u8>>| {
+            let mut c = b"PMGL".to_vec();
+            let free = chunk - 20 - entries.len();
+            c.extend_from_slice(&(free as u32).to_le_bytes());
+            c.extend_from_slice(&0u32.to_le_bytes());
+            c.extend_from_slice(&(-1i32).to_le_bytes());
+            c.extend_from_slice(&(-1i32).to_le_bytes());
+            c.append(entries);
+            c.resize(chunk, 0);
+            chunks.push(c);
+        };
+        for name in all {
+            let mut entry = encint(name.len() as u64);
+            entry.extend_from_slice(name.as_bytes());
+            entry.extend(encint(0));
+            entry.extend(encint(1000));
+            entry.extend(encint(300));
+            if 20 + entries.len() + entry.len() > chunk {
+                flush(&mut entries, &mut chunks);
+            }
+            entries.extend(entry);
+        }
+        flush(&mut entries, &mut chunks);
+        let mut itsp = b"ITSP".to_vec();
+        itsp.extend_from_slice(&1u32.to_le_bytes());
+        itsp.extend_from_slice(&84u32.to_le_bytes());
+        itsp.extend_from_slice(&10u32.to_le_bytes());
+        itsp.extend_from_slice(&(chunk as u32).to_le_bytes());
+        itsp.resize(44, 0);
+        itsp.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
+        itsp.resize(84, 0);
+        for c in &chunks {
+            itsp.extend_from_slice(c);
+        }
+        let mut file = b"ITSF".to_vec();
+        file.extend_from_slice(&3u32.to_le_bytes());
+        file.extend_from_slice(&96u32.to_le_bytes());
+        file.resize(72, 0);
+        file.extend_from_slice(&96u64.to_le_bytes());
+        file.extend_from_slice(&(itsp.len() as u64).to_le_bytes());
+        file.resize(96, 0);
+        file.extend(itsp);
+        file
+    }
+
+    /// Write a help file listing `names` to `dir/help.chm` with the modified time `seconds`.
+    fn listing_chm(dir: &Path, names: &[&str], seconds: u64) -> PathBuf {
+        let path = dir.join("help.chm");
+        fs::write(&path, chm_bytes(names, 512)).unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH.checked_add(Duration::from_secs(seconds)).unwrap()).unwrap();
+        path
+    }
+
+    /// The cache folder name of a help file from [`listing_chm`] written with `seconds`.
+    fn key_for(help: &Path, seconds: u64) -> String {
+        format!("help-{}-{seconds}-000000000", fs::metadata(help).unwrap().len())
     }
 
     /// The names in a cache root, sorted.
@@ -379,12 +467,13 @@ mod decompile {
     #[test]
     fn decompiles_once_and_reuses_the_cache() {
         let dir = scratch("cache");
-        let help = chm(&dir, "invented", 1_700_000_000);
+        let help = listing_chm(&dir, &FAKE_PAGES, 1_700_000_000);
+        let key = key_for(&help, 1_700_000_000);
         let cache = dir.join("cache");
         let calls = Cell::new(0);
 
         let out = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
-        assert_eq!(out, cache.join("help-8-1700000000-000000000"));
+        assert_eq!(out, cache.join(&key));
         assert_eq!(calls.get(), 1);
         assert!(out.join(CACHE_MARKER).is_file());
         assert_eq!(list_pages(&out).unwrap().len(), 2);
@@ -392,28 +481,28 @@ mod decompile {
         assert_eq!(toc, out.join("toc.hhc"));
         read_toc(&toc).unwrap();
         // Only the finished folder and its lock file are left in the cache root.
-        assert_eq!(
-            names(&cache),
-            vec!["help-8-1700000000-000000000", "help-8-1700000000-000000000.lock"]
-        );
+        assert_eq!(names(&cache), vec![key.clone(), format!("{key}.lock")]);
+        let marker = fs::read_to_string(out.join(CACHE_MARKER)).unwrap();
+        assert_eq!(marker, format!("{CACHE_FORMAT}\n{key}\n2 pages\n"));
+        assert_eq!(cached_decompile(&help, &cache), Some(out.clone()));
 
         // Unchanged file: the cache is reused and the decompiler not called.
         assert_eq!(decompile_help_with(&help, &cache, fake(&calls)).unwrap(), out);
         assert_eq!(calls.get(), 1);
 
         // Changed file: a new key, decompiled again.
-        let help = chm(&dir, "invented, longer", 1_700_000_100);
+        let help = listing_chm(&dir, &FAKE_PAGES[..1], 1_700_000_100);
         let again = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
-        assert_eq!(again, cache.join("help-16-1700000100-000000000"));
+        assert_eq!(again, cache.join(key_for(&help, 1_700_000_100)));
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
     fn an_incomplete_cache_is_rebuilt() {
         let dir = scratch("incomplete");
-        let help = chm(&dir, "invented", 1_700_000_000);
+        let help = listing_chm(&dir, &FAKE_PAGES, 1_700_000_000);
         let cache = dir.join("cache");
-        let target = cache.join("help-8-1700000000-000000000");
+        let target = cache.join(key_for(&help, 1_700_000_000));
         put(&target, "leftover.html", "half written");
         let calls = Cell::new(0);
         let out = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
@@ -421,6 +510,140 @@ mod decompile {
         assert_eq!(calls.get(), 1);
         assert!(!target.join("leftover.html").exists());
         assert!(target.join(CACHE_MARKER).is_file());
+    }
+
+    #[test]
+    fn the_directory_lists_top_level_pages_across_chunks() {
+        let dir = scratch("listing");
+        // Enough names for several 512-byte chunks, in mixed case and both extensions.
+        let many: Vec<String> = (0..40).map(|i| format!("/Gizmo~Part{i:02}.html")).collect();
+        let mut names: Vec<&str> = many.iter().map(String::as_str).collect();
+        names.extend(["/Upper.HTM", "/sub/Inner.html", "/notes.txt"]);
+        let help = listing_chm(&dir, &names, 1_700_000_000);
+        let files = listed_files(&help).unwrap();
+        assert_eq!(files.len(), 5 + 43);
+        let pages = listed_pages(&help).unwrap();
+        assert_eq!(pages.len(), 41);
+        assert_eq!(pages[0], "Gizmo~Part00.html");
+        assert_eq!(pages[39], "Gizmo~Part39.html");
+        assert_eq!(pages[40], "Upper.HTM");
+
+        // Not compiled help, or a directory pointing outside the file: refused, never a panic.
+        let text = chm(&dir, "invented", 1_700_000_000);
+        assert!(matches!(listed_pages(&text), Err(SdkError::NotRecognised { .. })));
+        let mut cut = chm_bytes(&FAKE_PAGES, 512);
+        cut.truncate(200);
+        let cut_path = dir.join("cut.chm");
+        fs::write(&cut_path, cut).unwrap();
+        let err = listed_pages(&cut_path).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{} is not a Solid Edge SDK source: its directory of files cannot be read: the \
+                 directory lies outside the file or is too large",
+                cut_path.display()
+            )
+        );
+    }
+
+    /// A decompiler that leaves out `/FixtureLib~Widget~Spin.html` on its first `short` runs.
+    fn flaky(
+        calls: &Cell<u32>,
+        short: u32,
+    ) -> impl FnMut(&Path, &Path) -> Result<(), SdkError> + '_ {
+        move |_chm, out| {
+            calls.set(calls.get().saturating_add(1));
+            put(out, "toc.hhc", "<ul></ul>");
+            put(out, "FixtureLib~Widget.html", "<html><title>Widget</title></html>");
+            if calls.get() > short {
+                put(out, "FixtureLib~Widget~Spin.html", "<html><title>Spin</title></html>");
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_short_decompile_is_retried_and_never_published() {
+        let dir = scratch("short-output");
+        let help = listing_chm(&dir, &FAKE_PAGES, 1_700_000_000);
+        let key = key_for(&help, 1_700_000_000);
+        let cache = dir.join("cache");
+
+        // Always one page short: three attempts, then the typed error; nothing cached.
+        let calls = Cell::new(0);
+        let err = decompile_help_with(&help, &cache, flaky(&calls, u32::MAX)).unwrap_err();
+        assert_eq!(DECOMPILE_RETRIES, 2);
+        assert_eq!(calls.get(), 3);
+        assert!(
+            matches!(
+                &err,
+                SdkError::IncompleteDecompile { expected: 2, found: 1, path_limit: false, .. }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "decompiling {} wrote only 1 of the 2 pages it lists, also when tried again",
+                help.display()
+            )
+        );
+        assert_eq!(names(&cache), vec![format!("{key}.lock")]);
+        assert_eq!(cached_decompile(&help, &cache), None);
+
+        // Short once, complete on the second attempt: published once, complete.
+        let calls = Cell::new(0);
+        let out = decompile_help_with(&help, &cache, flaky(&calls, 1)).unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(out, cache.join(&key));
+        assert_eq!(list_pages(&out).unwrap().len(), 2);
+        assert_eq!(names(&cache), vec![key.clone(), format!("{key}.lock")]);
+        // And reused from then on.
+        let calls = Cell::new(0);
+        assert_eq!(decompile_help_with(&help, &cache, flaky(&calls, 0)).unwrap(), out);
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn pages_lost_to_the_path_limit_are_not_retried() {
+        let dir = scratch("path-limit");
+        // A page name so long that no folder path leaves room for it.
+        let long = format!("/Gizmo~{}.html", "x".repeat(250));
+        let help = listing_chm(&dir, &[FAKE_PAGES[0], &long], 1_700_000_000);
+        let cache = dir.join("cache");
+        let calls = Cell::new(0);
+        let err = decompile_help_with(&help, &cache, flaky(&calls, u32::MAX)).unwrap_err();
+        assert_eq!(calls.get(), 1);
+        assert!(
+            matches!(
+                &err,
+                SdkError::IncompleteDecompile { expected: 2, found: 1, path_limit: true, .. }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().ends_with(
+            "the others' paths would be longer than the 257 characters hh.exe can write, so use a \
+             help cache folder with a shorter path"
+        ));
+    }
+
+    #[test]
+    fn a_cache_of_an_older_version_is_rebuilt() {
+        let dir = scratch("old-marker");
+        let help = listing_chm(&dir, &FAKE_PAGES, 1_700_000_000);
+        let cache = dir.join("cache");
+        let target = cache.join(key_for(&help, 1_700_000_000));
+        // What the previous version wrote: a short folder with its marker.
+        put(&target, "FixtureLib~Widget.html", "<html></html>");
+        put(&target, "toc.hhc", "<ul></ul>");
+        put(&target, CACHE_MARKER, "complete decompile of an older version\n");
+        assert_eq!(cached_decompile(&help, &cache), None);
+        let calls = Cell::new(0);
+        let out = decompile_help_with(&help, &cache, fake(&calls)).unwrap();
+        assert_eq!(out, target);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(list_pages(&out).unwrap().len(), 2);
+        assert!(fs::read_to_string(out.join(CACHE_MARKER)).unwrap().starts_with(CACHE_FORMAT));
     }
 
     #[test]
@@ -477,7 +700,7 @@ mod decompile {
     fn slow_fake(
         calls: &AtomicUsize,
         pause: Duration,
-    ) -> impl FnOnce(&Path, &Path) -> Result<(), SdkError> + '_ {
+    ) -> impl FnMut(&Path, &Path) -> Result<(), SdkError> + '_ {
         move |_chm, out| {
             calls.fetch_add(1, Ordering::SeqCst);
             thread::sleep(pause);
@@ -490,7 +713,8 @@ mod decompile {
     #[test]
     fn concurrent_callers_decompile_once() {
         let dir = scratch("concurrent");
-        let help = chm(&dir, "invented", 1_700_000_000);
+        let help = listing_chm(&dir, &FAKE_PAGES[..1], 1_700_000_000);
+        let key = key_for(&help, 1_700_000_000);
         let cache = dir.join("cache");
         let calls = AtomicUsize::new(0);
         let start = Barrier::new(8);
@@ -511,21 +735,18 @@ mod decompile {
             workers.into_iter().map(|w| w.join().unwrap()).collect()
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let expected = cache.join("help-8-1700000000-000000000");
+        let expected = cache.join(&key);
         assert!(results.iter().all(|r| *r == expected), "{results:?}");
         assert!(expected.join(CACHE_MARKER).is_file());
-        assert_eq!(
-            names(&cache),
-            vec!["help-8-1700000000-000000000", "help-8-1700000000-000000000.lock"]
-        );
+        assert_eq!(names(&cache), vec![key.clone(), format!("{key}.lock")]);
     }
 
     #[test]
     fn a_published_folder_always_holds_the_marker() {
         let dir = scratch("published");
-        let help = chm(&dir, "invented", 1_700_000_000);
+        let help = listing_chm(&dir, &FAKE_PAGES[..1], 1_700_000_000);
         let cache = dir.join("cache");
-        let target = cache.join("help-8-1700000000-000000000");
+        let target = cache.join(key_for(&help, 1_700_000_000));
         let calls = AtomicUsize::new(0);
         let done = AtomicBool::new(false);
         let (seen, out) = thread::scope(|scope| {

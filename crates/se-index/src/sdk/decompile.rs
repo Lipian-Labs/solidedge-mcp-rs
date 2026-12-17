@@ -16,6 +16,23 @@
 //!   working folder even when that folder's own path contains spaces. No window was seen and none
 //!   blocked: a bad input returns within a fraction of a second.
 //!
+//! - It cannot write a file whose full path is longer than [`HH_MAX_PATH_CHARS`] characters
+//!   (the classic 260-character Windows limit, less the terminator and one more): such pages are
+//!   silently left out while the rest is written, and the exit status is still 0. Measured with
+//!   the real help file decompiled into folders whose path was 150, 170 and 190 characters long:
+//!   exactly the pages whose full path would reach 258 characters or more were missing (1, 37
+//!   and 1,059 of them); the longest path written was 257 characters each time.
+//! - Nothing else made it lose pages: three runs one after another and three at once (into three
+//!   folders, through this module) all wrote the full set, no `hh.exe` process outlived the run,
+//!   and the file count did not change in the ten seconds after it exited.
+//!
+//! So every decompile is checked before it is published: every page the help file's own
+//! directory lists ([`super::chm::listed_pages`]) must be in the output. A short output is never
+//! cached; it is retried (up to [`DECOMPILE_RETRIES`] times) unless the missing pages are exactly
+//! those whose path is too long, which no retry can fix, and otherwise fails with
+//! [`SdkError::IncompleteDecompile`]. The staging folder `hh.exe` writes into has a short name to
+//! leave the pages as much of the path budget as possible.
+//!
 //! So the help file is first copied into the (fresh, empty) output folder under a fixed name
 //! without spaces, `hh.exe` runs there with the arguments `-decompile . <that name>` as separate
 //! arguments (no shell), the copy is deleted afterwards, and the run is bounded by
@@ -26,11 +43,13 @@
 //! trusted to name the right Windows folder: a process that can set `SystemRoot` for this one
 //! can already run what it likes as the same user, so that is the residual trust.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use super::chm::listed_pages;
 use super::layout::has_extension;
 use super::{SdkError, unique_path};
 use crate::help::list_pages;
@@ -42,8 +61,41 @@ pub const DECOMPILE_TIMEOUT: Duration = Duration::from_secs(600);
 /// Largest help file decompiled, in bytes (1 GiB; the real one is well under a tenth of that).
 pub const MAX_HELP_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// The file written last into a cache folder to mark it complete.
+/// The file written last into a cache folder to mark it complete. Its first line is
+/// [`CACHE_FORMAT`]; a folder whose marker says anything else (written by an older version, which
+/// did not check completeness) is treated as incomplete and rebuilt.
 pub const CACHE_MARKER: &str = ".se-mcp-complete";
+
+/// The first line of a [`CACHE_MARKER`] this version writes and accepts.
+pub const CACHE_FORMAT: &str = "se-mcp help cache 2 (checked against the help file's directory)";
+
+/// How often a decompile that came out short is tried again before giving up.
+pub const DECOMPILE_RETRIES: usize = 2;
+
+/// The longest full path, in characters, `hh.exe` writes a file to (measured; see the module
+/// documentation). Pages whose path would be longer are left out by `hh.exe`.
+pub const HH_MAX_PATH_CHARS: usize = 257;
+
+/// The prefix of the staging folder a decompile writes into: short, so the pages' full paths stay
+/// within [`HH_MAX_PATH_CHARS`] for as long a cache root as possible.
+const STAGING_PREFIX: &str = "~";
+
+/// Whether `dir` is a published cache folder of this version: its [`CACHE_MARKER`] starts with
+/// [`CACHE_FORMAT`].
+fn is_complete(dir: &Path) -> bool {
+    let mut first = String::new();
+    let read = fs::File::open(dir.join(CACHE_MARKER))
+        .and_then(|file| file.take(4096).read_to_string(&mut first));
+    read.is_ok() && first.lines().next() == Some(CACHE_FORMAT)
+}
+
+/// The cached decompile of `chm` in `cache_root`, when a complete one of this version is there
+/// (what [`decompile_help`] would return without running the decompiler).
+#[must_use]
+pub fn cached_decompile(chm: &Path, cache_root: &Path) -> Option<PathBuf> {
+    let target = cache_root.join(cache_key(chm).ok()?);
+    is_complete(&target).then_some(target)
+}
 
 /// The cache folder name for a help file: `help-<size>-<seconds>-<nanoseconds>` from its size and
 /// modified time, so an unchanged file maps to the same folder and a changed one to a new one.
@@ -114,10 +166,13 @@ pub fn decompile_help(chm: &Path, cache_root: &Path) -> Result<PathBuf, SdkError
 /// again: retrying here could chase a file that is still being written.
 ///
 /// A complete folder holds [`CACHE_MARKER`]. The decompiler writes into a fresh staging folder,
-/// which is checked (at least one page and a contents file), gets the marker, and is then renamed
-/// into place, so a published folder is complete the moment it appears. A complete folder is
-/// returned without running the decompiler; a folder without the marker (left by an older version
-/// or a damaged cache) is removed and rebuilt; a failed run leaves no folder behind.
+/// which is checked (at least one page and a contents file, and every page the help file's
+/// directory lists), gets the marker, and is then renamed into place, so a published folder is
+/// complete the moment it appears. A complete folder is returned without running the decompiler;
+/// a folder without a marker of this version (left by an older version or a damaged cache) is
+/// removed and rebuilt; a failed run leaves no folder behind. A short output is retried up to
+/// [`DECOMPILE_RETRIES`] times, each in a fresh staging folder, unless every missing page's path
+/// is over [`HH_MAX_PATH_CHARS`] (no retry can fix that).
 ///
 /// # Errors
 ///
@@ -125,12 +180,14 @@ pub fn decompile_help(chm: &Path, cache_root: &Path) -> Result<PathBuf, SdkError
 /// [`SdkError::NotRecognised`] when the help file is not a regular file,
 /// [`SdkError::EntryTooLarge`] when it is over [`MAX_HELP_FILE_BYTES`],
 /// [`SdkError::CacheLock`] when the lock file cannot be created or locked (nothing is decompiled
-/// then), [`SdkError::DecompileEmpty`] when the output lacks pages or a contents file, and
-/// whatever the decompiler returns.
+/// then), [`SdkError::DecompileEmpty`] when the output lacks pages or a contents file,
+/// [`SdkError::NotRecognised`] when the help file's directory cannot be read,
+/// [`SdkError::IncompleteDecompile`] when pages it lists are still missing after the retries,
+/// and whatever the decompiler returns.
 pub fn decompile_help_with(
     chm: &Path,
     cache_root: &Path,
-    decompile: impl FnOnce(&Path, &Path) -> Result<(), SdkError>,
+    decompile: impl FnMut(&Path, &Path) -> Result<(), SdkError>,
 ) -> Result<PathBuf, SdkError> {
     let meta = fs::metadata(chm).map_err(|e| SdkError::io(chm, e))?;
     if !meta.is_file() {
@@ -169,7 +226,7 @@ fn build_locked(
     chm: &Path,
     cache_root: &Path,
     key: &str,
-    decompile: impl FnOnce(&Path, &Path) -> Result<(), SdkError>,
+    mut decompile: impl FnMut(&Path, &Path) -> Result<(), SdkError>,
 ) -> Result<PathBuf, SdkError> {
     // The key came from the help file before the lock was held: it may have changed since.
     let unchanged = || -> Result<(), SdkError> {
@@ -181,36 +238,78 @@ fn build_locked(
     };
     unchanged()?;
     let target = cache_root.join(key);
-    if target.join(CACHE_MARKER).is_file() {
+    if is_complete(&target) {
         return Ok(target);
     }
     remove_any(&target)?;
-    let staging = unique_path(cache_root, &format!("{key}.partial"));
-    fs::create_dir(&staging).map_err(|e| SdkError::io(&staging, e))?;
-    let built = decompile(chm, &staging).and_then(|()| {
-        let pages = list_pages(&staging).map_err(|source| SdkError::Help { source })?;
-        if pages.is_empty() || contents_file(&staging).is_none() {
-            return Err(SdkError::DecompileEmpty { chm: chm.to_path_buf() });
-        }
-        let marker = staging.join(CACHE_MARKER);
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&marker)
-            .map_err(|e| SdkError::io(&marker, e))?;
-        file.write_all(format!("complete decompile of {key}\n").as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|e| SdkError::io(&marker, e))?;
-        // Changed while the decompiler ran: the output may be from another version.
-        unchanged()
-    });
-    let published =
-        built.and_then(|()| fs::rename(&staging, &target).map_err(|e| SdkError::io(&target, e)));
-    if let Err(err) = published {
+    let mut attempt = 0usize;
+    loop {
+        let staging = unique_path(cache_root, STAGING_PREFIX);
+        fs::create_dir(&staging).map_err(|e| SdkError::io(&staging, e))?;
+        let built = decompile(chm, &staging).and_then(|()| {
+            let pages = list_pages(&staging).map_err(|source| SdkError::Help { source })?;
+            if pages.is_empty() || contents_file(&staging).is_none() {
+                return Err(SdkError::DecompileEmpty { chm: chm.to_path_buf() });
+            }
+            // Changed while the decompiler ran: the output may be from another version.
+            unchanged()?;
+            let expected = check_complete(chm, &staging)?;
+            let marker = staging.join(CACHE_MARKER);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+                .map_err(|e| SdkError::io(&marker, e))?;
+            file.write_all(format!("{CACHE_FORMAT}\n{key}\n{expected} pages\n").as_bytes())
+                .and_then(|()| file.sync_all())
+                .map_err(|e| SdkError::io(&marker, e))?;
+            // And once more after the check, which read the file again.
+            unchanged()
+        });
+        let published = built
+            .and_then(|()| fs::rename(&staging, &target).map_err(|e| SdkError::io(&target, e)));
+        let Err(err) = published else {
+            return Ok(target);
+        };
         let _ = fs::remove_dir_all(&staging);
-        return Err(err);
+        let retry = matches!(err, SdkError::IncompleteDecompile { path_limit: false, .. })
+            && attempt < DECOMPILE_RETRIES;
+        if !retry {
+            return Err(err);
+        }
+        attempt = attempt.saturating_add(1);
     }
-    Ok(target)
+}
+
+/// Check that every page the help file's directory lists is in `out` (names compared ignoring
+/// case, as the file system does). Returns how many pages it lists.
+fn check_complete(chm: &Path, out: &Path) -> Result<usize, SdkError> {
+    let expected: BTreeSet<String> =
+        listed_pages(chm)?.into_iter().map(|name| name.to_lowercase()).collect();
+    let mut present = BTreeSet::new();
+    for entry in fs::read_dir(out).map_err(|e| SdkError::io(out, e))? {
+        let entry = entry.map_err(|e| SdkError::io(out, e))?;
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            present.insert(entry.file_name().to_string_lossy().to_lowercase());
+        }
+    }
+    let missing: Vec<&String> = expected.difference(&present).collect();
+    if missing.is_empty() {
+        return Ok(expected.len());
+    }
+    // The folder's own path length, in the UTF-16 units Windows counts.
+    let folder = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    let folder_chars = folder.to_string_lossy().encode_utf16().count();
+    let too_long = |name: &&String| {
+        folder_chars.saturating_add(1).saturating_add(name.encode_utf16().count())
+            > HH_MAX_PATH_CHARS
+    };
+    Err(SdkError::IncompleteDecompile {
+        chm: chm.to_path_buf(),
+        expected: expected.len(),
+        found: expected.len().saturating_sub(missing.len()),
+        path_limit: missing.iter().all(too_long),
+    })
 }
 
 /// Remove `path` if it exists (a folder with its contents, or a file or link itself; links are
