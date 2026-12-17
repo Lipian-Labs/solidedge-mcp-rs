@@ -21,8 +21,11 @@
 //! The index records where it came from in its `meta` table: the source kind (`type libraries` or
 //! `idl`), the tool version, the build time (UTC, RFC 3339), the full path of the signature source,
 //! of the help folder, of the samples and sample-programs folders and of the SDK home, the SDK
-//! parts used and missing, the help source kind (`compiled` or `extracted`) and why help was not
-//! added when it failed. The index is local to the user and never shared, so full paths are kept
+//! parts used and missing, the help source kind (`compiled` or `extracted`), why the help file
+//! could not be decompiled and why the table of contents was left out when those failed, and,
+//! when no SDK was found, the missing parts and where the SDK belongs (`sdk_destination`). An
+//! unreadable contents file never blocks the index. The index is local to the user and never
+//! shared, so full paths are kept
 //! there for `index stats`; the MCP tools never print metadata or paths.
 
 use std::collections::BTreeMap;
@@ -64,8 +67,13 @@ pub const META_SDK_PARTS: &str = "sdk_parts";
 pub const META_SDK_MISSING: &str = "sdk_missing";
 /// Metadata key: `compiled` (the help file, decompiled) or `extracted` (a folder of pages).
 pub const META_HELP_SOURCE: &str = "help_source";
-/// Metadata key: why the help pages were not added, when that failed.
+/// Metadata key: why the compiled help file could not be decompiled, when that failed.
 pub const META_HELP_FAILURE: &str = "help_failure";
+/// Metadata key: why the table of contents was left out, when its file could not be read.
+pub const META_CONTENTS_FAILURE: &str = "help_contents_failure";
+/// Metadata key: where the SDK should go when none was found (`<install root>\SDK`, or a
+/// placeholder for it), so `index stats` can repeat where each missing part belongs.
+pub const META_SDK_DESTINATION: &str = "sdk_destination";
 /// `source_kind` for type libraries.
 pub const SOURCE_TYPE_LIBRARIES: &str = "type libraries";
 /// `source_kind` for IDL files.
@@ -206,6 +214,8 @@ pub struct HelpSummary {
     /// Sample-program files left out because their id would be longer than
     /// [`MAX_SAMPLE_ID_BYTES`].
     pub programs_id_too_long: usize,
+    /// Why the table of contents was left out, when its file could not be read.
+    pub contents_failure: Option<String>,
 }
 
 impl HelpSummary {
@@ -251,8 +261,10 @@ pub struct SdkSummary {
     pub unused: Vec<SdkPart>,
     /// Where the help pages came from.
     pub help_source: Option<HelpSourceKind>,
-    /// Why the help pages were not added (or came from extracted help instead), with what to do.
+    /// Why the compiled help file could not be decompiled, with what to do.
     pub help_failure: Option<String>,
+    /// Where the SDK should go, when none was found.
+    pub destination: Option<PathBuf>,
     /// The parts a user can still add.
     pub missing: Vec<SdkPart>,
     /// One line per missing part, saying where it belongs.
@@ -486,6 +498,12 @@ fn resolve_sdk(
         FoundSdk::Home { status, source } => (status, *source),
         FoundSdk::None { tried } => {
             inputs.summary.tried.clone_from(tried);
+            inputs.summary.destination = Some(
+                plan.install_root
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(crate::sdk::INSTALL_PLACEHOLDER))
+                    .join("SDK"),
+            );
             inputs.summary.missing =
                 SdkPart::ALL.into_iter().filter(|p| *p != SdkPart::ExtractedHelp).collect();
             inputs.summary.missing_lines = missing_lines_without_home(plan.install_root.as_deref());
@@ -524,9 +542,10 @@ fn resolve_sdk(
             }
             None => {
                 summary.help_failure = Some(
-                    "Help pages were not added: no folder is known for the decompiled help (the \
-                     per-user data folder is unknown); set SE_MCP_HELP_CACHE to a writable folder \
-                     and run `solidedge-mcp index build` again."
+                    "The compiled help file could not be decompiled: no folder is known for the \
+                     decompiled help (the per-user data folder is unknown); set \
+                     SE_MCP_HELP_CACHE to a writable folder and run `solidedge-mcp index build` \
+                     again."
                         .to_owned(),
                 );
             }
@@ -601,7 +620,7 @@ fn decompile_failure(err: &SdkError, cache: &Path) -> String {
               <SDK archive>` and run `solidedge-mcp index build` again."
             .to_owned(),
     };
-    format!("Help pages were not added: {err}. {advice}")
+    format!("The compiled help file could not be decompiled: {err}. {advice}")
 }
 
 /// Add the sample programs below `dir`.
@@ -633,6 +652,11 @@ fn part_names(parts: impl Iterator<Item = SdkPart>) -> String {
 /// Record what was used from the SDK in the index's metadata.
 fn record_sdk(builder: &mut IndexBuilder, sdk: &SdkSummary) -> Result<(), BuildError> {
     let Some(home) = &sdk.home else {
+        // No SDK: the missing parts and where they belong, apart from any found home.
+        if let Some(destination) = &sdk.destination {
+            builder.set_meta(META_SDK_DESTINATION, &destination.display().to_string())?;
+            builder.set_meta(META_SDK_MISSING, &part_names(sdk.missing.iter().copied()))?;
+        }
         return Ok(());
     };
     builder.set_meta(META_SDK_HOME, &home.display().to_string())?;
@@ -787,9 +811,22 @@ pub fn add_help(
     }
     if let Some(file) = contents {
         progress("reading the table of contents");
-        let toc = read_toc(file).map_err(BuildError::Help)?;
-        builder.set_toc(&toc)?;
-        summary.toc_entries = Some(toc.entries.len());
+        // Optional help never blocks the index: an unreadable contents file is left out.
+        match read_toc(file) {
+            Ok(toc) => {
+                builder.set_toc(&toc)?;
+                summary.toc_entries = Some(toc.entries.len());
+            }
+            Err(err) => {
+                let why = format!(
+                    "The table of contents was left out: {err}. Pages and samples were indexed."
+                );
+                progress(&why);
+                let cut: String = why.chars().take(1000).collect();
+                builder.set_meta(META_CONTENTS_FAILURE, &cut)?;
+                summary.contents_failure = Some(why);
+            }
+        }
     }
     if let Some(dir) = samples {
         progress("reading the samples");
@@ -932,7 +969,10 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
             lines.push(format!("Guide topics: {}", r.rows_in("topics")));
             match help.toc_entries {
                 Some(n) => lines.push(format!("Table of contents entries: {n}")),
-                None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
+                None => match &help.contents_failure {
+                    Some(why) => lines.push(why.clone()),
+                    None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
+                },
             }
             lines.push(format!(
                 "Samples: {} files (left out {}{})",
@@ -1026,6 +1066,11 @@ fn sdk_lines(sdk: &SdkSummary) -> Vec<String> {
     }
     if let Some(failure) = &sdk.help_failure {
         lines.push(failure.clone());
+        lines.push(if sdk.help_source == Some(HelpSourceKind::Extracted) {
+            "The extracted help pages in the SDK home were used instead.".to_owned()
+        } else {
+            "Help pages were not added.".to_owned()
+        });
     }
     lines.extend(sdk.missing_lines.iter().cloned());
     lines
@@ -1034,7 +1079,7 @@ fn sdk_lines(sdk: &SdkSummary) -> Vec<String> {
 /// The missing-part lines of an index's SDK, rebuilt from its metadata.
 fn stored_missing_lines(meta: &[(String, String)]) -> Vec<String> {
     let get = |key: &str| meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-    let Some(home) = get(META_SDK_HOME) else {
+    let Some(home) = get(META_SDK_HOME).or_else(|| get(META_SDK_DESTINATION)) else {
         return Vec::new();
     };
     let home = PathBuf::from(home);

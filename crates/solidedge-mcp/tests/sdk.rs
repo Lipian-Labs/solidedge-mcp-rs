@@ -262,9 +262,9 @@ fn a_failed_decompile_still_builds_and_says_why() {
     let out = &ran.out;
     assert!(
         out.contains(
-            "Help pages were not added: decompiling the help file with hh.exe needs Windows. \
-             Decompiling the help file needs Windows; on this system point --sdk at an already \
-             extracted help folder instead.\n"
+            "The compiled help file could not be decompiled: decompiling the help file with \
+             hh.exe needs Windows. Decompiling the help file needs Windows; on this system point \
+             --sdk at an already extracted help folder instead.\nHelp pages were not added.\n"
         ),
         "{out}"
     );
@@ -274,10 +274,14 @@ fn a_failed_decompile_still_builds_and_says_why() {
     assert!(out.contains("Samples: 2 files (left out 4)\n"), "{out}");
     assert!(index.is_file());
     let ran = run_in(&["index", "stats", "--index", s(&index)], &p.vars(), hooks);
-    assert!(ran.out.contains("help_failure: Help pages were not added: "), "{}", ran.out);
+    assert!(
+        ran.out.contains("help_failure: The compiled help file could not be decompiled: "),
+        "{}",
+        ran.out
+    );
 
     // A help file that changed meanwhile: the advice is to run again. With extracted help next
-    // to it, that is used instead.
+    // to it, that is used instead, and the report says so rather than "not added".
     fs::create_dir_all(p.sdk().join("chm_extract")).unwrap();
     fixture_help_into(&p.sdk().join("chm_extract"));
     let changed = |chm: &Path, _: &Path| -> Result<PathBuf, SdkError> {
@@ -290,10 +294,12 @@ fn a_failed_decompile_still_builds_and_says_why() {
     let out = &ran.out;
     assert!(
         out.contains(
-            "The help file changed while it was read; run `solidedge-mcp index build` again.\n"
+            "The help file changed while it was read; run `solidedge-mcp index build` again.\n\
+             The extracted help pages in the SDK home were used instead.\n"
         ),
         "{out}"
     );
+    assert!(!out.contains("Help pages were not added"), "{out}");
     assert!(
         out.contains("SDK parts used: chm_extract (extracted help pages), API_Samples\n"),
         "{out}"
@@ -527,10 +533,10 @@ fn a_short_decompile_is_not_cached_and_the_build_says_so() {
     let chm = p.sdk().join("sesdk.chm");
     assert!(
         ran.out.contains(&format!(
-            "Help pages were not added: decompiling {} wrote only 9 of the 10 pages it lists, \
-             also when tried again. Nothing was cached; run `solidedge-mcp index build` again, \
-             and if it keeps failing, replace the help file with `solidedge-mcp sdk install \
-             --replace <SDK archive>`.\n",
+            "The compiled help file could not be decompiled: decompiling {} wrote only 9 of the \
+             10 pages it lists, also when tried again. Nothing was cached; run `solidedge-mcp \
+             index build` again, and if it keeps failing, replace the help file with \
+             `solidedge-mcp sdk install --replace <SDK archive>`.\nHelp pages were not added.\n",
             chm.display()
         )),
         "{}",
@@ -711,4 +717,65 @@ fn install_into_a_writable_installation_needs_no_data_folder() {
             p.sdk().display()
         )
     );
+}
+
+#[test]
+fn an_unreadable_contents_file_never_blocks_the_index() {
+    let p = Place::new("sdk-bad-contents");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), false, true, false, false);
+    let pages = p.sdk().join("chm_extract");
+    fs::create_dir_all(&pages).unwrap();
+    fixture_help_into(&pages);
+    // One byte over the 64 MiB cap on contents files (a sparse file: nothing is written).
+    let toc = pages.join("toc.hhc");
+    fs::File::options().write(true).open(&toc).unwrap().set_len(64 * 1024 * 1024 + 1).unwrap();
+    let index = p.dir.join("index.db");
+    let args = ["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"];
+    for _ in 0..2 {
+        let ran = run_in(&args, &p.vars(), hooks());
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        let why = format!(
+            "The table of contents was left out: {} is 67108865 bytes, over the 67108864-byte \
+             cap. Pages and samples were indexed.",
+            toc.display()
+        );
+        assert!(ran.out.contains(&format!("{why}\n")), "{}", ran.out);
+        assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+        assert!(ran.out.contains("Samples: 2 files (left out 4)\n"), "{}", ran.out);
+        let ran = run_in(&["index", "stats", "--index", s(&index)], &p.vars(), hooks());
+        assert!(ran.out.contains(&format!("help_contents_failure: {why}\n")), "{}", ran.out);
+        assert!(ran.out.contains("  toc                  0\n"), "{}", ran.out);
+    }
+}
+
+#[test]
+fn index_stats_repeats_where_the_missing_sdk_belongs() {
+    let p = Place::new("sdk-stats-none");
+    let src = sources(&p.dir);
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let r = p.root.display().to_string();
+    let expected = format!(
+        "{HELP_MISSING}{r}\\SDK\\sesdk.chm.\n\
+         {API_MISSING}{r}\\SDK\\API_Samples.\n\
+         {ADVANCED_MISSING}{r}\\SDK\\Advanced.\n\
+         {PROGRAMS_MISSING}{r}\\SDK\\Sample_Programs.\n"
+    );
+    assert!(ran.out.contains(&expected), "{}", ran.out);
+    let ran = run_in(&["index", "stats", "--index", s(&index)], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains(&format!("sdk_destination: {r}\\SDK\n")), "{}", ran.out);
+    assert!(
+        ran.out.contains("sdk_missing: sesdk.chm, API_Samples, Advanced, Sample_Programs\n"),
+        "{}",
+        ran.out
+    );
+    assert!(!ran.out.contains("sdk_home:"), "{}", ran.out);
+    assert!(ran.out.ends_with(&expected), "{}", ran.out);
 }
