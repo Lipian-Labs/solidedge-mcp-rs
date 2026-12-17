@@ -42,6 +42,17 @@ Nothing Siemens-owned is in this repository or built from it here: the index is 
 
 For contributors: the normal test suite needs no Siemens files. The real-data tests are `#[ignore]` and use Solid Edge and/or an SDK copy through `SE_MCP_INSTALL` and `SE_MCP_SDK` (or `sdk/` at the workspace root, which git ignores). CI refuses any tracked file that could carry Siemens-owned material (`scripts/check-no-siemens.sh`); tests use hand-written synthetic fixtures.
 
+## Installing
+
+Download `solidedge-mcp-<version>-x64.msi` (and its `.sha256`) from the [releases page](https://github.com/Lipian-Labs/solidedge-mcp-rs/releases). The package is not code-signed yet, so Windows SmartScreen warns when you open it: More info, then Run anyway. Check the download first if you like: `Get-FileHash -Algorithm SHA256 solidedge-mcp-<version>-x64.msi` must print the hash in the `.sha256` file.
+
+The one package installs in either of two ways:
+
+- **Just for you** (the default, no administrator rights): double-click it and keep "Just for me", or run `msiexec /i solidedge-mcp-<version>-x64.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1`. It goes to `%LOCALAPPDATA%\Programs\solidedge-mcp` and onto your own `PATH`.
+- **For everyone on the computer** (administrator rights): choose "For everyone" and approve the elevation prompt, or run `msiexec /i solidedge-mcp-<version>-x64.msi /qn ALLUSERS=1` from an elevated prompt. It goes to `%ProgramFiles%\solidedge-mcp` and onto the system `PATH`.
+
+`ADD_TO_PATH=0` leaves `PATH` alone. Then, in a new terminal: `solidedge-mcp --version`, `solidedge-mcp index build` (needs Solid Edge, about a minute; the installer does not build the index, and every user builds their own), and add the server to your MCP client with the full path of `solidedge-mcp.exe` in the install folder (the client configuration is below; the installed `README.txt` shows it for both folders). Uninstalling (Settings > Apps) removes the program and its `PATH` entry and keeps your index in `%LOCALAPPDATA%\solidedge-mcp-rs`. Silent upgrade, repair and uninstall command lines, exit codes and deployment notes for administrators are in [`installer/README.md`](installer/README.md).
+
 ## Getting started
 
 Build the binary (it lands in `target/release/solidedge-mcp.exe`):

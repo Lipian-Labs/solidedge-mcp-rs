@@ -51,6 +51,8 @@ flowchart LR
 | `crates/solidedge-mcp/` | The binary: command line, MCP tools, permission modes, audit log |
 | `addin/` | The C# add-in (phase 5; not there yet) |
 | `scripts/` | Repository checks and the triage-label rules |
+| `installer/` | The Windows Installer package (WiX source, build, inspection and install-test scripts) |
+| `.config/` | The dotnet tool manifest that pins WiX |
 | `docs/` | This plan and how CI works |
 | `sdk/` | The user's own SDK copy or junction; ignored by git, never committed |
 
@@ -79,6 +81,32 @@ Backend B: the C# add-in and its named-pipe protocol, with an A-versus-B benchma
 ### Phase 6: Modeling tools
 
 Sketch, extrude, cut, revolve, hole, pattern and sheet metal, each with dry-run validation before it changes a model.
+
+## Release and packaging
+
+The server ships as one Windows Installer package, `solidedge-mcp-<version>-x64.msi`, built from `installer/` (how to build, the properties, the silent command lines and the test checklist are in [`installer/README.md`](../installer/README.md)). It has its own milestone, outside the phases.
+
+1. **WiX Toolset 7.0.1, pinned once.** The package is authored in WiX (`.wxs`) and built with the `wix` dotnet tool, pinned in `.config/dotnet-tools.json` for local and CI builds alike. WiX v3 to v5 carry no maintenance fee but their security fixes have ended (v5 on 2026-02-05, per the WiX lifecycle table); v6 introduced the Open Source Maintenance Fee for revenue-generating use; v7's terms (OSMF EULA v1.1) exempt anyone who does not use it for revenue-generating activities or earns under US$10,000 a year, which covers this project. v7 requires accepting that EULA explicitly even when no fee is owed, so `installer/build.ps1` passes `-acceptEula wix7` and says so. Dual-scope authoring (`Scope="perUserOrMachine"`) exists since v4. The package also carries the WixUI dialog definitions (MS-RL); no WiX code runs at install time.
+2. **One package, two scopes.** Per user is the default and needs no administrator rights: `ALLUSERS=2 MSIINSTALLPERUSER=1` (authored), files in `%LOCALAPPDATA%\Programs\solidedge-mcp`. Per machine needs an administrator: `ALLUSERS=1`, or `MSIINSTALLPERUSER=""`, files in `%ProgramFiles%\solidedge-mcp`. The interactive installer asks "just for me" or "everyone"; "everyone" makes Windows Installer ask for elevation. Measured: a silent per-user install from a non-elevated process logs "Package is a dual mode package and is being installed in Per-User mode. No elevation is required." and succeeds.
+3. **No custom action runs code, and no index build during install.** The build fails on any custom action other than property, directory and error setters. Building the index needs Solid Edge, takes about a minute, and deployment tools install as SYSTEM, so each user runs `solidedge-mcp index build` afterwards; the last dialog and the installed readme say so.
+4. **Index and settings stay per user** in both scopes, under `%LOCALAPPDATA%\solidedge-mcp-rs` as before. A shared per-machine index is not built.
+5. **MCP client registration is documentation only.** The installed `README.txt` and the repository README show the client JSON with the command path for each scope.
+6. **PATH is an optional feature, on by default.** The Windows Installer Environment table adds the install folder to the user `PATH` (per user) or the system `Path` (per machine), and uninstall removes exactly what was added. `ADD_TO_PATH=0` (or `ADDLOCAL=Main`) leaves it out. The user entry goes first, because Windows Installer removes an appended entry together with a final `;` the value had (measured), and a prepended one round-trips byte for byte; the user `PATH` follows the system `Path` in every process, so this outranks other user entries only. The system entry goes last, never ahead of the Windows folders.
+7. **Upgrades.** One UpgradeCode, `{4052C8D8-F462-4F60-9295-BF80076DFFBB}`, hard-coded in `installer/solidedge-mcp.wxs` and never to change. A newer package replaces an older one in place; an older one is refused (exit 1603, with a message). The product code is derived from the UpgradeCode and the version, so reinstalling one version is a repair and a different build of an installed version is refused (1638). The package version is the `Cargo.toml` workspace version and nothing else; `0.0.0` cannot show an upgrade, so `build.ps1 -Version` stamps test builds, and the release workflow takes the version from the tag and fails when it differs from `Cargo.toml`.
+8. **Uninstall removes only what the installer put there.** The index, the help cache, the per-user SDK copy and client configurations stay; `installer/README.md` says where they are and how to remove them by hand.
+9. **Installed files:** `solidedge-mcp.exe`, `LICENSE-MIT`, `LICENSE-APACHE` and a short `README.txt` written for the installed product. The Add/Remove Programs entry names the publisher and version and links to the repository. No Start menu shortcut (it is a stdio server, not an app), no desktop icon.
+10. **Not code-signed.** SmartScreen warns when the downloaded package is opened; the docs say so.
+11. **x64 only.** The code has nothing architecture-specific and its dependencies support `aarch64-pc-windows-msvc`, but an ARM64 build, an ARM64 runner and Solid Edge on Windows on ARM have not been tried.
+
+Releases: pushing a tag `v<version>` whose commit is on `main` runs `.github/workflows/release.yml`, which checks the tag against `Cargo.toml`, builds and validates the package and creates a draft GitHub release with the `.msi` and its `.sha256`. CI builds the package on pull requests that touch the installer, the manifests or the CI workflow.
+
+Follow-ups, not in this release:
+
+- Code signing of the binary and the package.
+- A `solidedge-mcp client add` command that writes the client configuration.
+- A shared per-machine index for per-machine installs.
+- An ARM64 package.
+- A winget manifest.
 
 ## Risks
 

@@ -11,7 +11,7 @@ while IFS= read -r -d '' file; do
     echo "missing or unknown SPDX header: $file"
     missing=1
   fi
-done < <(git ls-files -z -- '*.rs' '*.toml' '*.yml' '*.yaml' '*.sh' '*.py' '*.cs' '*.ps1' \
+done < <(git ls-files -z -- '*.rs' '*.toml' '*.yml' '*.yaml' '*.sh' '*.py' '*.cs' '*.ps1' '*.wxs' \
   ':!:Cargo.lock')
 
 if [ "$missing" -ne 0 ]; then

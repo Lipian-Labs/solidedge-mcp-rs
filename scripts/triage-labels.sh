@@ -10,7 +10,8 @@ while IFS= read -r f; do
   case "$f" in
     crates/se-index/*) labels[module:index]=1 ;;
     crates/se-com/*) labels[module:com]=1 ;;
-    crates/solidedge-mcp/*) labels[module:server]=1 ;;
+    # The installer packages the server binary.
+    crates/solidedge-mcp/* | installer/*) labels[module:server]=1 ;;
     addin/*) labels[module:addin]=1 ;;
   esac
   # One case per label so overlapping paths (a .md under .github/) get every label they match.
@@ -21,7 +22,8 @@ while IFS= read -r f; do
     LICENSE-* | NOTICE | deny.toml | scripts/check-spdx.sh | scripts/check-no-siemens.sh) labels[licence]=1 ;;
   esac
   case "$f" in
-    .github/* | .coderabbit.yaml | .coderabbit/*) labels[area:ci]=1 ;;
+    # The installer and the tool manifest that pins WiX are build and release tooling too.
+    .github/* | .coderabbit.yaml | .coderabbit/* | installer/* | .config/*) labels[area:ci]=1 ;;
   esac
 done
 

@@ -12,7 +12,7 @@ Test fixtures go in `crates/<crate>/tests/fixtures/`, are written by hand to mim
 
 Everything is dual-licensed `MIT OR Apache-2.0`. CI fails a source or config file without an SPDX header in its first three lines (`scripts/check-spdx.sh`).
 
-- First line `// SPDX-License-Identifier: MIT OR Apache-2.0` for Rust and C#; `#` for TOML, YAML, shell, Python and PowerShell. A shell script's header goes on the line after `#!`.
+- First line `// SPDX-License-Identifier: MIT OR Apache-2.0` for Rust and C#; `#` for TOML, YAML, shell, Python and PowerShell. A shell script's header goes on the line after `#!`. WiX sources (`.wxs`) carry it as an XML comment, `<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->`, on the line after the XML declaration.
 - Code from other projects only under a licence compatible with `MIT OR Apache-2.0`, with its copyright line kept. Never code with no licence or a proprietary one.
 
 ## Dependencies
