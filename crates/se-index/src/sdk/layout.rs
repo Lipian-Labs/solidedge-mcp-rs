@@ -325,13 +325,28 @@ impl SdkHome {
     /// nothing else was found at all, the home itself when it holds any help page, so a folder of
     /// pages named on purpose works without a contents file. A lone readme-like page next to other
     /// parts is never taken for the help. [`SdkHome::locate`] does not use that last, lenient rule:
-    /// a folder holding only such a page is not an SDK home.
+    /// a folder holding only such a page is not an SDK home. For a folder the user named
+    /// explicitly, see [`SdkHome::inspect_as`].
     #[must_use]
     pub fn inspect(path: &Path) -> SdkStatus {
-        Self::inspect_with(path, true)
+        Self::inspect_with(path, PagesRule::WhenAlone)
     }
 
-    fn inspect_with(path: &Path, lenient: bool) -> SdkStatus {
+    /// [`SdkHome::inspect`] for a home found as `source`. A home named explicitly
+    /// ([`SdkSource::Explicit`]) takes help pages alone as extracted help whatever else it holds
+    /// (such as `API_Samples` next to topic pages): the user pointed at it on purpose. Homes the
+    /// default lookup found keep the rules of [`SdkHome::inspect`], so a readme page in the
+    /// installation's SDK folder is never taken for the help.
+    #[must_use]
+    pub fn inspect_as(path: &Path, source: SdkSource) -> SdkStatus {
+        let rule = match source {
+            SdkSource::Explicit => PagesRule::Always,
+            SdkSource::InstallRoot | SdkSource::UserFallback => PagesRule::WhenAlone,
+        };
+        Self::inspect_with(path, rule)
+    }
+
+    fn inspect_with(path: &Path, rule: PagesRule) -> SdkStatus {
         let (home, help_file) = if path.is_file() {
             let is_chm = path
                 .extension()
@@ -362,15 +377,31 @@ impl SdkHome {
         };
         let mut parts: Vec<PartStatus> =
             SdkPart::ALL.iter().map(|&part| PartStatus { part, path: found(part) }).collect();
-        if lenient && parts.iter().all(|p| p.path.is_none()) && is_extracted_help(&home) {
+        let pages_count = match rule {
+            PagesRule::Strict => false,
+            PagesRule::WhenAlone => parts.iter().all(|p| p.path.is_none()),
+            PagesRule::Always => true,
+        };
+        if pages_count && is_extracted_help(&home) {
             for p in &mut parts {
-                if p.part == SdkPart::ExtractedHelp {
+                if p.part == SdkPart::ExtractedHelp && p.path.is_none() {
                     p.path = Some(home.clone());
                 }
             }
         }
         SdkStatus { home, parts }
     }
+}
+
+/// When help pages alone (no contents file, no reference page) make the home extracted help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PagesRule {
+    /// Never: the default lookup deciding whether a folder is an SDK home at all.
+    Strict,
+    /// Only when no other part was found ([`SdkHome::inspect`]).
+    WhenAlone,
+    /// Whatever else the home holds: a home named explicitly ([`SdkHome::inspect_as`]).
+    Always,
 }
 
 /// `<root>\SDK`, with the name as it is on disk when it exists.
@@ -380,7 +411,8 @@ fn install_sdk(root: &Path) -> PathBuf {
 
 /// Whether `path` is a folder in which [`SdkHome::inspect`] finds at least one part.
 fn holds_a_part(path: &Path) -> bool {
-    path.is_dir() && SdkHome::inspect_with(path, false).parts.iter().any(|p| p.path.is_some())
+    path.is_dir()
+        && SdkHome::inspect_with(path, PagesRule::Strict).parts.iter().any(|p| p.path.is_some())
 }
 
 /// The folder `path` is in; `.` for a bare file name, whose parent is empty.

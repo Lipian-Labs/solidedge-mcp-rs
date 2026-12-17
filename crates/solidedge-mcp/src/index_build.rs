@@ -145,7 +145,7 @@ impl SdkPlan {
     pub fn at(path: &Path, help_cache: Option<PathBuf>) -> Self {
         Self {
             found: FoundSdk::Home {
-                status: se_index::sdk::SdkHome::inspect(path),
+                status: se_index::sdk::SdkHome::inspect_as(path, SdkSource::Explicit),
                 source: SdkSource::Explicit,
             },
             help_cache,

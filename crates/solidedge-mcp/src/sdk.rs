@@ -45,7 +45,10 @@ impl SdkView {
         install_origin: Origin,
         user_home: Option<&Path>,
     ) -> Self {
-        let status = location.home().map(SdkHome::inspect);
+        let status = match &location {
+            SdkLocation::Found { home, source } => Some(SdkHome::inspect_as(home, *source)),
+            SdkLocation::ExplicitMissing { .. } | SdkLocation::NotFound { .. } => None,
+        };
         let ignored = SdkHome::ignored_fallback(&location, user_home);
         Self { location, status, install_root, install_origin, ignored }
     }

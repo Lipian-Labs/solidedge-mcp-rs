@@ -330,6 +330,39 @@ fn a_readme_page_is_not_taken_for_extracted_help() {
 }
 
 #[test]
+fn an_explicit_folder_of_topic_pages_next_to_a_part_is_extracted_help() {
+    let base = scratch("explicit-topics");
+    let home = base.join("named");
+    put(&home, "Intro.html", "<html><title>Intro</title></html>");
+    put(&home, "Getting started.htm", "<html><title>Getting started</title></html>");
+    put(&home, "Wobble_Guide.html", "<html><title>Wobble guide</title></html>");
+    home_with(&home, &[SdkPart::ApiSamples]);
+    // Named explicitly: the pages count whatever else the folder holds.
+    assert_eq!(
+        SdkHome::inspect_as(&home, SdkSource::Explicit),
+        status(
+            &home,
+            &[
+                (SdkPart::ApiSamples, home.join("API_Samples")),
+                (SdkPart::ExtractedHelp, home.clone()),
+            ]
+        )
+    );
+    // Found by the default lookup, or inspected without a source: the strict rule stays.
+    let without_pages = status(&home, &[(SdkPart::ApiSamples, home.join("API_Samples"))]);
+    assert_eq!(SdkHome::inspect(&home), without_pages);
+    assert_eq!(SdkHome::inspect_as(&home, SdkSource::InstallRoot), without_pages);
+    assert_eq!(SdkHome::inspect_as(&home, SdkSource::UserFallback), without_pages);
+    // A chm_extract folder still comes first for an explicit folder.
+    let pages = home.join("chm_extract");
+    put(&pages, "FixtureLib~Widget.html", "<html></html>");
+    assert_eq!(
+        SdkHome::inspect_as(&home, SdkSource::Explicit).path(SdkPart::ExtractedHelp),
+        Some(pages.as_path())
+    );
+}
+
+#[test]
 fn a_readme_only_installation_folder_does_not_hide_the_per_user_sdk() {
     let base = scratch("readme-install");
     let install = base.join("install");

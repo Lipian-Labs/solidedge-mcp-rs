@@ -636,6 +636,47 @@ fn an_extracted_help_folder_without_contents_is_indexed() {
 }
 
 #[test]
+fn an_explicit_folder_of_topic_pages_next_to_the_api_samples_is_indexed_with_its_pages() {
+    let p = Place::new("sdk-explicit-topics");
+    let src = sources(&p.dir);
+    let home = p.dir.join("named sdk");
+    sdk_home(&home, false, true, false, false);
+    for (name, title) in [
+        ("Intro.html", "Intro"),
+        ("Getting_Started.html", "Getting started"),
+        ("Wobble_Guide.htm", "Wobble guide"),
+    ] {
+        common::put(
+            &home,
+            name,
+            format!("<html><head><title>{title}</title></head><body><p>Invented {title} text.</p></body></html>").as_bytes(),
+        );
+    }
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "--sdk", s(&home), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(
+        out.contains("SDK parts used: chm_extract (extracted help pages), API_Samples\n"),
+        "{out}"
+    );
+    assert!(out.contains("Help pages read: 3 (skipped 0)\n"), "{out}");
+    assert!(out.contains("Samples: 2 files (left out 4)\n"), "{out}");
+
+    // sdk status with the same --sdk shows the pages too.
+    let ran = run_in(&["sdk", "status", "--sdk", s(&home)], &p.vars(), hooks());
+    assert!(
+        ran.out.contains(&format!("Found decompiled help pages: {}\n", home.display())),
+        "{}",
+        ran.out
+    );
+}
+
+#[test]
 fn the_per_user_sdk_is_found_after_the_readme_only_installation_folder() {
     let p = Place::new("sdk-readme-only");
     // What Solid Edge creates: an SDK folder holding only a readme, not writable.

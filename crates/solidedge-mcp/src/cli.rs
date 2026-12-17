@@ -457,7 +457,7 @@ pub fn plan_build(args: &BuildArgs, env: &dyn Env) -> Result<BuildPlan, String> 
         .map_err(|e| e.to_string())?;
     let found = match location {
         SdkLocation::Found { home, source } => {
-            FoundSdk::Home { status: SdkHome::inspect(&home), source }
+            FoundSdk::Home { status: SdkHome::inspect_as(&home, source), source }
         }
         SdkLocation::NotFound { tried } => FoundSdk::None { tried },
         SdkLocation::ExplicitMissing { path } => {
