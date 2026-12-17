@@ -471,6 +471,7 @@ mod decompile {
 
     /// Write a help file listing `names` to `dir/help.chm` with the modified time `seconds`.
     fn listing_chm(dir: &Path, names: &[&str], seconds: u64) -> PathBuf {
+        fs::create_dir_all(dir).unwrap();
         let path = dir.join("help.chm");
         fs::write(&path, chm_bytes(names, 512)).unwrap();
         let file = File::options().write(true).open(&path).unwrap();
@@ -533,7 +534,13 @@ mod decompile {
         // Only the finished folder and its lock file are left in the cache root.
         assert_eq!(names(&cache), vec![key.clone(), format!("{key}.lock")]);
         let marker = fs::read_to_string(out.join(CACHE_MARKER)).unwrap();
-        assert_eq!(marker, format!("{CACHE_FORMAT}\n{key}\n2 pages\n"));
+        assert_eq!(
+            marker,
+            format!(
+                "{CACHE_FORMAT}\n{key}\n2 pages\nsource {}\n",
+                fs::canonicalize(&help).unwrap().display()
+            )
+        );
         assert_eq!(cached_decompile(&help, &cache), Some(out.clone()));
 
         // Unchanged file: the cache is reused and the decompiler not called.
@@ -675,6 +682,28 @@ mod decompile {
             "the others' paths would be longer than the 257 characters hh.exe can write, so use a \
              help cache folder with a shorter path"
         ));
+    }
+
+    #[test]
+    fn a_different_help_file_with_the_same_key_is_decompiled_again() {
+        let dir = scratch("same-key");
+        // Two help files with the same size and modified time, so the same cache key.
+        let first = listing_chm(&dir.join("one"), &FAKE_PAGES, 1_700_000_000);
+        let second = listing_chm(&dir.join("two"), &FAKE_PAGES, 1_700_000_000);
+        assert_eq!(cache_key(&first).unwrap(), cache_key(&second).unwrap());
+        let cache = dir.join("cache");
+        let calls = Cell::new(0);
+        let out = decompile_help_with(&first, &cache, fake(&calls)).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cached_decompile(&first, &cache), Some(out.clone()));
+        // The other file does not reuse the first one's cache.
+        assert_eq!(cached_decompile(&second, &cache), None);
+        assert_eq!(decompile_help_with(&second, &cache, fake(&calls)).unwrap(), out);
+        assert_eq!(calls.get(), 2);
+        // The cache now belongs to the second file; the first is decompiled again when asked.
+        assert_eq!(cached_decompile(&first, &cache), None);
+        assert_eq!(decompile_help_with(&second, &cache, fake(&calls)).unwrap(), out);
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

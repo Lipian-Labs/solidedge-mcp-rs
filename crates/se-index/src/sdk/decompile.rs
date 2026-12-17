@@ -63,7 +63,10 @@ pub const MAX_HELP_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The file written last into a cache folder to mark it complete. Its first line is
 /// [`CACHE_FORMAT`]; a folder whose marker says anything else (written by an older version, which
-/// did not check completeness) is treated as incomplete and rebuilt.
+/// did not check completeness) is treated as incomplete and rebuilt. It also records the help
+/// file's canonical path (`source <path>`): the cache key is only size and modified time, so a
+/// different help file with the same size and time, or the same file moved, does not reuse it
+/// but is decompiled again.
 pub const CACHE_MARKER: &str = ".se-mcp-complete";
 
 /// The first line of a [`CACHE_MARKER`] this version writes and accepts.
@@ -80,13 +83,24 @@ pub const HH_MAX_PATH_CHARS: usize = 257;
 /// within [`HH_MAX_PATH_CHARS`] for as long a cache root as possible.
 const STAGING_PREFIX: &str = "~";
 
-/// Whether `dir` is a published cache folder of this version: its [`CACHE_MARKER`] starts with
-/// [`CACHE_FORMAT`].
-fn is_complete(dir: &Path) -> bool {
-    let mut first = String::new();
+/// The marker line naming the help file a cache was made from.
+fn source_line(chm: &Path) -> String {
+    let path = fs::canonicalize(chm)
+        .or_else(|_| std::path::absolute(chm))
+        .unwrap_or_else(|_| chm.to_path_buf());
+    format!("source {}", path.display())
+}
+
+/// Whether `dir` is a published cache folder of this version made from `chm`: its
+/// [`CACHE_MARKER`] starts with [`CACHE_FORMAT`] and names `chm` as its source.
+fn is_complete(dir: &Path, chm: &Path) -> bool {
+    let mut text = String::new();
     let read = fs::File::open(dir.join(CACHE_MARKER))
-        .and_then(|file| file.take(4096).read_to_string(&mut first));
-    read.is_ok() && first.lines().next() == Some(CACHE_FORMAT)
+        .and_then(|file| file.take(64 * 1024).read_to_string(&mut text));
+    let source = source_line(chm);
+    read.is_ok()
+        && text.lines().next() == Some(CACHE_FORMAT)
+        && text.lines().any(|line| line == source)
 }
 
 /// The cached decompile of `chm` in `cache_root`, when a complete one of this version is there
@@ -94,7 +108,7 @@ fn is_complete(dir: &Path) -> bool {
 #[must_use]
 pub fn cached_decompile(chm: &Path, cache_root: &Path) -> Option<PathBuf> {
     let target = cache_root.join(cache_key(chm).ok()?);
-    is_complete(&target).then_some(target)
+    is_complete(&target, chm).then_some(target)
 }
 
 /// The cache folder name for a help file: `help-<size>-<seconds>-<nanoseconds>` from its size and
@@ -238,7 +252,7 @@ fn build_locked(
     };
     unchanged()?;
     let target = cache_root.join(key);
-    if is_complete(&target) {
+    if is_complete(&target, chm) {
         return Ok(target);
     }
     remove_any(&target)?;
@@ -260,9 +274,12 @@ fn build_locked(
                 .create_new(true)
                 .open(&marker)
                 .map_err(|e| SdkError::io(&marker, e))?;
-            file.write_all(format!("{CACHE_FORMAT}\n{key}\n{expected} pages\n").as_bytes())
-                .and_then(|()| file.sync_all())
-                .map_err(|e| SdkError::io(&marker, e))?;
+            let source = source_line(chm);
+            file.write_all(
+                format!("{CACHE_FORMAT}\n{key}\n{expected} pages\n{source}\n").as_bytes(),
+            )
+            .and_then(|()| file.sync_all())
+            .map_err(|e| SdkError::io(&marker, e))?;
             // And once more after the check, which read the file again.
             unchanged()
         });
