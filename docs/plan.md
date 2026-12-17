@@ -51,6 +51,8 @@ flowchart LR
    - No `DISPATCH_PROPERTYPUTREF`. Puts use `DISPATCH_PROPERTYPUT` with the named argument `DISPID_PROPERTYPUT`; a put whose value is an object is refused with a typed error until a tool needs reference assignment. Arguments are positional only.
    - The value model refuses what it cannot convert exactly. `VT_CY` and `VT_DECIMAL` are kept exactly and `VT_DATE` as the OLE `f64`; by-reference values, arrays of more than one dimension, records and other types are a typed `UnsupportedType` until phase 4 fixes their marshaling.
 10. **The live tools go through a backend trait** (`solidedge_mcp::backend::Backend`, issue #33): owned plain data, one error with stable kinds (not running, busy, timeout, disconnected, not found, unsupported, failed), no COM types, so the phase 5 add-in can implement it too. `ComBackend` creates its `se_com` session on the first live call (never at server start), keeps it for the server's lifetime, uses `SE_MCP_TIMEOUT_MS` per call, releases every handle before each call returns, and runs on tokio's blocking pool. A member Solid Edge does not answer is "unknown", never a tool failure.
+    - Live calls run one at a time with at most two waiting (each up to the call timeout; the rest are told "busy" at once); a busy or silent Solid Edge is explained by the dialog probe, which never waits behind a call.
+    - Nothing is inferred that the data does not prove: a document is active only by equal full paths or a provably unique name, and a bare-name lookup in an incomplete list is refused.
 
 ## Repository layout
 
