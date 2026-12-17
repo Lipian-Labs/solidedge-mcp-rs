@@ -39,7 +39,8 @@ flowchart LR
 4. **Permission modes** via `SE_MCP_MODE`: `readonly` (default) reads only; `engineer` may open, save, export and change properties and variables of documents the session opened; `full` adds modeling. Any unknown value fails closed to `readonly`.
 5. **No panics, typed errors, checked input.** Workspace lints deny panicking shortcuts in non-test code. Outside input (SDK files, tool arguments, COM results) is validated at the boundary with size caps. `unsafe` is confined to `se-com`, module by module, each block with a `// SAFETY:` comment.
 6. **Licence `MIT OR Apache-2.0`**, permissive dependencies only (`deny.toml`).
-7. **Prior art.** [solidedge-mcp-server](https://github.com/1337332551-dot/solidedge-mcp-server) (C#, MIT) is a source of ideas only; no code is copied.
+7. **Windows only.** Solid Edge runs only on Windows, so the project is built, tested and supported there and nowhere else. Code does not carry branches, tests or hardening for other platforms.
+8. **Prior art.** [solidedge-mcp-server](https://github.com/1337332551-dot/solidedge-mcp-server) (C#, MIT) is a source of ideas only; no code is copied.
 
 ## Repository layout
 

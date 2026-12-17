@@ -96,7 +96,7 @@ The server starts even before the index exists; the tools then answer with the c
 
 ## Building
 
-Needs the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on first use). COM features need Windows; the other crates build anywhere.
+Needs the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on first use). Windows only: Solid Edge runs only on Windows, and the project is built and tested there.
 
 ```sh
 cargo build --workspace
