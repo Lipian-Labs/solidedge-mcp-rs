@@ -2,7 +2,8 @@
 //! Parses every IDL file of a real Solid Edge SDK copy and reports what it found.
 //!
 //! Ignored by default: it needs the SDK, which never enters the repository. Run it with
-//! `SE_MCP_SDK=<sdk folder> cargo test -p se-index --test idl_sdk -- --ignored --nocapture`; without
+//! `$env:SE_MCP_SDK = "<sdk folder>"; cargo test -p se-index --test idl_sdk -- --ignored --nocapture`
+//! (PowerShell); without
 //! `SE_MCP_SDK` it looks for `sdk/` at the workspace root. The numbers it prints are for the
 //! person running it and are not recorded anywhere.
 

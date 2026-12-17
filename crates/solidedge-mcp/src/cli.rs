@@ -419,8 +419,13 @@ fn explicit_label(flag: Option<&Path>) -> &'static str {
     if flag.is_some() { "--sdk" } else { paths::SDK_ENV }
 }
 
-/// Resolve every source of a build; a message for the user on failure.
-fn plan_build(args: &BuildArgs, env: &dyn Env) -> Result<BuildPlan, String> {
+/// Resolve every source of a build the way `index build` does (the SDK lookup included); a
+/// message for the user on failure. Public so the real-data test exercises the same discovery.
+///
+/// # Errors
+///
+/// A message for the user when a named path is missing or no installation is found.
+pub fn plan_build(args: &BuildArgs, env: &dyn Env) -> Result<BuildPlan, String> {
     let (index, _) = paths::index_path(args.index.as_deref(), env).map_err(|e| e.to_string())?;
     let (signatures, install_root) = match &args.idl {
         Some(dir) => {

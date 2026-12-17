@@ -2,8 +2,9 @@
 //! Runs the help extractor over a real Solid Edge SDK copy on this machine and reports what it
 //! found. Ignored by default: the SDK is Siemens-owned and never part of the repository.
 //!
-//! ```sh
-//! SE_MCP_SDK=/path/to/sdk cargo test -p se-index --test help_sdk -- --ignored --nocapture
+//! ```powershell
+//! $env:SE_MCP_SDK = "<sdk folder>"
+//! cargo test -p se-index --test help_sdk -- --ignored --nocapture
 //! ```
 //!
 //! Without `SE_MCP_SDK` it looks for `sdk/` at the workspace root. Counts are printed only.

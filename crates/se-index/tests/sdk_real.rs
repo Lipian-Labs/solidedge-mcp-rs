@@ -4,9 +4,9 @@
 //! repository. Nothing is ever written into the installation; archives are unpacked into a
 //! scratch folder under `target/` and removed afterwards.
 //!
-//! ```sh
-//! SE_MCP_INSTALL=/path/to/install/root \
-//! SE_MCP_SDK_ARCHIVES=/path/to/folder/with/the/downloads \
+//! ```powershell
+//! $env:SE_MCP_INSTALL = "<install root>"
+//! $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"
 //! cargo test --release -p se-index --test sdk_real -- --ignored --nocapture
 //! ```
 //!
@@ -36,7 +36,8 @@ mod support {
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("set {name}; see the comment at the top of this file"));
         assert!(path.is_dir(), "{name} is not a folder: {}", path.display());
-        path
+        // Absolute once, so a relative setting still gives absolute paths.
+        std::path::absolute(&path).unwrap()
     }
 
     pub(crate) fn install_sdk() -> PathBuf {

@@ -405,6 +405,8 @@ fn serve_writes_only_protocol_frames_to_stdout() {
     let (index, _) = build_index(&scratch("srv-stdio"), true);
     let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
         .args(["serve", "--index", index.to_str().unwrap()])
+        // Not inherited from the shell running the tests.
+        .env("SE_MCP_MODE", "readonly")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

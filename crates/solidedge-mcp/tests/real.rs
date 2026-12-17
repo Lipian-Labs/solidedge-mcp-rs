@@ -3,9 +3,10 @@
 //! test, an extracted SDK help folder) and runs every tool once through the server. Ignored by
 //! default: Solid Edge and its SDK are Siemens-owned and never part of the repository.
 //!
-//! ```sh
+//! ```powershell
 //! cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
-//! SE_MCP_SDK=/path/to/sdk cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
+//! $env:SE_MCP_SDK = "<sdk folder>"
+//! cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
 //! ```
 //!
 //! `SE_MCP_INSTALL` picks an installation, otherwise the registry is asked. The index goes to a

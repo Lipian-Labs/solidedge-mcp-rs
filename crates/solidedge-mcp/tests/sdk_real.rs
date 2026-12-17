@@ -7,14 +7,16 @@
 //! the repository. Nothing is written into the installation; only counts, sizes and timings are
 //! printed, never names or text from the SDK.
 //!
-//! ```sh
-//! SE_MCP_INSTALL=<install root> SE_MCP_SDK_ARCHIVES=<folder with the two downloads> \
+//! ```powershell
+//! $env:SE_MCP_INSTALL = "<install root>"
+//! $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"
 //! cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture
 //! ```
 #![cfg(windows)]
 
 mod common;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -26,13 +28,11 @@ use rmcp::model::CallToolRequestParams;
 use se_index::db::{HitKind, Index, SearchFilters};
 use se_index::sdk::{SdkHome, SdkSource};
 use serde_json::{Value, json};
-use solidedge_mcp::cli::{Hooks, run_with};
-use solidedge_mcp::index_build::{
-    self, BuildPlan, BuildSummary, FoundSdk, SdkPlan, SignatureSource, human_size,
-};
+use solidedge_mcp::cli::{self, Command, Hooks, run_with};
+use solidedge_mcp::index_build::{self, BuildPlan, BuildSummary, FoundSdk, human_size};
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::output::Console;
-use solidedge_mcp::paths::{self, FixedEnv};
+use solidedge_mcp::paths::FixedEnv;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
@@ -40,12 +40,14 @@ use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 mod support {
     use super::*;
 
+    /// A folder named by an environment variable, made absolute once, so a relative setting
+    /// still gives the tools absolute paths.
     pub(crate) fn env_dir(name: &str) -> PathBuf {
         let path = std::env::var_os(name)
             .map(PathBuf::from)
             .unwrap_or_else(|| panic!("set {name}; see the comment at the top of this file"));
         assert!(path.is_dir(), "{name} is not a folder: {}", path.display());
-        path
+        std::path::absolute(&path).unwrap()
     }
 
     /// The two downloaded archives (all zips in the folder).
@@ -67,24 +69,46 @@ mod support {
         zips
     }
 
-    pub(crate) fn build(root: &Path, dir: &Path) -> BuildSummary {
-        let sdk_dir = root.join("SDK");
-        let plan = BuildPlan {
-            index: dir.join("index.db"),
-            signatures: SignatureSource::TypeLibraries {
-                program: paths::program_dir(root).unwrap(),
-            },
-            sdk: SdkPlan {
-                found: FoundSdk::Home {
-                    status: SdkHome::inspect(&sdk_dir),
-                    source: SdkSource::InstallRoot,
-                },
-                help_cache: Some(dir.join("help cache")),
-                install_root: Some(root.to_path_buf()),
-                explicit_label: "--sdk",
-            },
+    /// Plan the build through the same planner `index build` uses, with an isolated environment
+    /// (only `LOCALAPPDATA` and `SE_MCP_HELP_CACHE`, pointing into `dir`), and check it found
+    /// the installation's SDK folder by itself.
+    pub(crate) fn plan(root: &Path, dir: &Path) -> BuildPlan {
+        let data = dir.join("data").display().to_string();
+        let cache = dir.join("help cache").display().to_string();
+        let vars = [("LOCALAPPDATA", data.as_str()), ("SE_MCP_HELP_CACHE", cache.as_str())];
+        let env = FixedEnv(&vars);
+        let index = dir.join("index.db");
+        let args: Vec<OsString> = vec![
+            "index".into(),
+            "build".into(),
+            "--install".into(),
+            root.into(),
+            "--index".into(),
+            index.into(),
+        ];
+        let Command::Build(build) = cli::parse(args).unwrap() else {
+            panic!("not a build command");
         };
-        index_build::build(&plan, &mut |_| {}).unwrap()
+        let plan = cli::plan_build(&build, &env).unwrap();
+        match &plan.sdk.found {
+            FoundSdk::Home { status, source } => {
+                assert_eq!(*source, SdkSource::InstallRoot);
+                assert_eq!(status.home, root.join("SDK"));
+            }
+            FoundSdk::None { tried } => panic!("no SDK found; tried {tried:?}"),
+        }
+        assert_eq!(plan.sdk.help_cache, Some(dir.join("help cache")));
+        plan
+    }
+
+    pub(crate) fn build(plan: &BuildPlan, decompiled: &Cell<usize>) -> BuildSummary {
+        let counting = |chm: &Path, cache: &Path| {
+            if se_index::sdk::cached_decompile(chm, cache).is_none() {
+                decompiled.set(decompiled.get().saturating_add(1));
+            }
+            se_index::sdk::decompile_help(chm, cache)
+        };
+        index_build::build_with(plan, &mut |_| {}, &counting).unwrap()
     }
 
     pub(crate) fn print_summary(summary: &BuildSummary) {
@@ -142,12 +166,15 @@ async fn real_build_with_the_sdk_then_every_tool() {
     let root = env_dir("SE_MCP_INSTALL");
     let dir = common::scratch("sdk-real-build");
 
+    let plan = plan(&root, &dir);
+    let decompiled = Cell::new(0usize);
     let started = Instant::now();
-    let first = build(&root, &dir);
+    let first = build(&plan, &decompiled);
     println!("first build (cold help cache): {:.2?}", started.elapsed());
     print_summary(&first);
+    let cold_runs = decompiled.get();
     let started = Instant::now();
-    let second = build(&root, &dir);
+    let second = build(&plan, &decompiled);
     println!("second build (warm help cache): {:.2?}", started.elapsed());
     print_summary(&second);
     assert!(first.sdk.help_failure.is_none(), "{:?}", first.sdk.help_failure);
@@ -155,9 +182,11 @@ async fn real_build_with_the_sdk_then_every_tool() {
     println!("pages the help file lists: {listed}");
     assert_eq!(first.help.as_ref().unwrap().pages, listed);
     assert_eq!(second.help.as_ref().unwrap().pages, listed);
-    assert!(first.help.as_ref().unwrap().pages > 0);
     assert!(first.help.as_ref().unwrap().program_files() > 0);
-    assert!(second.elapsed < first.elapsed);
+    // The second build reused the cache: no decompile ran, and help was still indexed.
+    assert_eq!(cold_runs, 1);
+    assert_eq!(decompiled.get(), 1);
+    assert_eq!(second.sdk.help_source, first.sdk.help_source);
 
     let index_path = dir.join("index.db");
     let index = Index::open(&index_path).unwrap();
