@@ -26,11 +26,13 @@ use std::time::Duration;
 
 pub use com::ComBackend;
 
+mod document_ref;
 pub mod properties;
 pub mod variables;
+pub use document_ref::DocumentRef;
 pub use properties::{
-    DocumentHeader, DocumentRead, DocumentRef, FieldValue, Page, PropertyInfo, PropertyList,
-    PropertySetInfo, PropertySetList, SetLookup, Text,
+    DocumentHeader, DocumentRead, FieldValue, Page, PropertyInfo, PropertyList, PropertySetInfo,
+    PropertySetList, SetLookup, Text,
 };
 pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
 
@@ -437,7 +439,8 @@ pub trait Backend: Send + Sync + fmt::Debug {
     ///
     /// # Errors
     ///
-    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when `document` is no longer open,
+    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when the document at the listed position
+    /// of a [`DocumentRef::At`] is gone or is no longer the listed one,
     /// [`ErrorKind::Unsupported`] when the document has no readable property sets.
     fn property_sets(
         &self,

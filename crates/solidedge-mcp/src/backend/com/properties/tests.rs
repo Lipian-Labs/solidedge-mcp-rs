@@ -13,9 +13,10 @@ use se_com::automation::{Access, AutomationError, Handle, Target, Value};
 use super::super::variables::read_variables;
 use super::super::{Automation, ItemAccess, Reader};
 use super::{read_properties, read_property_sets};
+use crate::backend::DocumentRef;
 use crate::backend::properties::{
-    DocumentHeader, DocumentRead, DocumentRef, FieldValue, MAX_KEPT_CHARS, Page, PropertyInfo,
-    PropertyList, PropertySetInfo, PropertySetList, SetLookup, Text,
+    DocumentHeader, DocumentRead, FieldValue, MAX_KEPT_CHARS, Page, PropertyInfo, PropertyList,
+    PropertySetInfo, PropertySetList, SetLookup, Text,
 };
 use crate::backend::variables::{
     FilterScan, MAX_FILTER_SCAN, OBJECT_TYPE_DIMENSION, OBJECT_TYPE_VARIABLE, VariableInfo,
@@ -354,36 +355,112 @@ fn odd_values_and_long_strings() {
     assert_eq!(fake.live(), 0, "the stray object was released");
 }
 
+fn at(index: usize, name: &str, full_path: &str) -> DocumentRef {
+    DocumentRef::At { index, name: Some(name.to_owned()), full_path: Some(full_path.to_owned()) }
+}
+
+/// Whether any member of the scripted object `id` other than its identity was read.
+fn contents_read(fake: &Fake, id: &str) -> bool {
+    fake.log()
+        .iter()
+        .any(|l| l.contains(&format!("{id}.Properties")) || l.contains(&format!("{id}.Variables")))
+}
+
 #[test]
-fn a_document_is_found_by_full_path_or_as_an_unsaved_name() {
+fn a_listed_document_is_read_after_checking_it_on_the_same_object() {
     let mut fake = model();
     fake.obj("asm", "Variables", "vars");
-    let by_path = DocumentRef::Path("c:/work/WIDGET.par".to_owned());
-    let (read, _) = with_reader(&fake, |r| read_property_sets(r, &by_path, ALL));
+    // A saved document by its listed position and full path (compared like Windows paths).
+    let (read, _) = with_reader(&fake, |r| {
+        read_property_sets(r, &at(0, "Widget.par", "c:/work/WIDGET.par"), ALL)
+    });
     assert!(matches!(read.unwrap(), DocumentRead::Read { document, .. } if document == part()));
     assert!(!fake.log().iter().any(|l| l.contains("ActiveDocument")));
+    // The documents' Item is read once, at the listed position (1-based), and nothing else.
+    let items: Vec<String> = fake.log().into_iter().filter(|l| l.contains("docs.Item")).collect();
+    assert_eq!(items, ["get docs.Item(1)"]);
     assert_eq!(fake.live(), 0);
-    // The never-saved assembly: by name, and only when its folder is empty.
-    let unsaved = DocumentRef::Unsaved("asm1".to_owned());
-    let (read, _) = with_reader(&fake, |r| read_variables(r, &unsaved, &query(None)));
+    // The never-saved assembly: by name, and only while its folder is empty.
+    let (read, _) = with_reader(&fake, |r| read_variables(r, &at(1, "asm1", ""), &query(None)));
     let DocumentRead::Read { document, .. } = read.unwrap() else { panic!() };
     assert_eq!(document.kind, Some(DocumentKind::Assembly));
-    // A full path that is no longer open.
-    let gone = DocumentRef::Path("C:\\Work\\Gone\u{7}.par".to_owned());
-    let (read, _) = with_reader(&fake, |r| read_property_sets(r, &gone, ALL));
-    assert_eq!(
-        read.unwrap_err(),
-        BackendError::NotFound {
-            what: "an open document with the full path \"C:\\Work\\Gone\\u{7}.par\" (it may \
-                   have been closed)"
-                .to_owned()
-        }
-    );
-    // A saved document is never found as an unsaved name.
+    assert_eq!(fake.live(), 0);
+}
+
+fn changed(position: usize) -> BackendError {
+    BackendError::NotFound {
+        what: format!(
+            "the document listed at position {position} (the documents changed while reading; \
+             call again)"
+        ),
+    }
+}
+
+#[test]
+fn a_replaced_document_is_refused_and_nothing_is_read_from_it() {
+    // The list showed Old.par at position 0; now Widget.par is there.
+    let fake = model();
+    let (read, leftover) =
+        with_reader(&fake, |r| read_property_sets(r, &at(0, "Old.par", "C:\\Work\\Old.par"), ALL));
+    assert_eq!(read.unwrap_err(), changed(1));
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    assert!(!contents_read(&fake, "part"), "{:?}", fake.log());
+    // Saved since it was listed as never saved, or the other way round: refused too.
+    let (read, _) =
+        with_reader(&fake, |r| read_variables(r, &at(0, "Widget.par", ""), &query(None)));
+    assert_eq!(read.unwrap_err(), changed(1));
+    let (read, _) =
+        with_reader(&fake, |r| read_property_sets(r, &at(1, "Asm1", "C:\\Work\\Asm1.asm"), ALL));
+    assert_eq!(read.unwrap_err(), changed(2));
+    // Closed: the position is past the end.
     let (read, _) = with_reader(&fake, |r| {
-        read_property_sets(r, &DocumentRef::Unsaved("Widget.par".to_owned()), ALL)
+        read_property_sets(r, &at(2, "Gone.par", "C:\\Work\\Gone.par"), ALL)
     });
+    assert_eq!(read.unwrap_err(), changed(3));
+    // A listed document with no full path cannot be checked.
+    let unchecked =
+        DocumentRef::At { index: 0, name: Some("Widget.par".to_owned()), full_path: None };
+    let (read, _) = with_reader(&fake, |r| read_property_sets(r, &unchecked, ALL));
     assert_eq!(read.unwrap_err().kind(), ErrorKind::NotFound);
+    assert!(!contents_read(&fake, "part") && !contents_read(&fake, "asm"), "{:?}", fake.log());
+    assert_eq!(fake.live(), 0);
+}
+
+#[test]
+fn a_namesake_never_replaces_the_checked_document() {
+    // The list showed [Widget.par, Asm1 (never saved)]. Since then a second never-saved Asm1
+    // was added after them: the read binds to position 1, the listed one.
+    let mut fake = model();
+    fake.int("docs", "Count", 3);
+    fake.obj("docs", "Item(3)", "twin");
+    fake.str("twin", "Name", "Asm1");
+    fake.str("twin", "FullName", "Asm1");
+    fake.str("twin", "Path", "");
+    fake.int("twin", "Type", 3);
+    fake.obj("twin", "Variables", "vars");
+    fake.obj("asm", "Variables", "vars");
+    let (read, _) = with_reader(&fake, |r| read_variables(r, &at(1, "Asm1", ""), &query(None)));
+    assert!(matches!(read.unwrap(), DocumentRead::Read { .. }));
+    assert!(contents_read(&fake, "asm"), "{:?}", fake.log());
+    assert!(!fake.log().iter().any(|l| l.starts_with("get twin.") || l.contains("docs.Item(3)")));
+    assert_eq!(fake.live(), 0);
+    // The namesake inserted BEFORE it instead: position 1 is now Widget.par, so the read is
+    // refused, not redirected to either Asm1.
+    let mut fake = model();
+    fake.int("docs", "Count", 3);
+    fake.obj("docs", "Item(1)", "twin");
+    fake.obj("docs", "Item(2)", "part");
+    fake.obj("docs", "Item(3)", "asm");
+    fake.str("twin", "Name", "Asm1");
+    fake.str("twin", "FullName", "Asm1");
+    fake.str("twin", "Path", "");
+    fake.int("twin", "Type", 3);
+    fake.obj("twin", "Variables", "vars");
+    fake.obj("asm", "Variables", "vars");
+    let (read, _) = with_reader(&fake, |r| read_variables(r, &at(1, "Asm1", ""), &query(None)));
+    assert_eq!(read.unwrap_err(), changed(2));
+    assert!(!contents_read(&fake, "twin") && !contents_read(&fake, "asm"), "{:?}", fake.log());
     assert_eq!(fake.live(), 0);
 }
 
@@ -485,10 +562,37 @@ fn without_the_query_the_collection_is_read() {
             total: 1,
             offset: 0,
             entries: vec![width()],
+            end: 1,
             unreadable: 0,
             filter: None,
         }
     );
+    assert_eq!(fake.live(), 0);
+}
+
+#[test]
+fn an_unreadable_entry_is_left_out_but_the_window_end_counts_it() {
+    // Entry 0 is not an object: the window 0..2 yields entry 1 only, and ends at 2.
+    let mut fake = model();
+    fake.set("list", "Item(1)", Answer::Val(Value::Int(7)));
+    let q = VariableQuery { offset: 0, limit: 2, filter: None };
+    let (read, _) = with_reader(&fake, |r| read_variables(r, &DocumentRef::Active, &q));
+    let DocumentRead::Read { data, .. } = read.unwrap() else { panic!() };
+    assert_eq!(data.entries.iter().map(|e| e.position).collect::<Vec<_>>(), [1]);
+    assert_eq!((data.end, data.unreadable, data.total), (2, 1, 3));
+    // A window of unreadable entries only still ends after them.
+    fake.set("list", "Item(2)", Answer::Val(Value::Int(7)));
+    let (read, _) = with_reader(&fake, |r| read_variables(r, &DocumentRef::Active, &q));
+    let DocumentRead::Read { data, .. } = read.unwrap() else { panic!() };
+    assert!(data.entries.is_empty());
+    assert_eq!((data.end, data.unreadable), (2, 2));
+    // Filtered: an unreadable entry, or one without a name, cannot be matched and is counted.
+    fake.unset("v2", "DisplayName");
+    let (read, _) =
+        with_reader(&fake, |r| read_variables(r, &DocumentRef::Active, &query(Some("t"))));
+    let DocumentRead::Read { data, .. } = read.unwrap() else { panic!() };
+    assert_eq!(data.filter, Some(FilterScan { scanned: 3, matched: 0 }));
+    assert_eq!((data.unreadable, data.end), (3, 0));
     assert_eq!(fake.live(), 0);
 }
 

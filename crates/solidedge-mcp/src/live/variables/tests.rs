@@ -33,6 +33,7 @@ fn table(entries: Vec<VariableInfo>, total: usize, offset: usize) -> DocumentRea
             source: VariableSource::Query,
             total,
             offset,
+            end: offset.saturating_add(entries.len()),
             entries,
             unreadable: 0,
             filter: None,
@@ -101,7 +102,7 @@ fn windows_filters_and_the_collection_note() {
          More: matches 2 to 2 are not shown; call again with offset=1.\n\
          The variable table's query was not answered, so these are the variables collection's \
          entries: variables only (no dimensions), unnamed internal ones included.\n\
-         1 entry could not be read.\n"
+         1 entry of those searched could not be read, so their names were not matched.\n"
     );
     let mut none = table(vec![], 4, 0);
     if let DocumentRead::Read { data, .. } = &mut none {
@@ -157,6 +158,127 @@ fn a_long_table_is_cut_on_a_row_boundary() {
              again with offset={shown}.\n",
             shown + 1
         )),
+        "{text}"
+    );
+}
+
+/// A table whose window `offset..end` read `entries`, the rest of it unreadable.
+fn gappy(
+    entries: Vec<VariableInfo>,
+    total: usize,
+    offset: usize,
+    end: usize,
+) -> DocumentRead<VariableTable> {
+    let mut read = table(entries, total, offset);
+    if let DocumentRead::Read { data, .. } = &mut read {
+        data.unreadable = end.saturating_sub(offset).saturating_sub(data.entries.len());
+        data.end = end;
+    }
+    read
+}
+
+#[test]
+fn an_unreadable_entry_neither_repeats_nor_skips_a_row_on_the_next_page() {
+    // limit=2: entry 0 unreadable, entry 1 read; the next page starts at 2, not 1.
+    let first = gappy(vec![entry(1, "B", VariableKind::Variable, 2.0)], 4, 0, 2);
+    assert_eq!(
+        variables(&first, None, 24_000).unwrap(),
+        "Variable table of \"Frame.asm\" (assembly): 4 entries; entries 1 to 2 (offset 0)\n\
+         Values are Solid Edge's internal values, not converted to the document's display \
+         units.\n\
+         - \"B\": variable = 2 (units: distance)\n\
+         More: entries 3 to 4 are not shown; call again with offset=2.\n\
+         1 entry in this window could not be read.\n"
+    );
+    let second = gappy(
+        vec![
+            entry(2, "C", VariableKind::Variable, 3.0),
+            entry(3, "D", VariableKind::Variable, 4.0),
+        ],
+        4,
+        2,
+        4,
+    );
+    let text = variables(&second, None, 24_000).unwrap();
+    assert!(
+        text.starts_with(
+            "Variable table of \"Frame.asm\" (assembly): 4 entries; entries 3 to 4 (offset 2)\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("More:"), "{text}");
+}
+
+#[test]
+fn a_window_of_unreadable_entries_still_offers_the_rest() {
+    let read = gappy(vec![], 5, 0, 2);
+    assert_eq!(
+        variables(&read, None, 24_000).unwrap(),
+        "Variable table of \"Frame.asm\" (assembly): 5 entries; entries 1 to 2 (offset 0)\n\
+         No entry in this window could be read.\n\
+         More: entries 3 to 5 are not shown; call again with offset=2.\n\
+         2 entries in this window could not be read.\n"
+    );
+    // The last window: nothing more to offer.
+    let text = variables(&gappy(vec![], 5, 3, 5), None, 24_000).unwrap();
+    assert!(
+        text.contains("entries 4 to 5 (offset 3)\nNo entry in this window could be read.\n"),
+        "{text}"
+    );
+    assert!(!text.contains("More:"), "{text}");
+}
+
+#[test]
+fn a_size_cut_page_continues_after_the_last_row_shown() {
+    // Every odd position unreadable, so positions run ahead of row numbers.
+    let entries: Vec<VariableInfo> = (0..250)
+        .map(|i| {
+            let mut e = entry(i * 2, &format!("N{:03}", i * 2), VariableKind::Variable, 1.0);
+            e.formula = Some(Text::new(&"f".repeat(300)));
+            e
+        })
+        .collect();
+    let text = variables(&gappy(entries, 1000, 0, 500), None, 24_000).unwrap();
+    assert!(text.chars().count() <= 24_000);
+    let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+    let last: usize = rows.last().unwrap()[4..7].parse().unwrap();
+    assert_eq!(last, (rows.len() - 1) * 2);
+    let next = last + 1;
+    assert!(
+        text.contains(&format!(
+            "More: entries {} to 1000 are not shown (this answer reached its size limit); call \
+             again with offset={next}.\n",
+            next + 1
+        )),
+        "{text}"
+    );
+    assert!(text.starts_with(&format!("Variable table of \"Frame.asm\" (assembly): 1000 entries; entries 1 to {next} (offset 0)\n")), "{text}");
+}
+
+#[test]
+fn a_filtered_scan_of_unreadable_entries_says_so() {
+    let mut read = table(vec![], 3, 0);
+    if let DocumentRead::Read { data, .. } = &mut read {
+        data.filter = Some(FilterScan { scanned: 3, matched: 0 });
+        data.unreadable = 3;
+        data.end = 0;
+    }
+    assert_eq!(
+        variables(&read, Some("t"), 24_000).unwrap(),
+        "Variable table of \"Frame.asm\" (assembly): 0 of 3 entries match \"t\".\n\
+         3 entries of those searched could not be read, so their names were not matched.\n"
+    );
+    // Matches are paged by match number: the next offset follows the rows shown.
+    let mut read = table(vec![entry(5, "T1", VariableKind::Variable, 1.0)], 9, 1);
+    if let DocumentRead::Read { data, .. } = &mut read {
+        data.filter = Some(FilterScan { scanned: 9, matched: 3 });
+        data.unreadable = 2;
+        data.end = 2;
+    }
+    let text = variables(&read, Some("t"), 24_000).unwrap();
+    assert!(text.contains("; match 2 (offset 1)\n"), "{text}");
+    assert!(
+        text.contains("More: matches 3 to 3 are not shown; call again with offset=2.\n"),
         "{text}"
     );
 }

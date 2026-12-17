@@ -16,10 +16,12 @@
 
 use se_com::automation::{Handle, Target, Value};
 
-use super::properties::{call_value, count, field, item, open_document, text};
+use super::document::checked_document;
+use super::properties::{call_value, count, field, item, text};
 use super::{Automation, Object, Reader};
 use crate::backend::BackendError;
-use crate::backend::properties::{DocumentRead, DocumentRef, Text};
+use crate::backend::DocumentRef;
+use crate::backend::properties::{DocumentRead, Text};
 use crate::backend::variables::{
     FilterScan, MAX_FILTER_SCAN, VariableInfo, VariableKind, VariableQuery, VariableSource,
     VariableTable, reads_variables,
@@ -76,7 +78,7 @@ pub(super) fn read_variables<A: Automation>(
     target: &DocumentRef,
     query: &VariableQuery,
 ) -> Result<DocumentRead<VariableTable>, BackendError> {
-    let Some(doc) = open_document(reader, target)? else {
+    let Some(doc) = checked_document(reader, target)? else {
         return Ok(DocumentRead::NoActiveDocument);
     };
     let document = doc.header;
@@ -107,6 +109,7 @@ pub(super) fn read_variables<A: Automation>(
         total,
         offset: query.offset,
         entries: Vec::new(),
+        end: query.offset,
         unreadable: 0,
         filter: None,
     };
@@ -124,6 +127,7 @@ pub(super) fn read_variables<A: Automation>(
                     None => table.unreadable = table.unreadable.saturating_add(1),
                 }
             }
+            table.end = end.max(query.offset);
         }
         Some(filter) => {
             let wanted = filter.to_lowercase();
@@ -136,6 +140,10 @@ pub(super) fn read_variables<A: Automation>(
                     continue;
                 };
                 let name = entry_name(reader, var)?;
+                if name.is_none() {
+                    // Without a name it cannot be matched: as good as unreadable here.
+                    table.unreadable = table.unreadable.saturating_add(1);
+                }
                 if name.as_ref().is_some_and(|n| n.text.to_lowercase().contains(&wanted)) {
                     if (query.offset..end).contains(&scan.matched) {
                         let info = entry(reader, var, position, Some(name))?;
@@ -145,6 +153,7 @@ pub(super) fn read_variables<A: Automation>(
                 }
                 reader.release(var);
             }
+            table.end = scan.matched.min(end).max(query.offset);
             table.filter = Some(scan);
         }
     }

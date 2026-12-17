@@ -46,6 +46,11 @@ mod support {
         pub(crate) asked: Vec<DocumentRef>,
         /// The windows asked for.
         pub(crate) pages: Vec<(usize, usize)>,
+        /// Variable-table positions that cannot be read.
+        pub(crate) unreadable_vars: Vec<usize>,
+        /// Swapped in at this position right after the documents are listed, as if the user
+        /// replaced the document between the tool's list and its read.
+        pub(crate) replace_after_list: Option<(usize, DocumentInfo)>,
     }
 
     /// A [`Backend`] with scripted answers.
@@ -59,18 +64,28 @@ mod support {
                 return Err(e);
             }
             s.asked.push(target.clone());
-            let found = s.docs.iter().find(|d| match target {
-                DocumentRef::Active => d.active == Some(true),
-                DocumentRef::Path(p) => d.full_path.as_deref().is_some_and(|f| same_name(f, p)),
-                DocumentRef::Unsaved(n) => {
-                    d.full_path.as_deref() == Some("")
-                        && d.name.as_deref().is_some_and(|m| same_name(m, n))
+            // As the COM backend: the document at the position, checked by full path or, never
+            // saved, by name.
+            let found = match target {
+                DocumentRef::Active => s.docs.iter().find(|d| d.active == Some(true)),
+                DocumentRef::At { index, name, full_path } => {
+                    s.docs.get(*index).filter(|d| match (full_path.as_deref(), &d.full_path) {
+                        (Some(""), Some(f)) if f.is_empty() => {
+                            matches!((name, &d.name), (Some(a), Some(b)) if same_name(a, b))
+                        }
+                        (Some(p), Some(f)) => !p.is_empty() && same_name(p, f),
+                        _ => false,
+                    })
                 }
-            });
+            };
             match (found, target) {
                 (Some(d), _) => Ok(Some(DocumentHeader { name: d.name.clone(), kind: d.kind })),
                 (None, DocumentRef::Active) => Ok(None),
-                (None, _) => Err(BackendError::NotFound { what: "that document".into() }),
+                (None, _) => Err(BackendError::NotFound {
+                    what: "the document listed there (the documents changed while reading; \
+                           call again)"
+                        .into(),
+                }),
             }
         }
     }
@@ -86,10 +101,17 @@ mod support {
         }
 
         fn documents(&self, options: ListOptions) -> Result<DocumentList, BackendError> {
-            let s = self.0.lock().unwrap();
+            let mut s = self.0.lock().unwrap();
             if let Some(e) = s.fail.clone() {
                 return Err(e);
             }
+            let listed = s.docs.clone();
+            if let Some((at, doc)) = s.replace_after_list.take()
+                && let Some(slot) = s.docs.get_mut(at)
+            {
+                *slot = doc;
+            }
+            let s = Script { docs: listed, ..Script::default() };
             let items = s
                 .docs
                 .iter()
@@ -188,12 +210,25 @@ mod support {
             s.pages.push((query.offset, query.limit));
             let total = s.vars.len();
             let page = Page { offset: query.offset, limit: query.limit };
-            let (entries, filter) = match &query.filter {
-                None => (s.vars[window(page, total)].to_vec(), None),
+            // As the COM backend: an unreadable entry is left out (unfiltered) or cannot be
+            // matched (filtered), and counted; `end` is where the next window starts.
+            let readable = |v: &&VariableInfo| !s.unreadable_vars.contains(&v.position);
+            let (entries, filter, unreadable, end) = match &query.filter {
+                None => {
+                    let range = window(page, total);
+                    let end = range.end.max(query.offset);
+                    let all = &s.vars[range];
+                    let entries: Vec<VariableInfo> = all.iter().filter(readable).cloned().collect();
+                    let unreadable = all.len().saturating_sub(entries.len());
+                    (entries, None, unreadable, end)
+                }
                 Some(f) => {
                     let scanned = total.min(MAX_FILTER_SCAN);
-                    let matches: Vec<VariableInfo> = s.vars[..scanned]
-                        .iter()
+                    let readable_ones: Vec<&VariableInfo> =
+                        s.vars[..scanned].iter().filter(readable).collect();
+                    let unreadable = scanned.saturating_sub(readable_ones.len());
+                    let matches: Vec<VariableInfo> = readable_ones
+                        .into_iter()
                         .filter(|v| {
                             v.name
                                 .as_ref()
@@ -202,7 +237,10 @@ mod support {
                         .cloned()
                         .collect();
                     let matched = matches.len();
-                    (matches[window(page, matched)].to_vec(), Some(FilterScan { scanned, matched }))
+                    let end =
+                        matched.min(query.offset.saturating_add(query.limit)).max(query.offset);
+                    let entries = matches[window(page, matched)].to_vec();
+                    (entries, Some(FilterScan { scanned, matched }), unreadable, end)
                 }
             };
             let data = VariableTable {
@@ -210,7 +248,8 @@ mod support {
                 total,
                 offset: query.offset,
                 entries,
-                unreadable: 0,
+                end,
+                unreadable,
                 filter,
             };
             Ok(DocumentRead::Read { document, data })
@@ -414,8 +453,16 @@ async fn properties_of_the_active_document_and_of_one_set() {
     assert_eq!(
         asked[3..],
         [
-            DocumentRef::Unsaved("Asm1".to_owned()),
-            DocumentRef::Path("C:\\Work\\Widget.par".to_owned())
+            DocumentRef::At {
+                index: 1,
+                name: Some("Asm1".to_owned()),
+                full_path: Some(String::new())
+            },
+            DocumentRef::At {
+                index: 0,
+                name: Some("Widget.par".to_owned()),
+                full_path: Some("C:\\Work\\Widget.par".to_owned())
+            }
         ]
     );
     assert_eq!(
@@ -621,5 +668,50 @@ async fn not_running_busy_and_timeout() {
     // The next call recovers.
     backend.0.lock().unwrap().fail = None;
     assert!(ok(&client, "se_variables", json!({})).await.starts_with("Variable table of "));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_document_replaced_between_the_list_and_the_read_is_refused() {
+    let backend = workshop();
+    let other = doc("Other.par", DocumentKind::Part, true, "C:\\Work\\Other.par");
+    backend.0.lock().unwrap().replace_after_list = Some((0, other));
+    let client =
+        connect("replaced", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
+    assert_eq!(
+        err(&client, "se_variables", json!({"document": "Widget.par"})).await,
+        "Not found: the document listed there (the documents changed while reading; call again)."
+    );
+    // The active document is read as it is now, without a position to check.
+    let active = ok(&client, "se_variables", json!({})).await;
+    assert!(active.starts_with("Variable table of \"Other.par\" (part)"), "{active}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn variable_pages_walk_every_readable_entry_once_across_unreadable_ones() {
+    let backend = workshop();
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.vars = (0..9).map(|i| var(i, &format!("E{i}"), 1.0)).collect();
+        // The first entry, and a whole window (positions 4 and 5 with limit 2), unreadable.
+        s.unreadable_vars = vec![0, 4, 5];
+    }
+    let client =
+        connect("var-pages", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
+    let mut seen = Vec::new();
+    let mut offsets = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        offsets.push(offset);
+        let text = ok(&client, "se_variables", json!({"limit": 2, "offset": offset})).await;
+        seen.extend(text.lines().filter(|l| l.starts_with("- ")).map(|l| l[3..5].to_owned()));
+        let Some(at) = text.find("call again with offset=") else { break };
+        let rest = &text[at + "call again with offset=".len()..];
+        offset = rest[..rest.find('.').unwrap()].parse().unwrap();
+        assert!(offsets.len() < 10, "{text}");
+    }
+    assert_eq!(offsets, [0, 2, 4, 6, 8]);
+    assert_eq!(seen, ["E1", "E2", "E3", "E6", "E7", "E8"], "no repeat and no gap");
     client.cancel().await.unwrap();
 }

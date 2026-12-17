@@ -209,19 +209,65 @@ fn dates_and_odd_values() {
 }
 
 #[test]
-fn a_selected_document_is_found_again_by_path_or_unsaved_name() {
+fn a_selected_document_is_handed_over_with_its_position_and_identity() {
     let mut doc = DocumentInfo {
         name: Some("Part1".to_owned()),
         full_path: Some(String::new()),
         ..DocumentInfo::default()
     };
-    assert_eq!(document_ref(&doc), Ok(DocumentRef::Unsaved("Part1".to_owned())));
+    let at = |full: Option<&str>| DocumentRef::At {
+        index: 4,
+        name: Some("Part1".to_owned()),
+        full_path: full.map(str::to_owned),
+    };
+    assert_eq!(document_ref(&doc, 4), Ok(at(Some(""))));
     doc.full_path = Some("C:\\Work\\Part1.par".to_owned());
-    assert_eq!(document_ref(&doc), Ok(DocumentRef::Path("C:\\Work\\Part1.par".to_owned())));
+    assert_eq!(document_ref(&doc, 4), Ok(at(Some("C:\\Work\\Part1.par"))));
     doc.full_path = None;
     assert!(
-        document_ref(&doc)
+        document_ref(&doc, 4)
             .unwrap_err()
             .starts_with("Solid Edge did not give the full path of \"Part1\"")
     );
+}
+
+fn unknown() -> PropertyInfo {
+    PropertyInfo { name: None, value: FieldValue::Unknown }
+}
+
+/// The backend keeps one row per position, unreadable ones included, so the next offset
+/// follows positions: no repeat and no gap, also when a whole window is unreadable.
+#[test]
+fn unreadable_properties_keep_their_place_in_the_paging() {
+    let mut read =
+        custom(vec![unknown(), PropertyInfo { name: t("B"), value: FieldValue::Integer(2) }], 5, 0);
+    if let DocumentRead::Read { data: SetLookup::Found(list), .. } = &mut read {
+        list.unreadable = 1;
+    }
+    assert_eq!(
+        properties(&read, "Custom", 24_000).unwrap(),
+        "Property set \"Custom\" of \"Widget.par\" (part): 5 properties; properties 1 to 2 \
+         (offset 0)\n\
+         - (name unknown) = unknown\n\
+         - \"B\" = 2 (integer)\n\
+         More: properties 3 to 5 are not shown; call again with offset=2.\n\
+         1 of these properties could not be read.\n"
+    );
+    let mut read = custom(vec![unknown(), unknown()], 5, 2);
+    if let DocumentRead::Read { data: SetLookup::Found(list), .. } = &mut read {
+        list.unreadable = 2;
+    }
+    let text = properties(&read, "Custom", 24_000).unwrap();
+    assert!(text.contains("properties 3 to 4 (offset 2)\n"), "{text}");
+    assert!(text.contains("call again with offset=4.\n"), "{text}");
+    // The sets list works the same way.
+    let mut read = sets(4, 0, &[("Summary", Some(2))]);
+    if let DocumentRead::Read { data, .. } = &mut read {
+        data.sets.insert(0, PropertySetInfo::default());
+        data.unreadable = 1;
+    }
+    let text = property_sets(&read, 24_000).unwrap();
+    assert!(text.contains("- (name unknown): size unknown\n"), "{text}");
+    assert!(text.contains("call again with offset=2.\n"), "{text}");
+    assert!(text.contains("1 of these sets could not be read.\n"), "{text}");
 }

@@ -716,6 +716,7 @@ pub(super) fn read_active_document<A: Automation>(
 #[cfg(test)]
 mod tests;
 
+mod document;
 mod properties;
 mod variables;
 use super::{

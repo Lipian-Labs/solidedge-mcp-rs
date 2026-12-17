@@ -77,6 +77,7 @@ pub fn variables(
     };
     let doc = super::properties::document_label(document);
     let total = table.total;
+    let filtered = matches!((&table.filter, filter), (Some(_), Some(_)));
     let notes = |text: &mut String| {
         if table.source == VariableSource::Collection {
             text.push_str(
@@ -85,10 +86,18 @@ pub fn variables(
                  included.\n",
             );
         }
-        if table.unreadable > 0 {
-            let n = table.unreadable;
-            let _ =
-                writeln!(text, "{n} entr{} could not be read.", if n == 1 { "y" } else { "ies" });
+        let n = table.unreadable;
+        if n > 0 {
+            let entries = if n == 1 { "entry" } else { "entries" };
+            if filtered {
+                let _ = writeln!(
+                    text,
+                    "{n} {entries} of those searched could not be read, so their names were not \
+                     matched."
+                );
+            } else {
+                let _ = writeln!(text, "{n} {entries} in this window could not be read.");
+            }
         }
     };
     let units_note = "Values are Solid Edge's internal values, not converted to the document's \
@@ -99,7 +108,8 @@ pub fn variables(
         return Ok(out);
     }
     let offset = table.offset;
-    // The list the window is taken from: every entry, or the matches.
+    // The list the window is taken from: every entry (by table position), or the matches (by
+    // match number).
     let (listed, nouns, what) = match (&table.filter, filter) {
         (Some(scan), Some(f)) => {
             let mut what = format!(
@@ -119,29 +129,55 @@ pub fn variables(
         }
         _ => (total, "entries", format!("{total} entr{}", if total == 1 { "y" } else { "ies" })),
     };
+    let noun = if filtered { "match" } else { "entry" };
     if table.entries.is_empty() {
-        let mut out = if listed == 0 {
-            format!("Variable table of {doc}: {what}.\n")
-        } else {
-            format!(
-                "Variable table of {doc}: {what}; none at offset {offset} (offsets run from 0 to \
-                 {}).\n",
-                listed.saturating_sub(1)
-            )
-        };
+        if listed == 0 || offset >= listed {
+            let mut out = if listed == 0 {
+                format!("Variable table of {doc}: {what}.\n")
+            } else {
+                format!(
+                    "Variable table of {doc}: {what}; none at offset {offset} (offsets run from 0 \
+                     to {}).\n",
+                    listed.saturating_sub(1)
+                )
+            };
+            notes(&mut out);
+            return Ok(out);
+        }
+        // A window in range whose entries could none be read: say so and go on after it.
+        let end = table.end.clamp(offset, listed);
+        let mut out = format!(
+            "Variable table of {doc}: {what}{}\nNo entry in this window could be read.\n",
+            range(noun, nouns, offset, end, listed)
+        );
+        out.push_str(&more_line(nouns, end, listed, false));
         notes(&mut out);
         return Ok(out);
     }
+    // The position after the first `shown` rows: unfiltered, after the last row's table
+    // position, or after the whole window read when every row is shown (unreadable entries
+    // after the last row included); filtered, after the last match shown.
+    let end_after = |shown: usize| -> usize {
+        if filtered {
+            return offset.saturating_add(shown);
+        }
+        if shown >= table.entries.len() {
+            return table.end.max(offset);
+        }
+        shown
+            .checked_sub(1)
+            .and_then(|last| table.entries.get(last))
+            .map_or(offset, |e| e.position.saturating_add(1))
+    };
     let rows: Vec<String> = table.entries.iter().map(entry_line).collect();
     let header = |shown: usize| {
-        let noun = if nouns == "matches" { "match" } else { "entry" };
         format!(
             "Variable table of {doc}: {what}{}\n{units_note}",
-            range(noun, nouns, offset, shown, listed)
+            range(noun, nouns, offset, end_after(shown).min(listed), listed)
         )
     };
     let footer = |shown: usize, cut: bool| {
-        let mut text = more_line(nouns, offset, shown, listed, cut);
+        let mut text = more_line(nouns, end_after(shown), listed, cut);
         notes(&mut text);
         text
     };

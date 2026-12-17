@@ -112,10 +112,14 @@ pub struct VariableTable {
     pub total: usize,
     /// The `offset` asked for.
     pub offset: usize,
-    /// The entries read.
+    /// The entries read. Unfiltered, an entry that could not be read at all is left out, so
+    /// positions come from [`VariableInfo::position`], not from the index in this list.
     pub entries: Vec<VariableInfo>,
-    /// How many entries could not be read at all (left out of `entries`, or for a filter,
-    /// not scanned).
+    /// Where the next window starts: unfiltered, the table position after the window read
+    /// (unreadable entries included); filtered, the match after the window.
+    pub end: usize,
+    /// How many entries could not be read at all: unfiltered, of the window (left out of
+    /// `entries`); filtered, of the entries scanned (their names could not be matched).
     pub unreadable: usize,
     /// For a filtered read, what the scan covered.
     pub filter: Option<FilterScan>,

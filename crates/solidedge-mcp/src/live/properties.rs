@@ -9,10 +9,10 @@ use se_com::automation::OleDate;
 
 use super::{MAX_NAME_CHARS, quoted_name, safe_text, select};
 use crate::backend::properties::{
-    DocumentHeader, DocumentRead, DocumentRef, FieldValue, MAX_DOCUMENTS_SEARCHED,
-    MAX_SETS_SEARCHED, Page, PropertyList, PropertySetList, SetLookup, Text,
+    DocumentHeader, DocumentRead, FieldValue, MAX_DOCUMENTS_SEARCHED, MAX_SETS_SEARCHED, Page,
+    PropertyList, PropertySetList, SetLookup, Text,
 };
-use crate::backend::{Backend, BackendError, DocumentInfo, ListOptions};
+use crate::backend::{Backend, BackendError, DocumentInfo, DocumentRef, ListOptions};
 
 /// `se_properties` rows per call: default and maximum (property sets, or one set's
 /// properties).
@@ -89,7 +89,8 @@ pub fn value_text(value: &FieldValue, typed: bool) -> String {
 }
 
 /// The document `document` names (a name or full path, chosen by [`select`] among the first
-/// [`MAX_DOCUMENTS_SEARCHED`] open documents), or the active one when it is `None`. The inner
+/// [`MAX_DOCUMENTS_SEARCHED`] open documents) as its listed position and identity, which the
+/// backend checks on the object it reads; or the active one when it is `None`. The inner
 /// `Err` is the text of an error result.
 ///
 /// # Errors
@@ -104,17 +105,21 @@ pub fn resolve(
     };
     let options = ListOptions { offset: 0, limit: MAX_DOCUMENTS_SEARCHED, with_paths: true };
     let list = backend.documents(options)?;
-    Ok(select(&list, name)
-        .map_err(|text| text.replace("with `name` set to", "with `document` set to"))
-        .and_then(document_ref))
+    let chosen = select(&list, name)
+        .map_err(|text| text.replace("with `name` set to", "with `document` set to"));
+    Ok(chosen.and_then(|doc| {
+        // `select` returns a reference into `list.items`, whose positions start at the offset.
+        let at = list.items.iter().position(|d| std::ptr::eq(d, doc)).unwrap_or(usize::MAX);
+        document_ref(doc, list.offset.saturating_add(at))
+    }))
 }
 
-/// How a later call finds `doc` again: by its full path, or for a document never saved by its
-/// name ([`select`] proved it unique).
-fn document_ref(doc: &DocumentInfo) -> Result<DocumentRef, String> {
+/// How the backend checks it reads `doc`, listed at 0-based `index`: by its full path, or for
+/// a document never saved by its name ([`select`] proved it unique in the list).
+fn document_ref(doc: &DocumentInfo, index: usize) -> Result<DocumentRef, String> {
+    let at = DocumentRef::At { index, name: doc.name.clone(), full_path: doc.full_path.clone() };
     match (doc.full_path.as_deref(), doc.name.as_deref()) {
-        (Some(path), _) if !path.is_empty() => Ok(DocumentRef::Path(path.to_owned())),
-        (Some(_), Some(name)) => Ok(DocumentRef::Unsaved(name.to_owned())),
+        (Some(path), name) if !path.is_empty() || name.is_some() => Ok(at),
         _ => Err(format!(
             "Solid Edge did not give the full path of {}, so it cannot be found again to be \
              read. Try again, or make it the active document and leave `document` out.",
@@ -145,28 +150,24 @@ pub(crate) fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// "; properties 3 to 7 (offset 2)" for a window that is not the whole list, else "".
-pub(crate) fn range(noun: &str, nouns: &str, offset: usize, shown: usize, total: usize) -> String {
+/// "; properties 3 to 7 (offset 2)" for the window of positions `offset..end` when it is not
+/// the whole list, else "".
+pub(crate) fn range(noun: &str, nouns: &str, offset: usize, end: usize, total: usize) -> String {
     let first = offset.saturating_add(1);
-    let last = offset.saturating_add(shown);
-    if offset == 0 && shown == total {
+    let last = end;
+    if offset == 0 && end == total {
         String::new()
-    } else if shown == 1 {
+    } else if end.saturating_sub(offset) == 1 {
         format!("; {noun} {first} (offset {offset})")
     } else {
         format!("; {nouns} {first} to {last} (offset {offset})")
     }
 }
 
-/// The footer's \"More:\" line when rows from `offset + shown` on were not shown.
-pub(crate) fn more_line(
-    nouns: &str,
-    offset: usize,
-    shown: usize,
-    total: usize,
-    cut: bool,
-) -> String {
-    let next = offset.saturating_add(shown);
+/// The footer's "More:" line when the rows from position `next` on were not shown; `next`
+/// is the position after the last one this answer covers, so the next call neither repeats nor
+/// skips a row.
+pub(crate) fn more_line(nouns: &str, next: usize, total: usize, cut: bool) -> String {
     if next >= total {
         return String::new();
     }
@@ -254,10 +255,13 @@ pub fn property_sets(
         })
         .collect();
     let header = |shown: usize| {
-        format!("Property sets of {doc}: {total}{}\n", range("set", "sets", offset, shown, total))
+        format!(
+            "Property sets of {doc}: {total}{}\n",
+            range("set", "sets", offset, offset.saturating_add(shown), total)
+        )
     };
     let footer = |shown: usize, cut: bool| {
-        let mut text = more_line("sets", offset, shown, total, cut);
+        let mut text = more_line("sets", offset.saturating_add(shown), total, cut);
         if list.unreadable > 0 {
             let _ = writeln!(text, "{} of these sets could not be read.", list.unreadable);
         }
@@ -345,11 +349,11 @@ fn property_list(doc: &str, list: &PropertyList, max_chars: usize) -> String {
         format!(
             "Property set {set} of {doc}: {total} propert{}{}\n",
             if total == 1 { "y" } else { "ies" },
-            range("property", "properties", offset, shown, total)
+            range("property", "properties", offset, offset.saturating_add(shown), total)
         )
     };
     let footer = |shown: usize, cut: bool| {
-        let mut text = more_line("properties", offset, shown, total, cut);
+        let mut text = more_line("properties", offset.saturating_add(shown), total, cut);
         if list.unreadable > 0 {
             let _ = writeln!(text, "{} of these properties could not be read.", list.unreadable);
         }

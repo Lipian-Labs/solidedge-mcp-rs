@@ -206,12 +206,15 @@ fn properties_and_variables_of_the_running_solid_edge() {
         println!("  filter scan: {:?}", data.filter);
     }
     assert_eq!(backend.live_handles().unwrap(), Some(0), "the filter left handles behind");
-    if let Some(doc) = list.items.iter().find(|d| d.active == Some(true)) {
-        let target = match doc.full_path.as_deref() {
-            Some(p) if !p.is_empty() => DocumentRef::Path(p.to_owned()),
-            _ => DocumentRef::Unsaved(doc.name.clone().unwrap_or_default()),
+    if let Some((index, doc)) = list.items.iter().enumerate().find(|(_, d)| d.active == Some(true))
+    {
+        let target =
+            DocumentRef::At { index, name: doc.name.clone(), full_path: doc.full_path.clone() };
+        let by = if doc.full_path.as_deref().is_some_and(|p| !p.is_empty()) {
+            "listed position, checked by full path"
+        } else {
+            "listed position, checked by name"
         };
-        let by = if matches!(target, DocumentRef::Path(_)) { "full path" } else { "unsaved name" };
         let started = Instant::now();
         let read = backend.property_sets(&target, page);
         let Some(read) = stop_on(&format!("property sets by {by}"), started.elapsed(), read) else {

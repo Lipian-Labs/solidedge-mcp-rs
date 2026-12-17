@@ -1,34 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The COM readers of `se_properties`, and what `se_variables` shares with them: finding the
-//! document a call names, method calls whose objects are recorded, and values in the value
-//! model's terms.
+//! The COM readers of `se_properties`, and what `se_variables` shares with them: method calls
+//! whose objects are recorded, and values in the value model's terms. The document comes from
+//! [`checked_document`](super::document::checked_document).
 //!
 //! # Members used
 //!
 //! All checked as read-only in the API index built from the installed type libraries.
-//! Application: `ActiveDocument`, `Documents` (gets). Documents: `Count` (get), `Item(index)`
-//! ([`Reader::item`]'s get-then-call). Document: `Name`, `FullName`, `Path`, `Type`,
-//! `Properties` (gets). The property sets collection and a property set: `Count`, `Name`
+//! Document: `Properties` (get). The property sets collection and a property set: `Count`, `Name`
 //! (gets) and `Item(index)`, which the type libraries declare as a METHOD and which is called
 //! as one, 1-based (measured on Solid Edge 2026: index 0 is refused). A property: `Name` and
 //! `Value` (gets). Nothing is put, saved or activated.
 
 use se_com::automation::{AutomationError, Handle, Target, Value};
 
+use super::document::checked_document;
 use super::{Automation, Object, Reader, degrades, fatal};
 use crate::backend::properties::{
-    DocumentHeader, DocumentRead, DocumentRef, FieldValue, MAX_DOCUMENTS_SEARCHED,
-    MAX_SETS_SEARCHED, Page, PropertyInfo, PropertyList, PropertySetInfo, PropertySetList,
-    SetLookup, Text, reads_properties, same_name,
+    DocumentRead, FieldValue, MAX_SETS_SEARCHED, Page, PropertyInfo, PropertyList, PropertySetInfo,
+    PropertySetList, SetLookup, Text, reads_properties, same_name,
 };
-use crate::backend::{BackendError, DocumentKind};
-use crate::live::{MAX_NAME_CHARS, MAX_PATH_CHARS, safe_text, same_file_name};
-
-/// A document found for a call: its handle (recorded by the reader) and what it is.
-pub(super) struct OpenDocument {
-    pub(super) handle: Handle,
-    pub(super) header: DocumentHeader,
-}
+use crate::backend::{BackendError, DocumentRef};
 
 /// A method call whose objects are recorded. `Ok(None)` when the member was not answered.
 pub(super) fn call_value<A: Automation>(
@@ -121,79 +112,6 @@ fn field_value<A: Automation>(reader: &mut Reader<'_, A>, value: Value) -> Field
     }
 }
 
-/// Name and kind of a document.
-fn header<A: Automation>(
-    reader: &mut Reader<'_, A>,
-    doc: Handle,
-) -> Result<DocumentHeader, BackendError> {
-    let name = reader.string(doc.into(), "Name", "Document.Name")?;
-    let kind = reader.integer(doc.into(), "Type", "Document.Type")?.map(DocumentKind::from_raw);
-    Ok(DocumentHeader { name, kind })
-}
-
-/// The document `target` names, `None` when it is the active one and none is active.
-pub(super) fn open_document<A: Automation>(
-    reader: &mut Reader<'_, A>,
-    target: &DocumentRef,
-) -> Result<Option<OpenDocument>, BackendError> {
-    let documents = reader.documents()?;
-    let count = reader.count(documents)?;
-    if *target == DocumentRef::Active {
-        reader.release(documents);
-        if count == Some(0) {
-            return Ok(None);
-        }
-        return match reader.object(Target::Root, "ActiveDocument", "Application.ActiveDocument")? {
-            Object::Nothing => Ok(None),
-            Object::Unknown => {
-                Err(BackendError::Unsupported { what: "the active document".to_owned() })
-            }
-            Object::Some(handle) => {
-                Ok(Some(OpenDocument { handle, header: header(reader, handle)? }))
-            }
-        };
-    }
-    let total =
-        count.ok_or_else(|| BackendError::Unsupported { what: "Documents.Count".to_owned() })?;
-    let mut found = None;
-    for index in 1..=total.min(MAX_DOCUMENTS_SEARCHED) {
-        let Some(doc) = reader.item(documents, index)? else { continue };
-        let hit = match target {
-            DocumentRef::Path(path) => reader
-                .string(doc.into(), "FullName", "Document.FullName")?
-                .is_some_and(|full| full.contains(['\\', '/']) && same_file_name(&full, path)),
-            DocumentRef::Unsaved(name) => {
-                let named = reader
-                    .string(doc.into(), "Name", "Document.Name")?
-                    .is_some_and(|n| same_file_name(&n, name));
-                named && reader.string(doc.into(), "Path", "Document.Path")?.as_deref() == Some("")
-            }
-            DocumentRef::Active => false,
-        };
-        if hit {
-            found = Some(doc);
-            break;
-        }
-        reader.release(doc);
-    }
-    reader.release(documents);
-    let Some(handle) = found else {
-        let what = match target {
-            DocumentRef::Path(path) => format!(
-                "an open document with the full path \"{}\" (it may have been closed)",
-                safe_text(path, MAX_PATH_CHARS)
-            ),
-            DocumentRef::Unsaved(name) => format!(
-                "an open document never saved named \"{}\" (it may have been closed or saved)",
-                safe_text(name, MAX_NAME_CHARS)
-            ),
-            DocumentRef::Active => "the active document".to_owned(),
-        };
-        return Err(BackendError::NotFound { what });
-    };
-    Ok(Some(OpenDocument { handle, header: header(reader, handle)? }))
-}
-
 /// The document's property sets collection.
 fn property_sets_of<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -215,7 +133,7 @@ pub(super) fn read_property_sets<A: Automation>(
     target: &DocumentRef,
     page: Page,
 ) -> Result<DocumentRead<PropertySetList>, BackendError> {
-    let Some(doc) = open_document(reader, target)? else {
+    let Some(doc) = checked_document(reader, target)? else {
         return Ok(DocumentRead::NoActiveDocument);
     };
     let document = doc.header;
@@ -253,7 +171,7 @@ pub(super) fn read_properties<A: Automation>(
     set_name: &str,
     page: Page,
 ) -> Result<DocumentRead<SetLookup>, BackendError> {
-    let Some(doc) = open_document(reader, target)? else {
+    let Some(doc) = checked_document(reader, target)? else {
         return Ok(DocumentRead::NoActiveDocument);
     };
     let document = doc.header;

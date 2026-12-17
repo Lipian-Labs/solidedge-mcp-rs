@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The plain data of `se_properties` (a document's file properties, by property set) and what
-//! it shares with `se_variables`: which document a call reads ([`DocumentRef`]), what it says
-//! about that document ([`DocumentHeader`], [`DocumentRead`]), capped text ([`Text`]) and
-//! values ([`FieldValue`]).
+//! it shares with `se_variables`: what a read says about its document ([`DocumentHeader`],
+//! [`DocumentRead`]), capped text ([`Text`]) and values ([`FieldValue`]). Which document a
+//! call reads is a [`DocumentRef`](super::DocumentRef).
 //!
 //! Like the rest of [`crate::backend`], nothing here borrows from COM: a second backend (the
 //! phase 5 add-in) can produce the same data.
@@ -16,19 +16,8 @@ pub const MAX_KEPT_CHARS: usize = 4096;
 /// The most property sets [`Backend::properties`](super::Backend::properties) searches for a
 /// set's name.
 pub const MAX_SETS_SEARCHED: usize = 256;
-/// The most open documents searched for a document given by name or full path.
+/// The most open documents listed to choose a document given by name or full path.
 pub const MAX_DOCUMENTS_SEARCHED: usize = 1000;
-
-/// Which document a call reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DocumentRef {
-    /// The active document.
-    Active,
-    /// The open document with this full path (compared by Windows file-name rules).
-    Path(String),
-    /// The one open document never saved that has this name.
-    Unsaved(String),
-}
 
 /// The document a call read, as far as Solid Edge said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -142,7 +131,8 @@ pub struct PropertySetList {
     pub total: usize,
     /// The 0-based position of `sets[0]`.
     pub offset: usize,
-    /// The sets read.
+    /// The sets read, one per position of the window, so `offset + i` is the position of
+    /// `sets[i]`; a set that could not be read at all is all unknown.
     pub sets: Vec<PropertySetInfo>,
     /// How many of `sets` could not be read at all.
     pub unreadable: usize,
@@ -166,8 +156,8 @@ pub struct PropertyList {
     pub total: usize,
     /// The 0-based position of `items[0]`.
     pub offset: usize,
-    /// The properties read; one that could not be read at all has no name and an unknown
-    /// value.
+    /// The properties read, one per position of the window, so `offset + i` is the position
+    /// of `items[i]`; one that could not be read at all has no name and an unknown value.
     pub items: Vec<PropertyInfo>,
     /// How many of `items` could not be read at all.
     pub unreadable: usize,
