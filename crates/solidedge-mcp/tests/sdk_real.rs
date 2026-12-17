@@ -223,7 +223,12 @@ async fn real_build_with_the_sdk_then_every_tool() {
         index: index_path,
         build_command: "solidedge-mcp index build".to_owned(),
         mode: Mode::Engineer,
-        sdk: SdkSettings { explicit: None, install_root: None, user_home: Some(home.clone()) },
+        sdk: SdkSettings {
+            explicit: None,
+            install_root: None,
+            install_from_env: false,
+            user_home: Some(home.clone()),
+        },
     });
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {
@@ -291,6 +296,9 @@ fn real_sdk_install_into_a_scratch_home() {
     let out = String::from_utf8(out).unwrap();
     let placed = out.lines().filter(|l| l.starts_with("  placed ")).count();
     println!("sdk install: exit {code}, {placed} parts placed, {elapsed:.2?}");
+    for line in out.lines().filter(|l| l.starts_with("  Left out ")) {
+        println!("sdk install:{line}");
+    }
     assert_eq!(code, 0);
     let status = SdkHome::inspect(&home);
     assert!(status.missing().is_empty(), "{:?}", status.missing());

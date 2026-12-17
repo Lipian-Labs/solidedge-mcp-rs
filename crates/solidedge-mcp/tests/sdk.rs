@@ -135,9 +135,10 @@ fn status_of_a_full_sdk() {
          Found the API samples: {h}\\API_Samples\n\
          Found the advanced SDK material: {h}\\Advanced\n\
          Found the sample programs: {h}\\Sample_Programs\n\
-         Next step: run `solidedge-mcp index build` to index it (the first build decompiles the \
-         help file, about a minute).\n",
-        h = home.display()
+         Next step: run `solidedge-mcp index build --install \"{r}\"` to index it (the first \
+         build decompiles the help file, about a minute).\n",
+        h = home.display(),
+        r = p.root.display()
     );
     assert_eq!(ran.out, expected);
     assert!(ran.err.is_empty(), "{}", ran.err);
@@ -150,6 +151,7 @@ fn status_of_a_partial_sdk_says_where_each_missing_part_goes() {
     let ran = run_in(&["sdk", "status"], &p.vars(), hooks());
     assert_eq!(ran.code, 0, "{}", ran.err);
     let h = p.sdk().display().to_string();
+    let r = p.root.display();
     let expected = format!(
         "SDK home: {h} (the installation's SDK folder)\n\
          Found the API samples: {h}\\API_Samples\n\
@@ -158,7 +160,8 @@ fn status_of_a_partial_sdk_says_where_each_missing_part_goes() {
          {PROGRAMS_MISSING}{h}\\Sample_Programs.\n\
          Next step: add the missing parts with `solidedge-mcp sdk install <archive or folder>...` \
          (the SDK download or the sample-programs download), then run `solidedge-mcp index \
-         build`. What is there is already indexed by `solidedge-mcp index build`.\n"
+         build` with SE_MCP_INSTALL still set (or `solidedge-mcp index build --install \"{r}\"`). \
+         What is there is already indexed by the same command.\n"
     );
     assert_eq!(ran.out, expected);
 }
@@ -180,7 +183,8 @@ fn status_without_any_sdk_lists_the_places_tried_and_exits_0() {
          Next step: download the Solid Edge SDK and the sample programs from Siemens (a login is \
          needed; this tool never downloads them), then run `solidedge-mcp sdk install <archive \
          or folder>...` with the downloaded archives, or extract them into the layout above by \
-         hand. Then run `solidedge-mcp index build`.\n",
+         hand. Then run `solidedge-mcp index build` with SE_MCP_INSTALL still set (or \
+         `solidedge-mcp index build --install \"{r}\"`).\n",
         u = p.user_sdk().display()
     );
     assert_eq!(ran.out, expected);
@@ -417,10 +421,11 @@ fn install_places_skips_replaces_and_refuses() {
          {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed sesdk.chm\n  \
          Left out (not SDK parts): Readme.txt\n\
          {b}: the sample-programs archive\n  placed Sample_Programs\n\
-         Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
-         the help file, about a minute).\n",
+         Next step: run `solidedge-mcp index build --install \"{r}\"` to index the SDK (the \
+         first build decompiles the help file, about a minute).\n",
         a = sdk_zip.display(),
-        b = programs_zip.display()
+        b = programs_zip.display(),
+        r = p.root.display()
     );
     assert_eq!(ran.out, expected);
     assert!(ran.err.contains("checking and unpacking 2 source(s) into"), "{}", ran.err);
@@ -893,10 +898,14 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
 
     // The MCP tool words its result with the same function.
     let home = p.dir.join("tool-home");
-    let target = sdk::InstallTarget::Chosen(se_index::sdk::HomeChoice {
-        path: home.clone(),
-        reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.sdk() },
-    });
+    let target = sdk::InstallTarget::Chosen {
+        choice: se_index::sdk::HomeChoice {
+            path: home.clone(),
+            reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.sdk() },
+        },
+        install_root: None,
+        install_origin: solidedge_mcp::paths::Origin::Default,
+    };
     let outcome = sdk::install(std::slice::from_ref(&zip), &target, false, "`replace: true`");
     assert!(outcome.ok);
     let last = outcome.lines.last().unwrap();
@@ -909,10 +918,14 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
         )
     );
     // Without a part in the installation's folder, the plain message stays.
-    let plain = sdk::InstallTarget::Chosen(se_index::sdk::HomeChoice {
-        path: p.dir.join("plain-home"),
-        reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.dir.join("empty") },
-    });
+    let plain = sdk::InstallTarget::Chosen {
+        choice: se_index::sdk::HomeChoice {
+            path: p.dir.join("plain-home"),
+            reason: se_index::sdk::HomeReason::InstallNotWritable { tested: p.dir.join("empty") },
+        },
+        install_root: None,
+        install_origin: solidedge_mcp::paths::Origin::Default,
+    };
     let outcome = sdk::install(std::slice::from_ref(&zip), &plain, false, "`replace: true`");
     assert!(outcome.lines[1].contains("`index build` finds the SDK there too."));
     assert!(
@@ -946,17 +959,32 @@ mod commands {
         args
     }
 
-    /// Whether the real parser takes `args` as `index build --sdk <home>`.
-    pub(crate) fn parses_as_build_with(args: &[String], home: &Path) -> bool {
+    /// What the real parser makes of `args`, when it is `index build`.
+    fn parsed_build(args: &[String]) -> Option<solidedge_mcp::cli::BuildArgs> {
         let os: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-        matches!(
-            solidedge_mcp::cli::parse(os),
-            Ok(solidedge_mcp::cli::Command::Build(b)) if b.sdk.as_deref() == Some(home)
-        )
+        match solidedge_mcp::cli::parse(os) {
+            Ok(solidedge_mcp::cli::Command::Build(b)) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// Whether the real parser takes `args` as `index build --sdk <home>` (and nothing else).
+    pub(crate) fn parses_as_build_with(args: &[String], home: &Path) -> bool {
+        parsed_build(args).is_some_and(|b| b.sdk.as_deref() == Some(home) && b.install.is_none())
+    }
+
+    /// Whether the real parser takes `args` as `index build --install <root>` (and nothing else).
+    pub(crate) fn parses_as_build_from(args: &[String], root: &Path) -> bool {
+        parsed_build(args).is_some_and(|b| b.install.as_deref() == Some(root) && b.sdk.is_none())
+    }
+
+    /// The flag form after `(or ` in a "still set" suggestion.
+    pub(crate) fn alternative(line: &str) -> &str {
+        &line[line.find("(or ").unwrap()..]
     }
 }
 
-use commands::{parses_as_build_with, suggested_args};
+use commands::{alternative, parses_as_build_from, parses_as_build_with, suggested_args};
 
 #[test]
 fn the_next_step_after_an_install_finds_the_home() {
@@ -997,20 +1025,45 @@ fn the_next_step_after_an_install_finds_the_home() {
         ran.out
     );
     let last = ran.out.lines().last().unwrap();
-    let flag = &last[last.find("(or ").unwrap()..];
-    let args = suggested_args(flag);
+    let args = suggested_args(alternative(last));
     assert!(parses_as_build_with(&args, &env_home));
 
-    // 3. A home the default lookup finds: the bare command.
+    // 3. A home the default lookup finds from SE_MCP_INSTALL: the bare command only while it
+    // stays set, or the --install form.
     let writable = |_: &Path| true;
     let hooks_w = Hooks { decompile: &fixture_decompiler, writable: Some(&writable) };
     let ran = run_in(&["sdk", "install", s(&zip)], &p.vars(), hooks_w);
     assert_eq!(ran.code, 0, "{}", ran.err);
+    let r = p.root.display();
     assert!(
-        ran.out.ends_with(&format!("Next step: run `solidedge-mcp index build` {tail}")),
+        ran.out.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_INSTALL still set (or \
+             `solidedge-mcp index build --install \"{r}\"`) {tail}"
+        )),
         "{}",
         ran.out
     );
+    let last = ran.out.lines().last().unwrap();
+    assert!(parses_as_build_from(&suggested_args(alternative(last)), &p.root));
+
+    // 3b. From --install (no --sdk): the --install form, quoted, so the build does not pick
+    // another installation from SE_MCP_INSTALL or the registry.
+    let other = p.dir.join("other install");
+    fs::create_dir_all(other.join("Program")).unwrap();
+    let ran = run_in(&["sdk", "install", s(&zip), "--install", s(&other)], &p.vars(), hooks_w);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let o = other.display();
+    assert!(
+        ran.out.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build --install \"{o}\"` {tail}"
+        )),
+        "{}",
+        ran.out
+    );
+    let args = suggested_args(ran.out.lines().last().unwrap());
+    assert_eq!(args, ["index", "build", "--install", &o.to_string()]);
+    assert!(parses_as_build_from(&args, &other));
+    assert!(other.join("SDK").join("sesdk.chm").is_file());
 
     // 4. A fallback hidden by the installation's SDK folder: the flag form, quoted.
     let q = Place::new("sdk next step shadowed");
@@ -1033,4 +1086,59 @@ fn the_next_step_after_an_install_finds_the_home() {
     // The explanation's command too.
     let why = ran.out.lines().nth(1).unwrap();
     assert!(parses_as_build_with(&suggested_args(why), &u));
+}
+
+#[test]
+fn the_next_step_of_sdk_status_keeps_the_settings_that_found_the_home() {
+    // A scratch path with a space, as under a Windows user name with a space.
+    let p = Place::new("sdk status next step");
+    let home = p.dir.join("my sdk");
+    sdk_home(&home, true, true, true, true);
+    let tail = "to index it (the first build decompiles the help file, about a minute).";
+
+    // --sdk: the flag form, quoted, fed back through the real parser.
+    let ran = run_in(&["sdk", "status", "--sdk", s(&home)], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let h = home.display();
+    let last = ran.out.lines().last().unwrap();
+    assert_eq!(last, format!("Next step: run `solidedge-mcp index build --sdk \"{h}\"` {tail}"));
+    let args = suggested_args(last);
+    assert_eq!(args, ["index", "build", "--sdk", &h.to_string()]);
+    assert!(parses_as_build_with(&args, &home));
+
+    // SE_MCP_SDK: the bare command only while it stays set, or the flag form.
+    let mut vars = p.vars();
+    vars.push(("SE_MCP_SDK", home.as_path()));
+    let ran = run_in(&["sdk", "status"], &vars, hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let last = ran.out.lines().last().unwrap();
+    assert_eq!(
+        last,
+        format!(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_SDK still set (or \
+             `solidedge-mcp index build --sdk \"{h}\"`) {tail}"
+        )
+    );
+    assert!(parses_as_build_with(&suggested_args(alternative(last)), &home));
+
+    // --install (no --sdk): the --install form, quoted.
+    let root = p.dir.join("other install");
+    sdk_home(&root.join("SDK"), true, true, true, true);
+    let ran = run_in(&["sdk", "status", "--install", s(&root)], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let r = root.display();
+    let last = ran.out.lines().last().unwrap();
+    assert_eq!(
+        last,
+        format!("Next step: run `solidedge-mcp index build --install \"{r}\"` {tail}")
+    );
+    let args = suggested_args(last);
+    assert_eq!(args, ["index", "build", "--install", &r.to_string()]);
+    assert!(parses_as_build_from(&args, &root));
+
+    // Neither named: the registry would be asked (none here), so the bare command.
+    let data = [("LOCALAPPDATA", p.data.as_path())];
+    let ran = run_in(&["sdk", "status"], &data, hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.ends_with("Then run `solidedge-mcp index build`.\n"), "{}", ran.out);
 }
