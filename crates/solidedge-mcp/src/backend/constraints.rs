@@ -17,20 +17,22 @@
 //!
 //! Driving dimensions (the profile's `Dimensions`):
 //! - the diameter of every circle and the radius of every arc;
-//! - the length of every line, except, in a loop made only of lines, the last line of each
-//!   direction class (horizontal, vertical, parallel, perpendicular) that has two or more:
-//!   the loop's closure already fixes it, and dimensioning it would over-constrain;
-//! - the angle between the base x axis and the reference line, when there is one;
-//! - the length of the axis of revolution, unless it lies on a base axis;
+//! - the length of every line, except, in a loop made only of lines, what the loop's closure
+//!   already fixes. Closure is two equations, so with every direction fixed the last lines of
+//!   two direction classes get no length; with one free direction that line gets none; with
+//!   more, every line has its length and each free line after the second its angle;
+//! - the angle between the base x axis and the reference line, when it is the axis or other
+//!   lines follow it;
+//! - the length of the axis of revolution;
 //! - locating: for the first point of every loop that is not concentric with a located one
 //!   (a circle's or arc's centre, a line's start) and for the axis's start, its distance to
 //!   each base axis, or a point-on relation where that distance is zero.
 //!
 //! The base axes are the lines `Profile.ProjectRefPlane` gives for the two other base
 //! reference planes; they pass through the plane's origin. Lines that run at no class's
-//! angle keep a free angle; [`ConstraintPlan::free`] lists what the rules leave open. Nothing
-//! here can prove that a profile is fully defined: the type libraries offer no member that
-//! reports a profile's degrees of freedom.
+//! angle keep a free angle; [`ConstraintPlan::free`] lists what the rules leave open. Whether
+//! the result is fully defined is Solid Edge's to say: `ProfileSet.IsUnderDefined`, reported in
+//! [`ConstraintReport::under_defined`].
 
 use super::modeling::{
     Element, KEY_ARC_END, KEY_ARC_START, KEY_LINE_END, KEY_LINE_START, Point, SketchSpec,
@@ -39,6 +41,8 @@ use super::modeling::{
 
 /// Two directions closer than this (radians, as a sine) are one direction.
 pub const ANGLE_TOLERANCE: f64 = 1e-6;
+/// A dimension's value may differ from the drawn geometry by this much (metres or radians).
+pub const VALUE_TOLERANCE: f64 = 1e-6;
 /// The key point of a circle's or arc's centre.
 pub const KEY_CENTRE: i64 = 0;
 
@@ -190,6 +194,42 @@ impl Dimension {
                 format!("distance of {} from {}", to.label(), base.label())
             }
             Self::Angle { to, .. } => format!("angle of {} to the base x axis", to.label()),
+        }
+    }
+
+    /// Whether `measured` (metres or radians, as `Dimension.Value` answers) is what the drawn
+    /// geometry of `spec` gives. A dimension that measures something else must not drive.
+    #[must_use]
+    pub fn measures(&self, spec: &SketchSpec, measured: f64) -> bool {
+        let element = |r: Ref| match r {
+            Ref::Element(i) => spec.elements.get(i).copied(),
+            Ref::Axis => spec.axis.map(|(start, end)| Element::Line { start, end }),
+            Ref::BaseX | Ref::BaseY => None,
+        };
+        let near = |expected: f64| (measured - expected).abs() <= VALUE_TOLERANCE;
+        match *self {
+            Self::Length(r) => {
+                element(r).as_ref().and_then(line_ends).is_some_and(|(a, b)| near(a.distance_to(b)))
+            }
+            Self::Diameter(r) => {
+                matches!(element(r), Some(Element::Circle { radius, .. }) if near(radius * 2.0))
+            }
+            Self::Radius(r) => {
+                matches!(element(r), Some(Element::Arc { centre, start, .. })
+                    if near(centre.distance_to(start)))
+            }
+            Self::Distance { base, at, .. } => {
+                near(if base == Ref::BaseY { at.x.abs() } else { at.y.abs() })
+            }
+            // Any of the four angles the two lines make ties the direction.
+            Self::Angle { to, .. } => {
+                element(to).as_ref().and_then(line_ends).is_some_and(|(a, b)| {
+                    let d = direction(a, b);
+                    let (sin, cos) = measured.sin_cos();
+                    (sin.abs() - d.1.abs()).abs() <= VALUE_TOLERANCE
+                        && (cos.abs() - d.0.abs()).abs() <= VALUE_TOLERANCE
+                })
+            }
         }
     }
 
@@ -363,31 +403,58 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
     for &(a, b) in &spec.equal {
         plan.relations.push(Relation::Equal(Ref::Element(a), Ref::Element(b)));
     }
-    // Sizes.
+    // Sizes; the second of an equal pair follows the first.
     for (i, e) in elements.iter().enumerate() {
+        if spec.equal.iter().any(|&(_, second)| second == i) {
+            continue;
+        }
         match e {
             Element::Circle { .. } => plan.dimensions.push(Dimension::Diameter(Ref::Element(i))),
             Element::Arc { .. } => plan.dimensions.push(Dimension::Radius(Ref::Element(i))),
             Element::Line { .. } => {}
         }
     }
+    // Whether other lines take their direction from the reference line.
+    let followed = plan
+        .relations
+        .iter()
+        .any(|x| matches!(x, Relation::Parallel(..) | Relation::Perpendicular(..)));
     let loops = spec.loops;
     for l in 0..loops {
         let members: Vec<usize> =
             (0..elements.len()).filter(|&i| spec.loop_of.get(i) == Some(&l)).collect();
         let only_lines =
             members.iter().all(|&i| matches!(elements.get(i), Some(Element::Line { .. })));
+        let is_free = |i: usize| {
+            classes.get(i).copied().flatten() == Some(Class::Free)
+                || (!followed && reference.is_some_and(|(r, _)| r == Ref::Element(i)))
+        };
+        let free: Vec<usize> = members.iter().copied().filter(|&i| is_free(i)).collect();
         let mut skipped: Vec<usize> = Vec::new();
         if only_lines {
-            for class in [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular]
-            {
-                let of_class: Vec<usize> = members
-                    .iter()
-                    .copied()
-                    .filter(|&i| classes.get(i).copied().flatten() == Some(class))
-                    .collect();
-                if let (true, Some(&last)) = (of_class.len() >= 2, of_class.last()) {
-                    skipped.push(last);
+            match free.as_slice() {
+                [] => {
+                    let classes_in_order =
+                        [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular];
+                    skipped.extend(
+                        classes_in_order
+                            .iter()
+                            .filter_map(|class| {
+                                members
+                                    .iter()
+                                    .copied()
+                                    .rfind(|&i| classes.get(i).copied().flatten() == Some(*class))
+                            })
+                            .take(2),
+                    );
+                }
+                [only] => skipped.push(*only),
+                [_, _, more @ ..] => {
+                    for &i in more {
+                        if let Some((a, b)) = elements.get(i).and_then(line_ends) {
+                            plan.dimensions.push(angle_to_base(Ref::Element(i), mid(a, b)));
+                        }
+                    }
                 }
             }
         }
@@ -414,10 +481,6 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         }
     }
     // Orientation of the reference line: needed when it is the axis or other lines follow it.
-    let followed = plan
-        .relations
-        .iter()
-        .any(|x| matches!(x, Relation::Parallel(..) | Relation::Perpendicular(..)));
     if let Some((r, _)) = reference.filter(|(r, _)| *r == Ref::Axis || followed) {
         let at = match r {
             Ref::Axis => spec.axis.map(|(a, b)| mid(a, b)),
@@ -425,25 +488,38 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
             _ => None,
         };
         if let Some(at) = at {
-            plan.dimensions.push(Dimension::Angle { along: Point { x: at.x, y: 0.0 }, to: r, at });
+            plan.dimensions.push(angle_to_base(r, at));
         }
     }
     // The axis: on a base axis, colinear; else located with its length.
     if let Some((a, b)) = spec.axis {
         let d = direction(a, b);
-        if d.0.abs() <= ANGLE_TOLERANCE && a.x.abs() <= TOLERANCE_M {
-            plan.relations.push(Relation::Colinear(Ref::Axis, Ref::BaseY));
-            plan.free.push("the axis's end points slide along the base y axis (they do not change the revolve)".to_owned());
+        let on_base = if d.0.abs() <= ANGLE_TOLERANCE && a.x.abs() <= TOLERANCE_M {
+            Some((Ref::BaseY, Ref::BaseX, a.y, Point { x: 0.01, y: 0.0 }))
         } else if d.1.abs() <= ANGLE_TOLERANCE && a.y.abs() <= TOLERANCE_M {
-            plan.relations.push(Relation::Colinear(Ref::Axis, Ref::BaseX));
-            plan.free.push("the axis's end points slide along the base x axis (they do not change the revolve)".to_owned());
+            Some((Ref::BaseX, Ref::BaseY, a.x, Point { x: 0.0, y: 0.01 }))
+        } else {
+            None
+        };
+        plan.dimensions.push(Dimension::Length(Ref::Axis));
+        if let Some((along_base, across, coordinate, along)) = on_base {
+            plan.relations.push(Relation::Colinear(Ref::Axis, along_base));
+            if coordinate.abs() <= TOLERANCE_M {
+                plan.relations.push(Relation::PointOn(Ref::Axis, KEY_LINE_START, across));
+            } else {
+                plan.dimensions.push(Dimension::Distance {
+                    base: across,
+                    along,
+                    to: Ref::Axis,
+                    at: a,
+                });
+            }
         } else {
             match class_of(d, None) {
                 Class::Horizontal => plan.relations.push(Relation::Horizontal(Ref::Axis)),
                 Class::Vertical => plan.relations.push(Relation::Vertical(Ref::Axis)),
                 _ => {}
             }
-            plan.dimensions.push(Dimension::Length(Ref::Axis));
             locate(&mut plan, Ref::Axis, KEY_LINE_START, a);
         }
     }
@@ -468,6 +544,10 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         located.push(first);
     }
     plan
+}
+
+fn angle_to_base(to: Ref, at: Point) -> Dimension {
+    Dimension::Angle { along: Point { x: at.x, y: 0.0 }, to, at }
 }
 
 fn mid(a: Point, b: Point) -> Point {
@@ -500,6 +580,9 @@ pub struct ConstraintReport {
     pub dimensions_refused: Vec<(String, String)>,
     /// What the rules left open.
     pub free: Vec<String>,
+    /// `ProfileSet.IsUnderDefined` after the profile was ended: whether Solid Edge finds the
+    /// sketch insufficiently constrained; `None` when it did not answer.
+    pub under_defined: Option<bool>,
 }
 
 /// `StatusOfDimension` for a driving dimension.
@@ -579,8 +662,9 @@ mod tests {
             ]
         );
         assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Diameter(_))), 2);
-        assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Distance { .. })), 1);
-        assert_eq!(plan.dimensions.len(), 3);
+        assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Distance { .. })), 2);
+        assert_eq!(count(&plan.dimensions, |x| *x == Dimension::Length(Ref::Axis)), 1);
+        assert_eq!(plan.dimensions.len(), 5);
     }
 
     #[test]
@@ -621,7 +705,7 @@ mod tests {
         let plan = plan(&spec);
         assert_eq!(count(&plan.relations, |x| matches!(x, Relation::Tangent(..))), 4);
         assert_eq!(count(&plan.relations, |x| matches!(x, Relation::Equal(..))), 1);
-        assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Radius(_))), 2);
+        assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Radius(_))), 1);
         // Mixed loop: both lines dimensioned, flagged as possibly redundant.
         assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Length(_))), 2);
         assert!(plan.free.iter().any(|f| f.contains("mixes lines and arcs")));
@@ -636,6 +720,55 @@ mod tests {
             .with_equal(&[[1, 1]])
             .is_err()
         );
+    }
+
+    #[test]
+    fn closure_fixes_two_lengths_or_one_free_line() {
+        // Two parallel tapers among horizontal and vertical lines: three direction classes
+        // with two or more lines, but closure still fixes only two lengths.
+        let pts =
+            [(0.01, 0.02), (0.02, 0.02), (0.03, 0.03), (0.03, 0.04), (0.02, 0.03), (0.01, 0.03)];
+        let outline = |pts: &[(f64, f64)]| -> Vec<Element> {
+            (0..pts.len()).map(|i| line(pts[i], pts[(i + 1) % pts.len()])).collect()
+        };
+        let tapered = plan(&SketchSpec::new(DocId(1), 1, outline(&pts), None).unwrap());
+        let lengths = |p: &ConstraintPlan| {
+            p.dimensions
+                .iter()
+                .filter_map(|d| match d {
+                    Dimension::Length(Ref::Element(i)) => Some(*i),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lengths(&tapered), [0, 1, 2, 3]);
+        // One chamfer that nothing follows: it alone is left to the closure.
+        let pts = [(0.01, 0.02), (0.04, 0.02), (0.04, 0.03), (0.03, 0.04), (0.01, 0.04)];
+        let chamfered = plan(&SketchSpec::new(DocId(1), 1, outline(&pts), None).unwrap());
+        assert_eq!(lengths(&chamfered), [0, 1, 3, 4]);
+        assert_eq!(count(&chamfered.dimensions, |x| matches!(x, Dimension::Angle { .. })), 0);
+    }
+
+    #[test]
+    fn a_dimension_must_measure_what_was_drawn() {
+        let elements = vec![Element::Circle { centre: p(0.0381, -0.02), radius: 0.01 }];
+        let axis = Some((p(0.0, 0.0), p(0.03, 0.04)));
+        let spec = SketchSpec::new(DocId(1), 1, elements, axis).unwrap();
+        let circle = Ref::Element(0);
+        assert!(Dimension::Diameter(circle).measures(&spec, 0.02));
+        assert!(!Dimension::Diameter(circle).measures(&spec, 0.01));
+        let at = p(0.0381, -0.02);
+        let from = |base| Dimension::Distance { base, along: p(0.0, 0.0), to: circle, at };
+        assert!(from(Ref::BaseY).measures(&spec, 0.0381));
+        assert!(!from(Ref::BaseY).measures(&spec, 0.054_006_75));
+        assert!(from(Ref::BaseX).measures(&spec, 0.02));
+        let angle = Dimension::Angle { along: p(0.0, 0.0), to: Ref::Axis, at: p(0.015, 0.02) };
+        let drawn = (4.0_f64 / 3.0).atan();
+        assert!(angle.measures(&spec, drawn));
+        assert!(angle.measures(&spec, std::f64::consts::PI - drawn));
+        assert!(!angle.measures(&spec, drawn + 0.1));
+        assert!(!angle.measures(&spec, f64::NAN));
+        assert!(Dimension::Length(Ref::Axis).measures(&spec, 0.05));
     }
 
     #[test]

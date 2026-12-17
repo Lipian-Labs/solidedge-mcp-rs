@@ -77,8 +77,7 @@ pub enum ElementArg {
         /// End y.
         y2: f64,
     },
-    /// An arc around (xc, yc) from (xs, ys) to (xe, ye), counter-clockwise (assumed; arcs have
-    /// not been run against a real Solid Edge yet).
+    /// An arc around (xc, yc) from (xs, ys) to (xe, ye), counter-clockwise.
     Arc {
         /// Centre x.
         xc: f64,
@@ -371,8 +370,7 @@ fn section(out: &mut String, heading: &str, items: impl ExactSizeIterator<Item =
     }
 }
 
-/// What was added and refused, in words. Never claims a fully defined sketch: the API has no
-/// member that proves it.
+/// What was added and refused, in words, and whether Solid Edge finds the sketch fully defined.
 fn constraint_text(report: &ConstraintReport) -> String {
     let refused = |(label, why): &(String, String)| format!("{label}: {}", safe_text(why, 300));
     let mut out = String::new();
@@ -398,10 +396,11 @@ fn constraint_text(report: &ConstraintReport) -> String {
     );
     section(&mut out, "Dimensions refused", report.dimensions_refused.iter().map(refused));
     section(&mut out, "Left open by the rules", report.free.iter().cloned());
-    out.push_str(
-        "\nWhether the sketch is fully defined is not known: the Solid Edge API offers no member \
-         that reports it.",
-    );
+    out.push_str(match report.under_defined {
+        Some(false) => "\nSolid Edge reports the sketch as fully defined.",
+        Some(true) => "\nSolid Edge reports the sketch as UNDER-DEFINED: something can still move.",
+        None => "\nSolid Edge did not say whether the sketch is fully defined.",
+    });
     out
 }
 

@@ -905,6 +905,7 @@ mod occurrences;
 mod properties;
 mod selection;
 mod variables;
+mod view;
 use super::modeling::{
     ExtrudeSpec, FeatureDone, NewPart, Registered, RevolveSpec, SketchDone, SketchSpec,
 };

@@ -32,6 +32,12 @@
 //! - Later features: `Models.Count`, `Models.Item(1)` (method), `Model.ExtrudedProtrusions` /
 //!   `Model.RevolvedProtrusions` (properties), their `AddFinite(profile, [axis,] profile side,
 //!   plane side, distance or angle)` (methods; profile side `igLeft` as in the samples).
+//! - Dimension: created driven, so `Constraint` (read-write) is put to true after its `Value` is
+//!   checked against the drawn size; `MeasurementAxisDirection` (read-write) is put to true on a
+//!   distance, which otherwise measures along the base axis for some points (measured);
+//!   `Delete()` for one that cannot drive. `ProfileSet.IsUnderDefined` (read-only).
+//! - After a change: `Profile.Visible` put to false on the profile a feature used, and the
+//!   window is framed (see [`view`]).
 //! - Re-read: the feature list members `se_features` reads, and `Model.Body` -> `Body.Volume`
 //!   (cubic metres) and `Body.Shells` -> `Shells.Count` (read-only properties).
 
@@ -39,7 +45,7 @@ use se_com::automation::{AutomationError, Handle, Target, Value};
 
 use super::features::feature_info;
 use super::properties::{count, item};
-use super::{Act, Automation, BackendError, ItemAccess, Object, Reader};
+use super::{Act, Automation, BackendError, ItemAccess, Object, Reader, view};
 use crate::backend::DocumentKind;
 use crate::backend::constraints::{
     self, ConstraintPlan, ConstraintReport, Dimension, DimensionDone, Ref, Relation,
@@ -328,7 +334,6 @@ pub(super) fn sketch<A: Automation>(
     let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
     reader.release(sets);
     let profiles = get_object(reader, set, "Profiles", "ProfileSet.Profiles")?;
-    reader.release(set);
     let profile = call_object(reader, profiles, "Add", &[Value::Object(plane)], "Profiles.Add")?;
     reader.release(profiles);
     reader.release(plane);
@@ -403,7 +408,7 @@ pub(super) fn sketch<A: Automation>(
     };
     reader.release(planes);
     let objects = Objects { drawn: &drawn, axis: axis_line, base };
-    let report = constrain(reader, profile, &plan, &objects, spec)?;
+    let mut report = constrain(reader, profile, &plan, &objects, spec)?;
     let axis = match axis_line {
         Some(line) => {
             let refaxis = call_object(
@@ -430,6 +435,10 @@ pub(super) fn sketch<A: Automation>(
         &reader.act(Act::Call, profile.into(), "End", &[Value::Int(validation)], "Profile.End")?,
         "Profile.End",
     )?;
+    report.under_defined =
+        reader.boolean(set.into(), "IsUnderDefined", "ProfileSet.IsUnderDefined")?;
+    reader.release(set);
+    view::frame(reader, doc)?;
     let id = if status == 0 {
         reader.keep(profile);
         if let Some(h) = axis {
@@ -610,16 +619,12 @@ fn constrain<A: Automation>(
             };
             let what = format!("Dimensions.{member}");
             match reader.act(Act::Call, dimensions.into(), member, &args, &what) {
-                Ok(Value::Object(dim)) => {
-                    let t = Target::from(dim);
-                    let variable =
-                        reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
-                    let status =
-                        reader.integer(t, "StatusOfDimension", "Dimension.StatusOfDimension")?;
-                    let value = reader.float(t, "Value", "Dimension.Value")?;
-                    reader.release(dim);
-                    report.dimensions.push(DimensionDone { label, variable, status, value });
-                }
+                Ok(Value::Object(dim)) => match drive(reader, dim, dimension, spec)? {
+                    Ok((variable, status, value)) => {
+                        report.dimensions.push(DimensionDone { label, variable, status, value });
+                    }
+                    Err(why) => report.dimensions_refused.push((label, why)),
+                },
                 Ok(_) => {
                     report.dimensions_refused.push((label, format!("{what} returned no dimension")))
                 }
@@ -629,6 +634,72 @@ fn constrain<A: Automation>(
         reader.release(dimensions);
     }
     Ok(report)
+}
+
+/// A driving dimension's variable name, status and value; or why it was removed.
+type Driven = Result<(Option<String>, Option<i64>, Option<f64>), String>;
+
+/// Make a new dimension driving (Solid Edge creates it driven) and release it. One that does
+/// not measure what was drawn, or that cannot drive because the sketch already fixes it, is
+/// deleted: driving a wrong measurement would move the geometry.
+fn drive<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    dim: Handle,
+    dimension: &Dimension,
+    spec: &SketchSpec,
+) -> Result<Driven, BackendError> {
+    let t = Target::from(dim);
+    let mut why = None;
+    if matches!(dimension, Dimension::Distance { .. }) {
+        // Measured: without this the distance is taken along the base axis for some points.
+        let set = reader.act(
+            Act::Put,
+            t,
+            "MeasurementAxisDirection",
+            &[Value::Bool(true)],
+            "Dimension.MeasurementAxisDirection (put)",
+        );
+        if let Err(e) = set {
+            why = Some(refusal(e)?);
+        }
+    }
+    let value = reader.float(t, "Value", "Dimension.Value")?;
+    if why.is_none() && !value.is_some_and(|v| dimension.measures(spec, v)) {
+        why = Some(match value {
+            Some(v) => format!("it measured {v}, not the drawn size"),
+            None => "its value could not be read".to_owned(),
+        });
+    }
+    if why.is_none() {
+        let set = reader.act(
+            Act::Put,
+            t,
+            "Constraint",
+            &[Value::Bool(true)],
+            "Dimension.Constraint (put)",
+        );
+        if let Err(e) = set {
+            why = Some(format!("it cannot drive: {}", refusal(e)?));
+        }
+    }
+    let status = reader.integer(t, "StatusOfDimension", "Dimension.StatusOfDimension")?;
+    if why.is_none() && status != Some(constraints::DIM_DRIVING) {
+        why = Some(format!("it did not become driving (status {status:?})"));
+    }
+    let outcome = match why {
+        None => {
+            let variable = reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
+            Ok((variable, status, value))
+        }
+        Some(why) => match reader.act(Act::Call, t, "Delete", &[], "Dimension.Delete") {
+            Ok(_) => Err(format!("{why}; removed again")),
+            Err(e) => {
+                Err(format!("{why}; it stays in the sketch as a reference ({})", refusal(e)?))
+            }
+        },
+    };
+    reader.release(dim);
+    Ok(outcome)
 }
 
 /// The feature to add.
@@ -742,6 +813,17 @@ fn add_feature<A: Automation>(
         reader.release(features);
         method
     };
+    // The feature keeps its own profile; hidden, its dimensions no longer cover the part.
+    if let Err(e) = reader.act(
+        Act::Put,
+        entry.profile.into(),
+        "Visible",
+        &[Value::Bool(false)],
+        "Profile.Visible (put)",
+    ) {
+        refusal(e)?;
+    }
+    view::frame(reader, doc)?;
     let (after, last) = last_feature(reader, doc)?;
     let (volume, shells) = body_facts(reader, models)?;
     reader.release(models);
