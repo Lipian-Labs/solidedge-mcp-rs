@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "se-com"
-description = "COM access to Solid Edge: reads the automation API from the installed type libraries, and later drives a running Solid Edge late-bound from a dedicated STA thread. Windows only; empty elsewhere."
+description = "COM access to Solid Edge: reads the automation API from the installed type libraries, and drives a running Solid Edge late-bound from a dedicated STA thread. Windows only; empty elsewhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

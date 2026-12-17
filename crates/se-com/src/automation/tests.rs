@@ -675,6 +675,7 @@ fn a_stuck_call_times_out_then_makes_the_worker_busy() {
     let session = probe_session(&counters, Some(gate), options());
     session.attach().unwrap();
     let short = session.with_timeout(Duration::from_millis(200));
+    let submitted = Instant::now();
     let caller = std::thread::spawn(move || short.call(Target::Root, "Block", &[]));
     entered.recv_timeout(Duration::from_secs(10)).expect("the call never started");
     let err = caller.join().unwrap().unwrap_err();
@@ -689,7 +690,9 @@ fn a_stuck_call_times_out_then_makes_the_worker_busy() {
     match err {
         AutomationError::Busy { member, running_for } => {
             assert_eq!(member, "Block");
-            assert!(running_for >= Duration::from_millis(200), "{running_for:?}");
+            // Measured from when the worker started the call: after the submit, up to now.
+            assert!(running_for > Duration::ZERO, "{running_for:?}");
+            assert!(running_for <= submitted.elapsed(), "{running_for:?}");
         }
         other => panic!("{other:?}"),
     }

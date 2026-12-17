@@ -31,7 +31,7 @@ fn attach_to_the_running_solid_edge() {
                 value
             }
             Err(e) => {
-                println!("{label}: failed after {} ms: {e}", took.as_micros());
+                println!("{label}: failed after {} us: {e}", took.as_micros());
                 panic!("stopping after the first failure, without retrying: {e}");
             }
         }
@@ -46,7 +46,7 @@ fn attach_to_the_running_solid_edge() {
             println!("Solid Edge: not running ({} us); nothing else is read", took.as_micros());
             return;
         }
-        Err(e) => panic!("attach failed after {} ms: {e}", took.as_micros()),
+        Err(e) => panic!("attach failed after {} us: {e}", took.as_micros()),
         Ok(_) => println!("Solid Edge: attached ({} us)", took.as_micros()),
     }
     let version = read("Version", &|| session.get(Target::Root, "Version", &[]));
