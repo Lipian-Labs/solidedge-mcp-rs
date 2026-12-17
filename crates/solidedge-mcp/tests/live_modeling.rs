@@ -19,12 +19,12 @@ use serde_json::{Value, json};
 use solidedge_mcp::backend::constraints::{ConstraintReport, DIM_DRIVING, DimensionDone};
 use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
-    AppStatus, Backend, BackendError, Bom, BomOptions, DialogInfo, DocId, DocumentInfo,
-    DocumentKind, DocumentList, DocumentRead, DocumentRef, Element, ExtrudeSpec, FeatureDone,
-    FeatureInfo, FeatureList, FeatureStatus, ListOptions, ModelingMode, NamedView, NewPart,
-    OccurrenceOptions, OccurrenceTree, Page, PropertySetList, Registered, RevolveSpec, Selection,
-    SetLookup, Side, SketchDone, SketchId, SketchSpec, Text, VariableQuery, VariableTable,
-    ViewImage, ViewSpec,
+    AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
+    DialogInfo, DocId, DocumentInfo, DocumentKind, DocumentList, DocumentRead, DocumentRef,
+    Element, ExtrudeSpec, FeatureDone, FeatureInfo, FeatureList, FeatureStatus, ListOptions,
+    ModelingMode, NamedView, NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList,
+    Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchId, SketchSpec, Text,
+    VariableQuery, VariableTable, ViewImage, ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
@@ -226,6 +226,14 @@ mod support {
             Ok(self.feature("Models.AddFiniteRevolvedProtrusion", "Revolve 1"))
         }
 
+        fn cut_extrude(&self, _: &CutExtrudeSpec) -> Result<CutDone, BackendError> {
+            unsupported("cutouts (tests/live_cutouts.rs has them)")
+        }
+
+        fn cut_revolve(&self, _: &CutRevolveSpec) -> Result<CutDone, BackendError> {
+            unsupported("cutouts (tests/live_cutouts.rs has them)")
+        }
+
         fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
             let mut s = self.0.lock().unwrap();
             s.calls.push("view");
@@ -342,7 +350,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 21)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 23)] {
         let client = connect("list", mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

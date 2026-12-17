@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `se_extrude` and `se_revolve`: a finite protrusion from a registered sketch, then the
-//! feature list and the body re-read.
+//! feature list and the body re-read. The steps around the add ([`open_part`],
+//! [`add_to_model`], [`finish`]) are shared with the cutouts.
 
 use se_com::automation::{Handle, Value};
 
@@ -14,12 +15,20 @@ use crate::backend::features::FeatureInfo;
 use crate::backend::modeling::{DocId, ExtrudeSpec, FeatureDone, RevolveSpec, SketchId};
 
 /// The profile side `AddFinite` gets (`igLeft`, as in the SDK's samples).
-const PROFILE_SIDE: i64 = 1;
+pub(super) const PROFILE_SIDE: i64 = 1;
 
 /// The feature to add.
+#[derive(Clone, Copy)]
 enum Feature<'a> {
     Extrude(&'a ExtrudeSpec),
     Revolve(&'a RevolveSpec),
+}
+
+/// The feature to add, with the axis a revolve needs.
+#[derive(Clone, Copy)]
+enum Shape<'a> {
+    Extrude(&'a ExtrudeSpec),
+    Revolve(&'a RevolveSpec, Handle),
 }
 
 /// A finite extruded protrusion from a registered sketch.
@@ -49,105 +58,166 @@ fn add_feature<A: Automation>(
 ) -> Result<FeatureDone, BackendError> {
     let doc = registry.doc(document)?;
     let entry = registry.sketch(sketch, document)?;
-    let axis = match (feature, entry.axis) {
+    let shape = match (*feature, entry.axis) {
+        (Feature::Extrude(s), _) => Shape::Extrude(s),
+        (Feature::Revolve(s), Some(axis)) => Shape::Revolve(s, axis),
         (Feature::Revolve(_), None) => {
             return Err(BackendError::NotFound {
                 what: format!("an axis of revolution in {sketch} (give `axis` to se_sketch)"),
             });
         }
-        (_, axis) => axis,
     };
+    let (part, existing) = open_part(reader, doc)?;
+    let method = if existing == 0 {
+        first_feature(reader, part.models, entry.profile, shape)?
+    } else {
+        let call = later_feature(entry.profile, shape);
+        add_to_model(reader, part.models, &call)?;
+        call.method
+    };
+    finish(reader, part, entry.profile, method)
+}
+
+/// The first feature of a part: `Models.AddFinite...Protrusion` creates its model.
+fn first_feature<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    models: Handle,
+    profile: Handle,
+    shape: Shape<'_>,
+) -> Result<&'static str, BackendError> {
+    let profiles = Value::ObjectArray(vec![profile]);
+    let (method, args) = match shape {
+        Shape::Extrude(s) => (
+            "Models.AddFiniteExtrudedProtrusion",
+            vec![Value::Int(1), profiles, Value::Int(s.side.constant()), Value::Float(s.distance)],
+        ),
+        Shape::Revolve(s, axis) => (
+            "Models.AddFiniteRevolvedProtrusion",
+            vec![
+                Value::Int(1),
+                profiles,
+                Value::Object(axis),
+                Value::Int(s.side.constant()),
+                Value::Float(s.angle),
+            ],
+        ),
+    };
+    let member = method.trim_start_matches("Models.");
+    let model = reader.act(Act::Call, models.into(), member, &args, method)?;
+    if let Value::Object(h) = model {
+        reader.release(h);
+    }
+    Ok(method)
+}
+
+/// A later protrusion: through the first model's protrusion collection.
+fn later_feature(profile: Handle, shape: Shape<'_>) -> ModelCall {
+    let profile = Value::Object(profile);
+    match shape {
+        Shape::Extrude(s) => ModelCall {
+            collection: "ExtrudedProtrusions",
+            member: "AddFinite",
+            method: "ExtrudedProtrusions.AddFinite",
+            args: vec![
+                profile,
+                Value::Int(PROFILE_SIDE),
+                Value::Int(s.side.constant()),
+                Value::Float(s.distance),
+            ],
+        },
+        Shape::Revolve(s, axis) => ModelCall {
+            collection: "RevolvedProtrusions",
+            member: "AddFinite",
+            method: "RevolvedProtrusions.AddFinite",
+            args: vec![
+                profile,
+                Value::Object(axis),
+                Value::Int(PROFILE_SIDE),
+                Value::Int(s.side.constant()),
+                Value::Float(s.angle),
+            ],
+        },
+    }
+}
+
+/// A part's `Models` collection and the ordered feature list's length before a change.
+pub(super) struct Part {
+    /// The document.
+    pub(super) doc: Handle,
+    /// `PartDocument.Models`, released by [`finish`].
+    pub(super) models: Handle,
+    /// The number of entries of the feature list.
+    pub(super) before: Option<usize>,
+}
+
+/// Read the feature list's length and get `Models`; also how many models there are (none
+/// before the first feature).
+pub(super) fn open_part<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    doc: Handle,
+) -> Result<(Part, i64), BackendError> {
     let before = feature_count(reader, doc)?;
     let models = get_object(reader, doc, "Models", "PartDocument.Models")?;
     let existing = integer(
         &reader.act(Act::Get, models.into(), "Count", &[], "Models.Count")?,
         "Models.Count",
     )?;
-    let profile = Value::Object(entry.profile);
-    let method = if existing == 0 {
-        let profiles = Value::ObjectArray(vec![entry.profile]);
-        let (method, args) = match (feature, axis) {
-            (Feature::Extrude(s), _) => (
-                "Models.AddFiniteExtrudedProtrusion",
-                vec![
-                    Value::Int(1),
-                    profiles,
-                    Value::Int(s.side.constant()),
-                    Value::Float(s.distance),
-                ],
-            ),
-            (Feature::Revolve(s), Some(axis)) => (
-                "Models.AddFiniteRevolvedProtrusion",
-                vec![
-                    Value::Int(1),
-                    profiles,
-                    Value::Object(axis),
-                    Value::Int(s.side.constant()),
-                    Value::Float(s.angle),
-                ],
-            ),
-            (Feature::Revolve(_), None) => return Err(missing_axis(sketch)),
-        };
-        let member = method.trim_start_matches("Models.");
-        let model = reader.act(Act::Call, models.into(), member, &args, method)?;
-        if let Value::Object(h) = model {
-            reader.release(h);
-        }
-        method
-    } else {
-        let model = call_object(reader, models, "Item", &[Value::Int(1)], "Models.Item")?;
-        let (collection, method, args) = match (feature, axis) {
-            (Feature::Extrude(s), _) => (
-                "ExtrudedProtrusions",
-                "ExtrudedProtrusions.AddFinite",
-                vec![
-                    profile,
-                    Value::Int(PROFILE_SIDE),
-                    Value::Int(s.side.constant()),
-                    Value::Float(s.distance),
-                ],
-            ),
-            (Feature::Revolve(s), Some(axis)) => (
-                "RevolvedProtrusions",
-                "RevolvedProtrusions.AddFinite",
-                vec![
-                    profile,
-                    Value::Object(axis),
-                    Value::Int(PROFILE_SIDE),
-                    Value::Int(s.side.constant()),
-                    Value::Float(s.angle),
-                ],
-            ),
-            (Feature::Revolve(_), None) => return Err(missing_axis(sketch)),
-        };
-        let features = get_object(reader, model, collection, &format!("Model.{collection}"))?;
-        reader.release(model);
-        let added = reader.act(Act::Call, features.into(), "AddFinite", &args, method)?;
-        if let Value::Object(h) = added {
-            reader.release(h);
-        }
-        reader.release(features);
-        method
-    };
+    Ok((Part { doc, models, before }, existing))
+}
+
+/// A feature added through the first model: `Models.Item(1).<collection>.<member>(args)`.
+pub(super) struct ModelCall {
+    /// The model's feature collection, e.g. `ExtrudedCutouts`.
+    pub(super) collection: &'static str,
+    /// Its method, e.g. `AddFinite`.
+    pub(super) member: &'static str,
+    /// Both, for the report and errors, e.g. `ExtrudedCutouts.AddFinite`.
+    pub(super) method: &'static str,
+    /// The arguments.
+    pub(super) args: Vec<Value>,
+}
+
+/// Run `call` on the first model.
+pub(super) fn add_to_model<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    models: Handle,
+    call: &ModelCall,
+) -> Result<(), BackendError> {
+    let model = call_object(reader, models, "Item", &[Value::Int(1)], "Models.Item")?;
+    let collection = call.collection;
+    let features = get_object(reader, model, collection, &format!("Model.{collection}"))?;
+    reader.release(model);
+    let added = reader.act(Act::Call, features.into(), call.member, &call.args, call.method)?;
+    if let Value::Object(h) = added {
+        reader.release(h);
+    }
+    reader.release(features);
+    Ok(())
+}
+
+/// After a feature was added: hide its profile, frame the window, re-read the feature list and
+/// the body, and release `Models`.
+pub(super) fn finish<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    part: Part,
+    profile: Handle,
+    method: &'static str,
+) -> Result<FeatureDone, BackendError> {
     // The feature keeps its own profile; hidden, its dimensions no longer cover the part.
     if let Err(e) = reader.act(
         Act::Put,
-        entry.profile.into(),
+        profile.into(),
         "Visible",
         &[Value::Bool(false)],
         "Profile.Visible (put)",
     ) {
         refusal(e)?;
     }
-    view::frame(reader, doc)?;
-    let (after, last) = last_feature(reader, doc)?;
-    let (volume, shells) = body_facts(reader, models)?;
-    reader.release(models);
-    Ok(FeatureDone { method, before, after, feature: last, volume, shells })
-}
-
-fn missing_axis(sketch: SketchId) -> BackendError {
-    BackendError::NotFound { what: format!("an axis of revolution in {sketch}") }
+    view::frame(reader, part.doc)?;
+    let (after, last) = last_feature(reader, part.doc)?;
+    let (volume, shells) = body_facts(reader, part.models)?;
+    reader.release(part.models);
+    Ok(FeatureDone { method, before: part.before, after, feature: last, volume, shells })
 }
 
 /// The number of entries of the ordered feature list.
@@ -193,7 +263,7 @@ fn last_feature<A: Automation>(
 
 /// The first model's body volume and number of shells (one for a connected body), `None`
 /// when not answered.
-fn body_facts<A: Automation>(
+pub(super) fn body_facts<A: Automation>(
     reader: &mut Reader<'_, A>,
     models: Handle,
 ) -> Result<(Option<f64>, Option<usize>), BackendError> {

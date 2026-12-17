@@ -19,6 +19,7 @@ use crate::backend::modeling::{
 };
 use crate::backend::{BackendError, DocumentKind, ErrorKind};
 
+mod cutout;
 mod fake;
 
 /// Metres per inch.

@@ -103,8 +103,15 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 5] =
-    ["se_part_new", "se_sketch", "se_extrude", "se_revolve", "se_view"];
+pub const MODELING_TOOLS: [&str; 7] = [
+    "se_part_new",
+    "se_sketch",
+    "se_extrude",
+    "se_revolve",
+    "se_cut_extrude",
+    "se_cut_revolve",
+    "se_view",
+];
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
 /// maximum.
@@ -1398,6 +1405,73 @@ impl SolidEdgeServer {
             .run_live(move |b| {
                 let done = b.revolve(&spec)?;
                 Ok(live::modeling::feature_text("Revolved protrusion", spec.document, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Cut material from a part's body with a sketch se_sketch ended: `distance` in `units`,
+    /// or `through_all: true`; `side` "right" (default), "left" or, for a `distance` only,
+    /// "symmetric". The part must already have a body. Reads the body volume before and after
+    /// and reports the volume removed; a cut that removes nothing or gets a failed status is an
+    /// error result (the cutout stays in the feature list: try the other side). `dry_run: true`
+    /// checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Cut an extruded sketch from a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_cut_extrude(
+        &self,
+        Parameters(args): Parameters<live::cutouts::CutExtrudeArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let spec = match live::cutouts::prepare_cut_extrude(&args, &registered) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::cutouts::cut_extrude_dry_run(&spec), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.cut_extrude(&spec)?;
+                Ok(live::cutouts::cut_text("Extruded cutout", spec.document, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Cut material from a part's body by revolving a sketch se_sketch ended with an `axis`:
+    /// `angle_deg` above 0 and at most 360, `side` "right" (default), "left" or "symmetric".
+    /// The part must already have a body. Reports the volume removed as se_cut_extrude does; a
+    /// cut that removes nothing is an error result. `dry_run: true` checks only. `full` mode
+    /// only.
+    #[tool(annotations(
+        title = "Cut a revolved sketch from a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_cut_revolve(
+        &self,
+        Parameters(args): Parameters<live::cutouts::CutRevolveArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let spec = match live::cutouts::prepare_cut_revolve(&args, &registered) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::cutouts::cut_revolve_dry_run(&spec, args.angle_deg), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.cut_revolve(&spec)?;
+                Ok(live::cutouts::cut_text("Revolved cutout", spec.document, &done))
             })
             .await;
         live_result(answer)

@@ -28,6 +28,8 @@ use self::geometry::{check_elements, check_point};
 use super::DocumentKind;
 use super::features::FeatureInfo;
 
+pub use self::cutout::{CUT_VOLUME_TOLERANCE, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec};
+
 /// The most elements one sketch takes.
 pub const MAX_ELEMENTS: usize = 64;
 /// The most documents the registry keeps.
@@ -455,6 +457,7 @@ impl Registered {
     }
 }
 
+mod cutout;
 mod geometry;
 
 #[cfg(test)]

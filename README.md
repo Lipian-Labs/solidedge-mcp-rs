@@ -117,9 +117,11 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_sketch` | Draws a closed profile of lines, arcs and circles on base plane 1, 2 or 3 of such a document, in inches or millimetres, with an optional axis of revolution; adds relations and driving dimensions derived from the geometry and says which were refused and whether Solid Edge finds the sketch fully defined; `dry_run` lists what would be added. `full` mode only |
 | `se_extrude` | Extrudes a sketch into a finite protrusion and re-reads the feature list: the new feature's status (a failed one is an error), the body volume and its number of shells; `dry_run` checks only. `full` mode only |
 | `se_revolve` | Revolves a sketch with an axis by up to 360 degrees, with the same re-read as `se_extrude`; `dry_run` checks only. `full` mode only |
+| `se_cut_extrude` | Cuts a sketch from the part's body, a given depth or through all, and reports the volume removed; a cut that removes nothing or fails is an error that says to try the other side (the cutout stays in the feature list); `dry_run` checks only. `full` mode only |
+| `se_cut_revolve` | Cuts a sketch with an axis from the body by revolving it up to 360 degrees, reported like `se_cut_extrude`; `dry_run` checks only. `full` mode only |
 | `se_view` | Shows a document created by `se_part_new` from a named view (iso, dimetric, trimetric, top, front, right), fits it and returns a PNG picture of the window with a short text; changes the window, never the model. `full` mode only |
 
-`se_status` through `se_features` read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The five modeling tools, `se_part_new` to `se_view`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
+`se_status` through `se_features` read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The seven modeling tools, `se_part_new` to `se_view`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
 
 ## Building
 

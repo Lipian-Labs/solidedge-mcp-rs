@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The cutout tools' checks and text, without Solid Edge.
+
+use super::*;
+use crate::backend::features::FeatureInfo;
+use crate::backend::modeling::{FeatureDone, SketchId};
+use crate::backend::{ModelingMode, Text};
+
+fn reg() -> Registered {
+    Registered {
+        documents: vec![DocId(1), DocId(2)],
+        sketches: vec![(SketchId(1), DocId(1), true), (SketchId(2), DocId(1), false)],
+    }
+}
+
+fn args(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>) -> CutExtrudeArgs {
+    CutExtrudeArgs {
+        document: "doc-1".into(),
+        sketch: "sketch-2".into(),
+        distance,
+        units: Some(UnitsArg::Mm),
+        through_all,
+        side,
+        dry_run: None,
+    }
+}
+
+fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {
+    let feature = FeatureInfo {
+        position: 2,
+        read: true,
+        name: Some(Text::new("Cutout 1")),
+        type_number: Some(462_094_714),
+        status: Some(status),
+        suppressed: Some(false),
+        mode: Some(ModelingMode::Ordered),
+    };
+    CutDone {
+        volume_before: Some(before),
+        feature: FeatureDone {
+            method: "ExtrudedCutouts.AddFinite",
+            before: Some(2),
+            after: Some(3),
+            feature: Some(feature),
+            volume: Some(after),
+            shells: Some(1),
+        },
+    }
+}
+
+#[test]
+fn a_finite_cut_converts_its_depth_and_keeps_its_side() {
+    let spec = prepare_cut_extrude(&args(Some(5.0), None, None), &reg()).unwrap();
+    assert_eq!(spec.extent, CutExtent::Finite(0.005));
+    assert_eq!(spec.side, Side::Right);
+    let symmetric = args(Some(5.0), Some(false), Some(SideArg::Symmetric));
+    assert_eq!(prepare_cut_extrude(&symmetric, &reg()).unwrap().side, Side::Symmetric);
+    assert!(prepare_cut_extrude(&args(Some(0.0), None, None), &reg()).is_err());
+    let mut no_units = args(Some(5.0), None, None);
+    no_units.units = None;
+    assert!(prepare_cut_extrude(&no_units, &reg()).unwrap_err().contains("`units` is needed"));
+}
+
+#[test]
+fn through_all_needs_no_depth_and_goes_to_one_side() {
+    let mut through = args(None, Some(true), Some(SideArg::Left));
+    through.units = None;
+    let spec = prepare_cut_extrude(&through, &reg()).unwrap();
+    assert_eq!((spec.extent, spec.side), (CutExtent::ThroughAll, Side::Left));
+    let symmetric = args(None, Some(true), Some(SideArg::Symmetric));
+    let err = prepare_cut_extrude(&symmetric, &reg()).unwrap_err();
+    assert!(err.contains("finite symmetric cut"), "{err}");
+}
+
+#[test]
+fn exactly_one_extent_is_taken() {
+    let both = prepare_cut_extrude(&args(Some(5.0), Some(true), None), &reg()).unwrap_err();
+    assert!(both.contains("not both"), "{both}");
+    for neither in [args(None, None, None), args(None, Some(false), None)] {
+        let err = prepare_cut_extrude(&neither, &reg()).unwrap_err();
+        assert!(err.contains("`distance` with `units`, or `through_all: true`"), "{err}");
+    }
+}
+
+#[test]
+fn ids_are_checked_as_for_the_protrusions() {
+    let mut other = args(Some(5.0), None, None);
+    other.document = "doc-2".into();
+    assert!(prepare_cut_extrude(&other, &reg()).unwrap_err().contains("belongs to doc-1"));
+    let revolve = |sketch: &str| CutRevolveArgs {
+        document: "doc-1".into(),
+        sketch: sketch.into(),
+        angle_deg: 360.0,
+        side: None,
+        dry_run: None,
+    };
+    let spec = prepare_cut_revolve(&revolve("sketch-1"), &reg()).unwrap();
+    assert!((spec.angle - std::f64::consts::TAU).abs() < 1e-12);
+    let err = prepare_cut_revolve(&revolve("sketch-2"), &reg()).unwrap_err();
+    assert!(err.contains("for se_cut_revolve"), "{err}");
+}
+
+#[test]
+fn dry_runs_name_the_extent() {
+    let spec = prepare_cut_extrude(&args(None, Some(true), None), &reg()).unwrap();
+    let text = cut_extrude_dry_run(&spec);
+    let expected = "Dry run: sketch-2 would cut through all to the right side in doc-1.";
+    assert!(text.starts_with(expected), "{text}");
+}
+
+#[test]
+fn a_cut_reports_the_volume_removed() {
+    let text = cut_text("Extruded cutout", DocId(1), &done(FeatureStatus::Ok, 2.0e-5, 1.5e-5));
+    let text = text.unwrap();
+    assert!(text.contains("status OK"), "{text}");
+    assert!(text.contains("Body volume before the cut: 2.000000e-5 m^3"), "{text}");
+    assert!(text.contains("Volume removed: 5.000000e-6 m^3 (0.305119 in^3)."), "{text}");
+    assert!(!text.contains("missed"), "{text}");
+}
+
+#[test]
+fn a_missed_or_failed_cut_is_an_error_that_says_to_try_the_other_side() {
+    for cut in [
+        done(FeatureStatus::Failed, 2.0e-5, 2.0e-5),
+        done(FeatureStatus::Ok, 2.0e-5, 2.0e-5),
+        done(FeatureStatus::Failed, 2.0e-5, 1.5e-5),
+    ] {
+        let err = cut_text("Extruded cutout", DocId(1), &cut).unwrap_err();
+        assert!(err.contains("try the other `side`"), "{err}");
+        assert!(err.contains("still in the feature list (nothing was deleted)"), "{err}");
+    }
+    let unchanged = cut_text("Revolved cutout", DocId(1), &done(FeatureStatus::Ok, 1.0, 1.0));
+    assert!(unchanged.unwrap_err().contains("did not go down"));
+}
+
+#[test]
+fn an_unknown_volume_is_said_and_does_not_fail_an_ok_cut() {
+    let mut cut = done(FeatureStatus::Ok, 2.0e-5, 1.5e-5);
+    cut.volume_before = None;
+    let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();
+    assert!(text.contains("Volume removed: unknown"), "{text}");
+}
