@@ -481,28 +481,29 @@ async fn lengths_arrive_in_metres_and_angles_in_radians() {
                "side": "symmetric"}),
     )
     .await;
-    let s = backend.0.lock().unwrap();
-    assert_eq!(s.calls, ["part_new", "sketch", "revolve", "sketch", "extrude"]);
-    let bend = &s.sketches[0];
-    assert_eq!((bend.document, bend.plane), (DocId(1), 3));
-    let Element::Circle { centre, radius } = bend.elements[0] else { panic!("a circle") };
-    assert!((centre.x - 1.70 * 0.0254).abs() < 1e-12, "{centre:?}");
-    assert!(centre.y.abs() < 1e-12, "{centre:?}");
-    assert!((radius - 0.625 * 0.0254).abs() < 1e-12, "{radius}");
-    let (from, to) = bend.axis.unwrap();
-    assert!((to.y - from.y - 0.0254).abs() < 1e-12, "{from:?} {to:?}");
-    let Element::Line { end, .. } = s.sketches[1].elements[0] else { panic!("a line") };
-    assert!((end.x - 0.020).abs() < 1e-12, "{end:?}");
-    let revolve = &s.revolves[0];
-    assert_eq!(
-        (revolve.document, revolve.sketch, revolve.side),
-        (DocId(1), SketchId(1), Side::Right)
-    );
-    assert!((revolve.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", revolve.angle);
-    let extrude = &s.extrudes[0];
-    assert_eq!((extrude.sketch, extrude.side), (SketchId(2), Side::Symmetric));
-    assert!((extrude.distance - 0.025).abs() < 1e-12, "{}", extrude.distance);
-    drop(s);
+    {
+        let s = backend.0.lock().unwrap();
+        assert_eq!(s.calls, ["part_new", "sketch", "revolve", "sketch", "extrude"]);
+        let bend = &s.sketches[0];
+        assert_eq!((bend.document, bend.plane), (DocId(1), 3));
+        let Element::Circle { centre, radius } = bend.elements[0] else { panic!("a circle") };
+        assert!((centre.x - 1.70 * 0.0254).abs() < 1e-12, "{centre:?}");
+        assert!(centre.y.abs() < 1e-12, "{centre:?}");
+        assert!((radius - 0.625 * 0.0254).abs() < 1e-12, "{radius}");
+        let (from, to) = bend.axis.unwrap();
+        assert!((to.y - from.y - 0.0254).abs() < 1e-12, "{from:?} {to:?}");
+        let Element::Line { end, .. } = s.sketches[1].elements[0] else { panic!("a line") };
+        assert!((end.x - 0.020).abs() < 1e-12, "{end:?}");
+        let revolve = &s.revolves[0];
+        assert_eq!(
+            (revolve.document, revolve.sketch, revolve.side),
+            (DocId(1), SketchId(1), Side::Right)
+        );
+        assert!((revolve.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", revolve.angle);
+        let extrude = &s.extrudes[0];
+        assert_eq!((extrude.sketch, extrude.side), (SketchId(2), Side::Symmetric));
+        assert!((extrude.distance - 0.025).abs() < 1e-12, "{}", extrude.distance);
+    }
     client.cancel().await.unwrap();
 }
 
@@ -578,16 +579,17 @@ async fn the_view_returns_a_text_block_and_a_decodable_png() {
     assert!(png.starts_with(&PNG_SIGNATURE));
     assert_eq!(png, picture());
     ok(&client, "se_view", json!({"document": "doc-2"})).await;
-    let s = backend.0.lock().unwrap();
-    assert_eq!(s.calls, ["view", "view"]);
-    assert_eq!(
-        s.views,
-        [
-            ViewSpec { document: DocId(1), view: NamedView::Top },
-            ViewSpec { document: DocId(2), view: NamedView::Iso },
-        ]
-    );
-    drop(s);
+    {
+        let s = backend.0.lock().unwrap();
+        assert_eq!(s.calls, ["view", "view"]);
+        assert_eq!(
+            s.views,
+            [
+                ViewSpec { document: DocId(1), view: NamedView::Top },
+                ViewSpec { document: DocId(2), view: NamedView::Iso },
+            ]
+        );
+    }
     let bad = err(&client, "se_view", json!({"document": "doc-1", "view": "back"})).await;
     assert!(bad.contains("unknown variant `back`"), "{bad}");
     client.cancel().await.unwrap();
