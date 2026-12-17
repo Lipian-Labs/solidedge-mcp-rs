@@ -103,7 +103,7 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 8] = [
+pub const MODELING_TOOLS: [&str; 9] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
@@ -112,6 +112,7 @@ pub const MODELING_TOOLS: [&str; 8] = [
     "se_cut_revolve",
     "se_view",
     "se_variable_set",
+    "se_drawing",
 ];
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
@@ -1501,6 +1502,43 @@ impl SolidEdgeServer {
             (Ok(image), _) => CallToolResult::success(vec![
                 ContentBlock::text(live::view::view_text(&spec, &image)),
                 ContentBlock::image(live::view::png_base64(&image.png), "image/png"),
+            ]),
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
+    }
+
+    /// Make a new draft document of a part se_part_new created (it must have a body): front,
+    /// top and right views (third angle) and an isometric view on a wide `sheet` (ANSI "A",
+    /// "B" by default, "C", "D", or ISO "A4" to "A1") at `scale` (paper over model; by default
+    /// the largest standard scale that fits), with the model's dimensions retrieved into the
+    /// flat views unless `dimensions: false`. Returns a text (sheet, scale, each view, the
+    /// dimensions; it says plainly when the views do not fit) and a PNG picture of the sheet.
+    /// `pdf` also writes a PDF copy to a new absolute path ending in .pdf; an existing file is
+    /// refused and never overwritten. The draft stays open and unsaved; this server never saves
+    /// or closes it. `dry_run: true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Make a drawing of a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_drawing(
+        &self,
+        Parameters(args): Parameters<live::drawing::DrawingArgs>,
+    ) -> CallToolResult {
+        let spec = match live::drawing::prepare_drawing(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::drawing::drawing_dry_run(&spec), "");
+        }
+        let asked = spec.clone();
+        match self.run_live(move |b| b.drawing(&asked)).await {
+            (Ok(done), _) => CallToolResult::success(vec![
+                ContentBlock::text(live::drawing::drawing_text(&spec, &done)),
+                ContentBlock::image(live::view::png_base64(&done.image.png), "image/png"),
             ]),
             (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
         }

@@ -95,7 +95,7 @@ fn picture<A: Automation>(
 }
 
 /// `error` with every mention of the temporary `path` (Solid Edge may quote it) replaced.
-fn hide(error: BackendError, path: &str) -> BackendError {
+pub(super) fn hide(error: BackendError, path: &str) -> BackendError {
     let clean = |text: String| text.replace(path, "(a temporary file)");
     match error {
         BackendError::NotRunning { detail } => BackendError::NotRunning { detail: clean(detail) },

@@ -24,6 +24,8 @@ pub(in crate::backend::com) struct Registry {
     last_sketch: u32,
     docs: Vec<(DocId, Handle)>,
     sketches: Vec<SketchEntry>,
+    /// How many drafts `se_drawing` added; no handle of them is kept.
+    drafts: usize,
 }
 
 impl Registry {
@@ -89,6 +91,16 @@ impl Registry {
         id
     }
 
+    /// How many drafts `se_drawing` added.
+    pub(in crate::backend::com) fn draft_count(&self) -> usize {
+        self.drafts
+    }
+
+    /// Count one more draft.
+    pub(in crate::backend::com) fn add_draft(&mut self) {
+        self.drafts = self.drafts.saturating_add(1);
+    }
+
     /// Register an ended sketch under the next id.
     pub(super) fn add_sketch(
         &mut self,
@@ -118,4 +130,5 @@ pub(in crate::backend::com) fn forget_all<A: Automation>(
     }
     registry.docs.clear();
     registry.sketches.clear();
+    registry.drafts = 0;
 }
