@@ -45,7 +45,8 @@
 //!
 //! This file holds [`run`], [`part_new`] and the small helpers the others share; the registry
 //! is in `registry`, sketches in `sketch`, their relations and dimensions in `constrain`, and
-//! the features in `feature`.
+//! the features in `feature`; `se_variable_set` is in `variable`, and naming a dimension in
+//! `naming`.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -56,6 +57,7 @@ use crate::backend::modeling::{DocId, MAX_DOCUMENTS, NewPart, PART_PROG_ID};
 pub(super) use feature::{extrude, revolve};
 pub(super) use registry::{Registry, forget_all};
 pub(super) use sketch::sketch;
+pub(super) use variable::variable_set;
 
 /// `ModelingModeConstants`: synchronous and ordered.
 const MODE_SYNCHRONOUS: i64 = 1;
@@ -200,8 +202,10 @@ pub(super) fn part_new<A: Automation>(
 
 mod constrain;
 mod feature;
+mod naming;
 mod registry;
 mod sketch;
+mod variable;
 
 #[cfg(test)]
 mod tests;

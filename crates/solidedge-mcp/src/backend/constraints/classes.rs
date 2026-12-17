@@ -75,3 +75,28 @@ pub(super) fn group_free_lines(
         }
     }
 }
+
+/// The lines of a loop whose lengths its closure fixes when every direction is fixed: the
+/// last line of each of the first two direction classes. Classes and lines `named` (lengths
+/// the caller named) are passed over while another choice is left.
+pub(super) fn closure_skips(
+    members: &[usize],
+    classes: &[Option<Class>],
+    named: impl Fn(usize) -> bool,
+) -> Vec<usize> {
+    let order = [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular]
+        .into_iter()
+        .chain(members.iter().map(|&i| Class::Group(i)));
+    let class_at = |i: usize| classes.get(i).copied().flatten();
+    let mut unnamed = Vec::new();
+    let mut fallback = Vec::new();
+    for class in order {
+        let of_class = || members.iter().copied().filter(move |&i| class_at(i) == Some(class));
+        match (of_class().rfind(|&i| !named(i)), of_class().next_back()) {
+            (Some(i), _) => unnamed.push(i),
+            (None, Some(i)) => fallback.push(i),
+            (None, None) => {}
+        }
+    }
+    unnamed.into_iter().chain(fallback).take(2).collect()
+}

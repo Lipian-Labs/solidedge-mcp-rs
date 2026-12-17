@@ -29,10 +29,12 @@ pub use com::ComBackend;
 pub mod constraints;
 mod document_ref;
 pub mod features;
+pub mod formula;
 pub mod modeling;
 pub mod occurrences;
 pub mod properties;
 pub mod selection;
+pub mod variable_set;
 pub mod variables;
 pub mod view;
 pub use document_ref::DocumentRef;
@@ -52,6 +54,7 @@ pub use properties::{
     PropertySetList, SetLookup, Text,
 };
 pub use selection::{SelectedItem, Selection, reads_selection, type_word};
+pub use variable_set::{VariableSetDone, VariableSetSpec};
 pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
 pub use view::{NamedView, ViewImage, ViewSpec};
 
@@ -554,6 +557,17 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// The documents and sketches the modeling tools created in this session, by id. Answers
     /// at once, without Solid Edge (dry runs check ids with it).
     fn modeling_registry(&self) -> Registered;
+
+    /// Add a variable to a registered document, or edit a variable or named dimension of it,
+    /// as `spec` says; a formula that would close a loop is refused before anything is sent.
+    /// Then the entry, what follows it directly, the body volume and the feature statuses
+    /// are re-read and the window framed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]. A refusal of the change itself is not an error: it is in
+    /// [`VariableSetDone::outcome`].
+    fn variable_set(&self, spec: &VariableSetSpec) -> Result<VariableSetDone, BackendError>;
 
     /// Create a new part document (ordered: a document that starts synchronous is switched)
     /// and register it. `full` mode only.

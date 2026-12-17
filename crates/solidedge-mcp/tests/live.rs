@@ -184,6 +184,13 @@ mod support {
             solidedge_mcp::backend::Registered::default()
         }
 
+        fn variable_set(
+            &self,
+            _: &solidedge_mcp::backend::VariableSetSpec,
+        ) -> Result<solidedge_mcp::backend::VariableSetDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
         fn part_new(&self) -> Result<solidedge_mcp::backend::NewPart, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }

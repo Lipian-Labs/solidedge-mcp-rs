@@ -4,6 +4,7 @@
 
 use se_com::automation::{Handle, Target, Value};
 
+use super::naming::name_dimension;
 use super::{get_object, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader};
@@ -11,6 +12,7 @@ use crate::backend::constraints::{
     self, ConstraintPlan, ConstraintReport, Dimension, DimensionDone, Ref, Relation,
 };
 use crate::backend::modeling::{Point, SketchSpec};
+use crate::backend::variable_set::{NameDone, unplanned};
 
 /// The objects a plan's references name.
 pub(super) struct Objects<'a> {
@@ -86,6 +88,7 @@ pub(super) fn constrain<A: Automation>(
         }
         reader.release(relations);
     }
+    let mut names = Vec::new();
     if !plan.dimensions.is_empty() {
         let dimensions = get_object(reader, profile, "Dimensions", "Profile.Dimensions")?;
         for dimension in &plan.dimensions {
@@ -126,7 +129,7 @@ pub(super) fn constrain<A: Automation>(
             };
             let what = format!("Dimensions.{member}");
             match reader.act(Act::Call, dimensions.into(), member, &args, &what) {
-                Ok(Value::Object(dim)) => match drive(reader, dim, dimension, spec)? {
+                Ok(Value::Object(dim)) => match drive(reader, dim, dimension, spec, &mut names)? {
                     Ok((variable, status, value)) => {
                         report.dimensions.push(DimensionDone { label, variable, status, value });
                     }
@@ -140,7 +143,37 @@ pub(super) fn constrain<A: Automation>(
         }
         reader.release(dimensions);
     }
+    report.names = not_named(spec, plan, &report, names);
     Ok(report)
+}
+
+/// The names given, followed by every name asked for that was not reached, with the reason.
+fn not_named(
+    spec: &SketchSpec,
+    plan: &ConstraintPlan,
+    report: &ConstraintReport,
+    mut names: Vec<NameDone>,
+) -> Vec<NameDone> {
+    for asked in &spec.names {
+        let label = asked.label();
+        if names.iter().any(|n| n.label == label) {
+            continue;
+        }
+        let why = match unplanned(spec, plan, asked) {
+            Some(why) => why,
+            None => match report.dimensions_refused.iter().find(|(l, _)| *l == label) {
+                Some((_, why)) => format!("its dimension was not added: {why}"),
+                None => "its dimension was not added".to_owned(),
+            },
+        };
+        names.push(NameDone {
+            label,
+            name: asked.name.clone(),
+            formula: asked.formula.clone(),
+            outcome: Err(why),
+        });
+    }
+    names
 }
 
 /// A driving dimension's variable name, status and value; or why it was removed.
@@ -154,6 +187,7 @@ fn drive<A: Automation>(
     dim: Handle,
     dimension: &Dimension,
     spec: &SketchSpec,
+    names: &mut Vec<NameDone>,
 ) -> Result<Driven, BackendError> {
     let t = Target::from(dim);
     let mut why = None;
@@ -195,6 +229,10 @@ fn drive<A: Automation>(
     }
     let outcome = match why {
         None => {
+            // Named once driving, so the name and formula hold the size the caller drew.
+            if let Some(asked) = spec.names.iter().find(|n| n.names(dimension)) {
+                names.push(name_dimension(reader, dim, asked, value)?);
+            }
             let variable = reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
             Ok((variable, status, value))
         }
