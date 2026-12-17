@@ -41,6 +41,8 @@
 //! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
 //! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
 //! from the one document object `ActiveDocument` returned, so they always belong together.
+//! The members `se_properties` and `se_variables` read are listed in the `properties` and
+//! `variables` submodules.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -247,6 +249,31 @@ impl Backend for ComBackend {
 
     fn call_timeout(&self) -> Duration {
         self.timeout
+    }
+
+    fn property_sets(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<PropertySetList>, BackendError> {
+        self.run(|reader| properties::read_property_sets(reader, document, page))
+    }
+
+    fn properties(
+        &self,
+        document: &DocumentRef,
+        set: &str,
+        page: Page,
+    ) -> Result<DocumentRead<SetLookup>, BackendError> {
+        self.run(|reader| properties::read_properties(reader, document, set, page))
+    }
+
+    fn variables(
+        &self,
+        document: &DocumentRef,
+        query: &VariableQuery,
+    ) -> Result<DocumentRead<VariableTable>, BackendError> {
+        self.run(|reader| variables::read_variables(reader, document, query))
     }
 }
 
@@ -688,3 +715,10 @@ pub(super) fn read_active_document<A: Automation>(
 
 #[cfg(test)]
 mod tests;
+
+mod document;
+mod properties;
+mod variables;
+use super::{
+    DocumentRead, DocumentRef, Page, PropertySetList, SetLookup, VariableQuery, VariableTable,
+};

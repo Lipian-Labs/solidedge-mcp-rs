@@ -468,5 +468,8 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
     }
 }
 
+pub mod properties;
+pub mod variables;
+
 #[cfg(test)]
 mod tests;

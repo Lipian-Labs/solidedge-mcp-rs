@@ -99,7 +99,7 @@ async fn initialize_announces_the_server_and_its_instructions() {
 }
 
 #[tokio::test]
-async fn tools_list_has_nine_read_only_tools_with_schemas() {
+async fn tools_list_has_only_read_only_tools_with_schemas() {
     let client = connect(scratch("srv-list").join("none.db")).await;
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -114,8 +114,10 @@ async fn tools_list_has_nine_read_only_tools_with_schemas() {
             "se_api_type",
             "se_document",
             "se_documents",
+            "se_properties",
             "se_sdk_status",
-            "se_status"
+            "se_status",
+            "se_variables"
         ]
     );
     for tool in &tools {
@@ -462,7 +464,7 @@ fn serve_writes_only_protocol_frames_to_stdout() {
             .unwrap_or_else(|| panic!("no response {id}: {collected}"))
     };
     assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "solidedge-mcp");
-    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 11);
     let enum_text = by_id(3)["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(
         enum_text,
@@ -506,7 +508,7 @@ async fn readonly_mode_neither_lists_nor_runs_the_install_tool() {
     let settings = SdkSettings { user_home: Some(user.clone()), ..SdkSettings::default() };
     let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 11);
     assert!(tools.iter().all(|t| t.name != "se_sdk_install"));
     let zip = common::sdk_archive(&dir.join("one.zip"));
     let Value::Object(args) = json!({"sources": [zip.to_str().unwrap()]}) else {
@@ -526,7 +528,7 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
     let settings = SdkSettings { user_home: Some(user.clone()), ..SdkSettings::default() };
     let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 12);
     let install = tools.iter().find(|t| t.name == "se_sdk_install").unwrap();
     let a = install.annotations.as_ref().unwrap();
     assert_eq!(a.read_only_hint, Some(false));
@@ -706,10 +708,10 @@ async fn sample_programs_are_listed_read_and_searched() {
 }
 
 #[test]
-fn serve_lists_ten_tools_in_engineer_mode_and_warns_on_an_unknown_mode() {
+fn serve_lists_the_install_tool_only_in_engineer_mode_and_warns_on_an_unknown_mode() {
     let dir = scratch("srv-modes");
     let index = dir.join("none.db");
-    for (mode, tools, warns) in [("engineer", 10, false), ("bogus", 9, true), ("", 9, false)] {
+    for (mode, tools, warns) in [("engineer", 12, false), ("bogus", 11, true), ("", 11, false)] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
             .args(["serve", "--index", index.to_str().unwrap()])
             .env("SE_MCP_MODE", mode)

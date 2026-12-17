@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only), and three read-only live tools over a [`Backend`]: `se_status`, `se_documents`
-//! and `se_document`.
+//! mode only), and five read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
+//! `se_document`, `se_properties` and `se_variables`.
 //!
 //! # Permission mode
 //!
@@ -84,7 +84,10 @@ SE_MCP_MODE=engineer or full) sets it up from archives or folders the user downl
 by absolute path; the user then runs `solidedge-mcp index build`.
 5. se_status, se_documents and se_document read the running Solid Edge (they never start it and \
 never change anything): whether it runs, its version, the open documents, and one document with \
-its full path.";
+its full path.
+6. se_properties (a document's file properties, by property set) and se_variables (the variable \
+table of a part, sheet metal or assembly document) read one open document, the active one by \
+default; they change nothing.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -300,6 +303,43 @@ pub struct DocumentArgs {
 /// Input of `se_sdk_status`: none.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SdkStatusArgs {}
+
+/// Input of `se_properties`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct PropertiesArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub document: Option<String>,
+    /// A property set's name (whole, ignoring case) to list its properties; leave it out to
+    /// list the property sets.
+    #[schemars(length(max = 256))]
+    pub set: Option<String>,
+    /// The most property sets or properties to list (default 100, at most 500).
+    #[schemars(range(min = 1, max = 500))]
+    pub limit: Option<u32>,
+    /// The first one to list, 0-based (default 0); the answer says which offset gets the next.
+    pub offset: Option<u32>,
+}
+
+/// Input of `se_variables`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct VariablesArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub document: Option<String>,
+    /// Only entries whose name contains this text, ignoring case (the first 2000 entries are
+    /// searched).
+    #[schemars(length(max = 256))]
+    pub filter: Option<String>,
+    /// The most entries to list (default 100, at most 500).
+    #[schemars(range(min = 1, max = 500))]
+    pub limit: Option<u32>,
+    /// The first entry to list, 0-based (default 0; among the matches with `filter`); the
+    /// answer says which offset gets the next.
+    pub offset: Option<u32>,
+}
 
 /// Input of `se_sdk_install`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -996,6 +1036,97 @@ impl SolidEdgeServer {
             Ok(Err(message)) => error_result(message),
             Err(err) => error_result(format!("The SDK setup stopped unexpectedly: {err}")),
         }
+    }
+
+    /// The file properties of a document open in the running Solid Edge (the active one, or
+    /// `document` by name or full path). Without `set`: its property sets with how many
+    /// properties each holds. With `set` (a set's name, ignoring case): that set's properties
+    /// with their values and value types; dates are the stored local time with no zone. Paged
+    /// with `offset`. Changes nothing.
+    #[tool(annotations(
+        title = "Show the file properties of a Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_properties(
+        &self,
+        Parameters(args): Parameters<PropertiesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES)
+            .and_then(|()| {
+                check_opt("set", args.set.as_ref(), live::properties::MAX_SET_NAME_BYTES)
+            })
+        {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::properties::PROPERTY_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let page = backend::Page { offset, limit };
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let set = given(args.set.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::properties::answer(
+                    b,
+                    document.as_deref(),
+                    set.as_deref(),
+                    page,
+                    MAX_RESULT_CHARS,
+                )
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// The variable table of a part, sheet metal or assembly document open in the running
+    /// Solid Edge (the active one, or `document` by name or full path): each variable and
+    /// dimension with its name, kind, value (Solid Edge's internal value, not converted to
+    /// display units), units type, formula and exposed name. `filter` keeps names containing a
+    /// text. Paged with `offset`. Changes nothing.
+    #[tool(annotations(
+        title = "Show the variable table of a Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_variables(
+        &self,
+        Parameters(args): Parameters<VariablesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES)
+            .and_then(|()| {
+                check_opt("filter", args.filter.as_ref(), live::variables::MAX_FILTER_BYTES)
+            })
+        {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::variables::VARIABLE_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let filter = given(args.filter.as_ref()).map(str::to_owned);
+        let query = backend::VariableQuery { offset, limit, filter };
+        let answer = self
+            .run_live(move |b| {
+                live::variables::answer(b, document.as_deref(), &query, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+}
+
+/// The result of a live tool whose answer is text or the text of an error result.
+fn live_result(
+    (result, dialog): (Result<Answer, BackendError>, Option<DialogInfo>),
+) -> CallToolResult {
+    match result {
+        Ok(Ok(text)) => text_result(text, ""),
+        Ok(Err(text)) => error_result(text),
+        Err(err) => error_result(live::error_text(&err, dialog.as_ref())),
     }
 }
 
