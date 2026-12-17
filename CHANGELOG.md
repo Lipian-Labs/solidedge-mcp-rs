@@ -28,7 +28,12 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Changed
 
-- `solidedge-mcp`: `--sdk` / `SE_MCP_SDK` take any form `SdkHome::inspect` accepts (the SDK home, a folder holding it, the help file, an extracted help folder with its `.hhc` file); `API_Samples` is read from the SDK home only, no longer from the parent of a help folder. The "no help" notes of the report and the tools now point at `solidedge-mcp sdk install`.
+- `solidedge-mcp`: `--sdk` / `SE_MCP_SDK` take any form `SdkHome::inspect` accepts (the SDK home, a folder holding it, the help file, an extracted help folder, with or without its `.hhc` contents file); `API_Samples` is read from the SDK home only, no longer from the parent of a help folder. The "no help" notes of the report and the tools now point at `solidedge-mcp sdk install`.
+- SDK lookup (`index build`, `sdk status`, `se_sdk_status`): `<install root>\SDK` and the per-user SDK folder count only when they hold at least one part, so the readme-only folder Solid Edge creates no longer hides an SDK installed into the per-user folder; when both hold parts the installation's wins and `sdk status` says the per-user one is ignored. `--install Program` (a bare relative name) means the current folder.
+- Sample ids are capped at one shared limit (`db::MAX_SAMPLE_ID_BYTES`, 256 bytes) used by the builder and both lookups; a sample whose id would be longer is left out and counted in the build report. A sample's line count no longer counts a final line break as an extra line.
+- The help cache is reused only for the help file it was made from (its canonical path is in the marker); a moved help file is decompiled again.
+- `sdk install` and `se_sdk_install` refuse an `--sdk` / `SE_MCP_SDK` setting that names a file, need `LOCALAPPDATA` only when the per-user fallback is used, serialise installs into one home with a lock file (`.se-mcp-install.lock`), and say that parts placed before a failure remain.
+- `index build`: an unreadable contents file no longer stops the build (pages and samples are indexed, the report and `index stats` say why); a failed decompile is reported apart from whether extracted help stood in; with no SDK found, `index stats` repeats where the missing parts belong.
 - CI installs a prebuilt `cargo-deny` binary and no longer uses the Docker-based action, whose image pull fails when the runner is rate-limited by Docker Hub.
 - After a label-driven merge, a workflow closes the issues the pull request names; the bot merge leaves them open by itself.
 
