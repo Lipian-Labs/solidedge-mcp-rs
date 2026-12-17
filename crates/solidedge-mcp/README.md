@@ -1,6 +1,6 @@
 # solidedge-mcp
 
-The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents` and `se_document`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
+The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents`, `se_document`, `se_properties` and `se_variables`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
 
 ## Command line
 
@@ -45,6 +45,8 @@ The five lookup tools are annotated read-only, non-destructive, idempotent and c
 | `se_status` | none | Whether Solid Edge runs and is attached, its name and version, whether it is visible, the active document (name and type), the document count, whether a dialog holds it, the permission mode and whether the API index is built. "Not running", "busy", "no answer within N ms" and "connection lost" are normal answers that say what to do |
 | `se_documents` | `limit?` (200, max 1000), `offset?` (0) | One line per open document: name, type in words, and `active`, `modified`, `read-only` when they apply (or "unknown"); which documents the answer holds and the `offset` of the rest. Names only, no paths |
 | `se_document` | `name?` | One document with its type, flags and full path: by name (whole, ignoring case like Windows file names), by full path when `name` holds `\` or `/`, else the active one |
+| `se_properties` | `document?`, `set?`, `limit?` (100, max 500), `offset?` (0) | Without `set`: the document's property sets, each with its number of properties. With `set` (a set's name, whole, ignoring case): its properties as `name = value (type)`. Documents of every type but the viewers |
+| `se_variables` | `document?`, `filter?`, `limit?` (100, max 500), `offset?` (0) | The variable table of a part, sheet metal or assembly document (also weldment and synchronous ones): per entry its name, variable or dimension, value, units type, formula and exposed name. `filter` keeps names containing the text, ignoring case |
 
 The tools never print paths, with two exceptions: the SDK tools exist to tell the user where the SDK is, so `se_sdk_status` shows the SDK home (and the places it looked when there is none) and the part names, and `se_sdk_install` shows the home and the sources it was given; and `se_document` exists to show one open document's full path (and, when a name matches several open documents, its error lists their full paths so one can be picked). `se_documents` prints names only. `se_sdk_install` reads only the paths it is given and writes only below the SDK home (`se_index::sdk` enforces both); it does not rebuild the index (that takes a minute and is the user's call): its answer says to run `solidedge-mcp index build`. The install runs on tokio's blocking pool: rmcp runs a synchronous tool function inline on the runtime thread, and the server's runtime has one thread, so a several-second unpack would otherwise stall every other message.
 
@@ -126,12 +128,50 @@ A successful `se_status` shows the probe as `Dialog: none open`, `Dialog: a dial
 
 A document never saved shows `Full path: none (never saved)`. When Solid Edge is not running, `se_status` answers `Solid Edge: not running (...)` with "Start Solid Edge, then call se_status again; this server never starts it.", and the document tools give an error result saying the same.
 
+### Properties and variables
+
+`se_properties` and `se_variables` read one open document: the active one, or the one `document` names, chosen exactly as `se_document` chooses by `name` (the same rules, the same errors, which name `document`). They print no path, except the full paths listed when a bare name matches several documents. A document of a type they do not read is an error result that names the types that work; so is "no document is active".
+
+- `se_properties` without `set` lists the property sets with their sizes; with `set` it finds the set by name (whole, ignoring case; up to 256 sets are searched, and the error for a missing set lists the names) and lists its properties. Values go through `se-com`'s value model: text in quotes, integers, numbers, booleans, dates as ISO text (`2026-01-02T06:00:00`; they are the stored local time with no zone, and the answer says so), exact decimals, `empty`; a value of a type the model cannot convert shows as `(unsupported type 0x2011)` and never fails the set. Names are cut after 260 characters and values after 1,000, each with a note giving the full length; the backend itself keeps at most 4,096 characters of any string.
+- `se_variables` lists what Solid Edge's variable table shows: the variables collection's `Query` for every named variable and dimension. When the query is not answered it falls back to the collection itself (variables only, unnamed internal ones included) and says so. Per entry: its display name (else its name), `variable` or `dimension`, its value as Solid Edge stores it, in internal units, not converted to the document's display units, the units type in words from the type libraries' unit-type enumeration (`distance`, `angle`, `density`, `scalar`, ...; an unknown number as `units type <n>`), the formula when it has one, and `exposed as "<name>"` when it is exposed as a custom property. With `filter`, the first 2000 entries' names are scanned, only the matches in the window are read in full, and the answer says how many matched and when the scan did not reach the end.
+- Only the window `offset..offset + limit` is read from Solid Edge (100 rows by default, 500 at most); the answer is cut on a whole row under the 24,000-character cap and always ends with the `offset` of the rest. Measured on Solid Edge 2026 with an idle session (debug build): 51 properties of 7 sets in 7 calls took about 3.3 ms per property, each call's search for the document and the set included; a variable table of 2 entries took 17 ms in one call. A property costs three requests (`Item`, `Name`, `Value`), a variable-table entry seven or eight.
+- They read only: the document's `Properties` and `Variables`; `Count` and `Name` of the property sets; `Name` and `Value` of a property; `Type`, `DisplayName`, `Name`, `Value`, `UnitsType`, `Formula`, `Expose` and `ExposeName` of a variable-table entry (gets); and the methods `Item(index)` (1-based) of those collections and `Query("*", 2, 3, true)` of the variables collection, which returns a new list and changes nothing. Every one of them is read-only in the installed type libraries.
+
+```text
+Property sets of "Widget.par" (part): 2
+- "Summary": 2 properties
+- "Custom": 4 properties
+Next: se_properties with `set` lists the properties of one set.
+```
+
+```text
+Property set "Custom" of "Widget.par" (part): 4 properties
+- "Supplier" = "Acme" (text)
+- "Mass" = 1.5 (number)
+- "Released" = 2026-01-02T06:00:00 (date)
+- "Blob" = (unsupported type 0x2011)
+Dates are the stored local time, with no time zone.
+```
+
+```text
+Variable table of "Widget.par" (part): 3 entries
+Values are Solid Edge's internal values, not converted to the document's display units.
+- "Width": variable = 0.05 (units: distance)
+- "V7": dimension = 0.2 (units: distance); formula "Width*4"
+- "Angle1": variable = 0.5 (units: angle); exposed as "Tilt"
+```
+
+```text
+"Sheet.dft" (draft) cannot be read by se_variables: it reads part, sheet metal and assembly documents (also their weldment and synchronous types).
+```
+
 ## Tests
 
-`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
+`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`, and `tests/live_properties.rs` for properties and variables), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
 
 Ignored tests run on real data and print counts, sizes and timings only:
 
 - `cargo test -p solidedge-mcp --test live_real -- --ignored --nocapture` reads the running Solid Edge (if any) through `ComBackend`, prints the application name and version, the document count and per document its type and flags with the lengths of its name and path (never the name or path), and checks that no handle is left after each call. It stops at the first timeout or busy answer.
+- `cargo test -p solidedge-mcp --test live_properties_real -- --ignored --nocapture` reads the active document's property sets, every set's properties and the variable table through `ComBackend`, printing counts, value types, flags, units types, timings and the LENGTHS of names, values and formulas, and checks that no handle is left after each call. It opens nothing; with no document open it says so and passes.
 - `cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture` builds from the real installation and, with `SE_MCP_SDK`, an SDK copy, then runs every lookup tool once.
 - `$env:SE_MCP_INSTALL = "<install root>"; $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"; cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture` (PowerShell) builds with the SDK found under the installation into a scratch index and help cache (cold, then warm), calls every tool once in `engineer` mode with the install tool writing a scratch home, and runs `sdk install` of the two downloads into a scratch home. Nothing is written into the installation.

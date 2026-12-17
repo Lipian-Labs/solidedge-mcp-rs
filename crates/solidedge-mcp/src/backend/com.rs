@@ -41,6 +41,8 @@
 //! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
 //! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
 //! from the one document object `ActiveDocument` returned, so they always belong together.
+//! The members `se_properties` and `se_variables` read are listed in the `properties` and
+//! `variables` submodules.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;

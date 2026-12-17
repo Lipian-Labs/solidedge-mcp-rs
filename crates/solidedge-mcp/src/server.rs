@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only), and three read-only live tools over a [`Backend`]: `se_status`, `se_documents`
-//! and `se_document`.
+//! mode only), and five read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
+//! `se_document`, `se_properties` and `se_variables`.
 //!
 //! # Permission mode
 //!
