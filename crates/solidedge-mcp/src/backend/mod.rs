@@ -27,10 +27,15 @@ use std::time::Duration;
 pub use com::ComBackend;
 
 mod document_ref;
+pub mod features;
 pub mod occurrences;
 pub mod properties;
+pub mod selection;
 pub mod variables;
 pub use document_ref::DocumentRef;
+pub use features::{
+    FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
+};
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
     OccurrenceOptions, OccurrenceTree, ReadStats, file_name, reads_occurrences,
@@ -39,6 +44,7 @@ pub use properties::{
     DocumentHeader, DocumentRead, FieldValue, Page, PropertyInfo, PropertyList, PropertySetInfo,
     PropertySetList, SetLookup, Text,
 };
+pub use selection::{SelectedItem, Selection, reads_selection, type_word};
 pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
 
 use crate::paths::Env;
@@ -507,6 +513,35 @@ pub trait Backend: Send + Sync + fmt::Debug {
         document: &DocumentRef,
         options: &BomOptions,
     ) -> Result<DocumentRead<Bom>, BackendError>;
+
+    /// The window `page` of what is selected in `document`, by position in the selection:
+    /// each object's type number and name, and how many objects are selected.
+    /// [`DocumentRead::WrongKind`] for a document [`selection::reads_selection`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::Unsupported`] when the document offers no
+    /// readable selection.
+    fn selection(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<Selection>, BackendError>;
+
+    /// The window `page` of the feature list of the part or sheet metal `document`, in tree
+    /// order: each feature's name, type number, status, suppression and modeling mode.
+    /// [`DocumentRead::WrongKind`] for a document [`features::reads_features`] refuses, after
+    /// reading only its identity and kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::Unsupported`] when the document offers no
+    /// readable feature list.
+    fn features(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<FeatureList>, BackendError>;
 }
 
 #[cfg(test)]

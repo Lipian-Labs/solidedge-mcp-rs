@@ -3,7 +3,8 @@
 //! [`Backend`](crate::backend::Backend)'s plain data, in the plain style of [`crate::render`];
 //! plus the document-name rules (Windows file-name comparison, escaping of odd names) and the
 //! choice of one document by name. The occurrence tree and the bill of materials are in
-//! [`occurrences`] and [`bom`].
+//! [`occurrences`] and [`bom`]; the selection and the feature list in [`selection`] and
+//! [`features`].
 
 use std::fmt::Write as _;
 
@@ -470,8 +471,10 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
 }
 
 pub mod bom;
+pub mod features;
 pub mod occurrences;
 pub mod properties;
+pub mod selection;
 pub mod variables;
 
 #[cfg(test)]

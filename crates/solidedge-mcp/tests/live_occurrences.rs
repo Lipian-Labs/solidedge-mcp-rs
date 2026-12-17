@@ -17,8 +17,9 @@ use serde_json::{Value, json};
 use solidedge_mcp::backend::{
     ActiveDocument, AppStatus, Backend, BackendError, Bom, BomLevels, BomOptions, BomTally,
     DialogInfo, DocumentHeader, DocumentInfo, DocumentKind, DocumentList, DocumentRead,
-    DocumentRef, ListOptions, MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree,
-    Page, PropertySetList, ReadStats, SetLookup, VariableQuery, VariableTable, reads_occurrences,
+    DocumentRef, FeatureList, ListOptions, MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions,
+    OccurrenceTree, Page, PropertySetList, ReadStats, Selection, SetLookup, VariableQuery,
+    VariableTable, reads_occurrences,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -416,6 +417,22 @@ mod support {
             bom.stats = stats(t.read);
             Ok(DocumentRead::Read { document: header, data: bom })
         }
+
+        fn selection(
+            &self,
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<Selection>, BackendError> {
+            Err(BackendError::Unsupported { what: "the selection in this stand-in".into() })
+        }
+
+        fn features(
+            &self,
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<FeatureList>, BackendError> {
+            Err(BackendError::Unsupported { what: "features in this stand-in".into() })
+        }
     }
 
     /// Frame.asm (active, small), Big.asm (large), Widget.par, Plan.dft.
@@ -504,7 +521,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 13), (Mode::Engineer, 14), (Mode::Full, 14)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 16)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
