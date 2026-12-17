@@ -118,8 +118,9 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_extrude` | Extrudes a sketch into a finite protrusion and re-reads the feature list: the new feature's status (a failed one is an error), the body volume and its number of shells; `dry_run` checks only. `full` mode only |
 | `se_revolve` | Revolves a sketch with an axis by up to 360 degrees, with the same re-read as `se_extrude`; `dry_run` checks only. `full` mode only |
 | `se_view` | Shows a document created by `se_part_new` from a named view (iso, dimetric, trimetric, top, front, right), fits it and returns a PNG picture of the window with a short text; changes the window, never the model. `full` mode only |
+| `se_variable_set` | Adds a variable to such a document or changes one, by formula (`Width/2`, `2 in`, `IF(...)`) or by value with a unit; refuses a loop between formulas with the loop printed (`Width -> TubeOD -> Width`), a value for an entry that has a formula, and links to other files; then re-reads the variable, what follows it directly, the body volume before and after, and any failed feature. `se_sketch` names its dimensions and gives them formulas with `dimension_names`. `full` mode only |
 
-`se_status` through `se_features` read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The five modeling tools, `se_part_new` to `se_view`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
+`se_status` through `se_features` read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The six modeling tools, `se_part_new` to `se_variable_set`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
 
 ## Building
 
