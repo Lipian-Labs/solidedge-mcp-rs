@@ -6,7 +6,7 @@ use std::fmt;
 use windows::Win32::Foundation::{CO_E_CLASSSTRING, MK_E_UNAVAILABLE, REGDB_E_CLASSNOTREG};
 use windows::Win32::System::Com::{CLSIDFromProgID, IDispatch};
 use windows::Win32::System::Ole::GetActiveObject;
-use windows::core::{HSTRING, IUnknown, Interface};
+use windows::core::{IUnknown, Interface, PCWSTR};
 
 use super::error::AutomationError;
 
@@ -99,10 +99,12 @@ impl ActiveObject {
 impl Connector for ActiveObject {
     fn connect(&mut self) -> Result<IDispatch, AutomationError> {
         let prog_id = &self.prog_id;
-        let name = HSTRING::from(prog_id.as_str());
+        // A plain NUL-terminated buffer rather than `HSTRING`, whose allocation asserts (panics)
+        // when out of memory.
+        let name: Vec<u16> = prog_id.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `name` is a NUL-terminated wide string that outlives the call; it only reads
         // the registry.
-        let clsid = unsafe { CLSIDFromProgID(&name) }.map_err(|source| {
+        let clsid = unsafe { CLSIDFromProgID(PCWSTR(name.as_ptr())) }.map_err(|source| {
             if source.code() == CO_E_CLASSSTRING || source.code() == REGDB_E_CLASSNOTREG {
                 AutomationError::UnknownProgId { prog_id: prog_id.clone(), source }
             } else {

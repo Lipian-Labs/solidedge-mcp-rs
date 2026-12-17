@@ -12,7 +12,8 @@
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{
-    DECIMAL, DECIMAL_0, DECIMAL_0_0, DECIMAL_1, E_NOINTERFACE, E_OUTOFMEMORY, VARIANT_BOOL,
+    DECIMAL, DECIMAL_0, DECIMAL_0_0, DECIMAL_1, E_NOINTERFACE, E_OUTOFMEMORY, SysAllocStringLen,
+    VARIANT_BOOL,
 };
 use windows::Win32::System::Com::{CY, IDispatch, SAFEARRAY};
 use windows::Win32::System::Ole::{
@@ -174,6 +175,30 @@ fn com(context: &str, source: windows::core::Error) -> AutomationError {
     AutomationError::Com { hresult: source.code().0, context: context.to_owned(), source }
 }
 
+/// A new `BSTR` holding `units`, or a typed error when it cannot be allocated.
+///
+/// `BSTR::from_wide` (`windows-strings` 0.101) is not used: it asserts on a failed allocation and
+/// unwraps the length conversion, so out of memory would panic. `SysAllocStringLen` returns null
+/// instead, which is checked here; the length is checked to fit its `u32` first, so the length
+/// conversion inside the `windows` binding cannot fail. An empty string is the null `BSTR`, which
+/// COM defines as the empty string, and allocates nothing.
+pub(crate) fn alloc_bstr(units: &[u16], context: &str) -> Result<BSTR, AutomationError> {
+    if units.is_empty() {
+        return Ok(BSTR::new());
+    }
+    if u32::try_from(units.len()).is_err() {
+        return Err(too_large("a string, in UTF-16 units", units.len(), MAX_STRING_UNITS));
+    }
+    // SAFETY: `units` is a live slice whose length fits `u32` (checked above); the call copies it
+    // into a new string and returns it owned, or null when out of memory. The returned `BSTR`
+    // owns the pointer and frees it once when dropped.
+    let bstr = unsafe { SysAllocStringLen(Some(units)) };
+    if bstr.is_empty() {
+        return Err(com(context, E_OUTOFMEMORY.into()));
+    }
+    Ok(bstr)
+}
+
 /// Converts a value into a variant that is sent to the server. `resolve` gives the object behind a
 /// handle; it is called only for `Value::Object`.
 pub(crate) fn to_variant(
@@ -197,10 +222,7 @@ pub(crate) fn to_variant(
         Value::Str(s) => {
             let units: Vec<u16> = s.encode_utf16().collect();
             budget.string(units.len())?;
-            let bstr = BSTR::from_wide(&units);
-            if bstr.len() != units.len() {
-                return Err(com(context, E_OUTOFMEMORY.into()));
-            }
+            let bstr = alloc_bstr(&units, context)?;
             OwnedVariant::with(VT_BSTR, |p| p.bstrVal = ManuallyDrop::new(bstr))
         }
         Value::Date(OleDate(d)) => OwnedVariant::with(VT_DATE, |p| p.date = *d),

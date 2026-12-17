@@ -3,6 +3,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::io;
 use std::time::Duration;
 
 use super::value::Handle;
@@ -25,6 +26,34 @@ impl fmt::Display for Access {
             Self::Call => "method call",
             Self::Put => "property put",
         })
+    }
+}
+
+/// Why a [`Session`](super::Session) could not start its worker.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StartCause {
+    /// A COM or Win32 call failed (`CoInitializeEx`, `CreateEventW`).
+    Com(windows::core::Error),
+    /// The operating system refused to start the thread.
+    Spawn(io::Error),
+}
+
+impl fmt::Display for StartCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Com(e) => write!(f, "HRESULT {:#010X}", e.code().0),
+            Self::Spawn(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl Error for StartCause {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Com(e) => Some(e),
+            Self::Spawn(e) => Some(e),
+        }
     }
 }
 
@@ -60,8 +89,8 @@ pub enum AutomationError {
     WorkerStart {
         /// What failed.
         context: String,
-        /// The failure, with its `HRESULT`, when COM reported one.
-        source: Option<windows::core::Error>,
+        /// The failure: a COM error with its `HRESULT`, or the operating system's error.
+        source: StartCause,
     },
     /// The object has no member of that name (`DISP_E_UNKNOWNNAME`), or none usable with this
     /// kind of access (`DISP_E_MEMBERNOTFOUND`, for example a put on a read-only property).
@@ -70,14 +99,19 @@ pub enum AutomationError {
         member: String,
         /// The access that was refused.
         access: Access,
+        /// The `HRESULT` the server returned.
+        hresult: i32,
     },
     /// The member takes a different number of arguments (`DISP_E_BADPARAMCOUNT`), or a required
     /// one is missing (`DISP_E_PARAMNOTOPTIONAL`).
     BadArgumentCount {
         /// The member name.
         member: String,
-        /// How many arguments were passed.
+        /// How many arguments were sent, a put's value included.
         given: usize,
+        /// The `HRESULT` the server returned (`DISP_E_BADPARAMCOUNT` or
+        /// `DISP_E_PARAMNOTOPTIONAL`).
+        hresult: i32,
     },
     /// An argument has a type the member does not accept and could not be converted
     /// (`DISP_E_TYPEMISMATCH`, `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE`).
@@ -96,6 +130,8 @@ pub enum AutomationError {
         member: String,
         /// The argument the server named (`puArgErr`), when it named one.
         argument: Option<usize>,
+        /// The `HRESULT` the server returned.
+        hresult: i32,
     },
     /// The member raised an exception (`DISP_E_EXCEPTION`), with what its `EXCEPINFO` said.
     Exception {
@@ -212,8 +248,11 @@ impl AutomationError {
             Self::UnknownProgId { source, .. } | Self::AttachFailed { source, .. } => {
                 Some(source.code().0)
             }
-            Self::WorkerStart { source, .. } => source.as_ref().map(|s| s.code().0),
-            Self::TypeMismatch { hresult, .. }
+            Self::WorkerStart { source: StartCause::Com(e), .. } => Some(e.code().0),
+            Self::MemberNotFound { hresult, .. }
+            | Self::BadArgumentCount { hresult, .. }
+            | Self::ParameterNotFound { hresult, .. }
+            | Self::TypeMismatch { hresult, .. }
             | Self::Disconnected { hresult, .. }
             | Self::Com { hresult, .. } => Some(*hresult),
             Self::Exception { scode, .. } if *scode != 0 => Some(*scode),
@@ -240,18 +279,13 @@ impl fmt::Display for AutomationError {
                 "cannot attach to the running {prog_id} (HRESULT {:#010X})",
                 source.code().0
             ),
-            Self::WorkerStart { context, source } => match source {
-                Some(s) => write!(
-                    f,
-                    "cannot start the COM worker: {context} (HRESULT {:#010X})",
-                    s.code().0
-                ),
-                None => write!(f, "cannot start the COM worker: {context}"),
-            },
-            Self::MemberNotFound { member, access } => {
+            Self::WorkerStart { context, source } => {
+                write!(f, "cannot start the COM worker: {context} ({source})")
+            }
+            Self::MemberNotFound { member, access, .. } => {
                 write!(f, "no member {member} usable as a {access}")
             }
-            Self::BadArgumentCount { member, given } => {
+            Self::BadArgumentCount { member, given, .. } => {
                 write!(f, "{member} does not take {given} argument(s)")
             }
             Self::TypeMismatch { member, argument, hresult } => write!(
@@ -259,7 +293,7 @@ impl fmt::Display for AutomationError {
                 "{member}: an argument has the wrong type{} (HRESULT {hresult:#010X})",
                 position(*argument)
             ),
-            Self::ParameterNotFound { member, argument } => {
+            Self::ParameterNotFound { member, argument, .. } => {
                 write!(f, "{member}: an argument matches no parameter{}", position(*argument))
             }
             Self::Exception { member, source, description, code, scode } => {
@@ -324,10 +358,34 @@ impl Error for AutomationError {
             Self::UnknownProgId { source, .. }
             | Self::AttachFailed { source, .. }
             | Self::Com { source, .. } => Some(source),
-            Self::WorkerStart { source, .. } => {
-                source.as_ref().map(|s| s as &(dyn Error + 'static))
-            }
+            // The underlying error itself, COM's or the operating system's.
+            Self::WorkerStart { source, .. } => source.source(),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_start_keeps_its_cause() {
+        let io = AutomationError::WorkerStart {
+            context: "spawning the thread".to_owned(),
+            source: StartCause::Spawn(io::Error::new(io::ErrorKind::OutOfMemory, "no room")),
+        };
+        let cause = io.source().unwrap();
+        assert_eq!(cause.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(io.hresult(), None);
+        assert!(io.to_string().contains("no room"), "{io}");
+        let hr = windows::Win32::Foundation::E_OUTOFMEMORY;
+        let com = AutomationError::WorkerStart {
+            context: "CreateEventW".to_owned(),
+            source: StartCause::Com(hr.into()),
+        };
+        assert_eq!(com.hresult(), Some(hr.0));
+        assert!(com.source().unwrap().downcast_ref::<windows::core::Error>().is_some());
+        assert!(com.to_string().contains("0x8007000E"), "{com}");
     }
 }

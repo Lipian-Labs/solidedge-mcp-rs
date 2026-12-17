@@ -113,7 +113,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 12] = [
+const MEMBERS: [(&str, i32); 13] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -126,6 +126,7 @@ const MEMBERS: [(&str, i32); 12] = [
     ("Tick", 10),
     ("SlowChildren", 11),
     ("Hook", 12),
+    ("MismatchNoArg", 13),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -318,6 +319,8 @@ impl IDispatch_Impl for Probe_Impl {
                 }
             }
             12 => set((self.hook.as_ref().unwrap())()),
+            // A type mismatch that names no argument: `puArgErr` is left alone.
+            13 => return Err(DISP_E_TYPEMISMATCH.into()),
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
         Ok(())
@@ -428,13 +431,17 @@ fn dictionary_errors_are_typed() {
     let dict = dictionary();
     let err = dict.get(Target::Root, "NoSuchMember", &[]).unwrap_err();
     assert!(
-        matches!(&err, AutomationError::MemberNotFound { member, access: Access::Get } if member == "NoSuchMember"),
+        matches!(&err, AutomationError::MemberNotFound { member, access: Access::Get, .. } if member == "NoSuchMember"),
         "{err:?}"
     );
     // Count is read-only. Observed: the scripting runtime answers a put on it with
     // DISP_E_BADPARAMCOUNT, not DISP_E_MEMBERNOTFOUND; the error reports what the server said.
     let err = dict.put(Target::Root, "Count", &[], Value::Int(3)).unwrap_err();
-    assert!(matches!(err, AutomationError::BadArgumentCount { given: 0, .. }), "{err:?}");
+    // `given` counts what was sent: the value of the put.
+    assert!(
+        matches!(err, AutomationError::BadArgumentCount { given: 1, hresult, .. } if hresult == DISP_E_BADPARAMCOUNT.0),
+        "{err:?}"
+    );
     let err = dict.call(Target::Root, "Add", &[s("only a key")]).unwrap_err();
     assert!(matches!(err, AutomationError::BadArgumentCount { given: 1, .. }), "{err:?}");
     let err = dict.call(Target::Root, "Exists", &[s("a"), s("b"), s("c")]).unwrap_err();
@@ -1237,4 +1244,31 @@ fn huge_queue_and_handle_limits_are_safe() {
     let session = probe_session(&counters, None, huge);
     handle(session.get(Target::Root, "Child", &[]).unwrap());
     assert_eq!(session.status().unwrap().live_handles, 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Review round: invoke and errors
+
+/// A server that reports a type mismatch without setting `puArgErr` gets no argument blamed.
+#[test]
+fn a_mismatch_without_puargerr_blames_no_argument() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let args = [Value::Int(0), Value::Int(1), Value::Int(2)];
+    let err = session.call(Target::Root, "MismatchNoArg", &args).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: None, .. }), "{err:?}");
+    let err = session.put(Target::Root, "MismatchNoArg", &[], Value::Int(1)).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: None, .. }), "{err:?}");
+    // A real 0 still maps (the probe's ThirdArgBad sets it).
+    let err = session.call(Target::Root, "ThirdArgBad", &args).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: Some(2), .. }), "{err:?}");
+}
+
+#[test]
+fn bstrs_are_allocated_fallibly() {
+    let empty = variant::alloc_bstr(&[], "empty").unwrap();
+    assert!(empty.is_empty());
+    let units: Vec<u16> = "abc ✓".encode_utf16().collect();
+    let bstr = variant::alloc_bstr(&units, "text").unwrap();
+    assert_eq!(&*bstr, units.as_slice());
 }

@@ -108,15 +108,15 @@ pub(crate) fn map_hresult(
     if is_disconnect(hr) {
         AutomationError::Disconnected { member, hresult: hr.0 }
     } else if hr == DISP_E_UNKNOWNNAME || hr == DISP_E_MEMBERNOTFOUND {
-        AutomationError::MemberNotFound { member, access }
+        AutomationError::MemberNotFound { member, access, hresult: hr.0 }
     } else if hr == DISP_E_BADPARAMCOUNT || hr == DISP_E_PARAMNOTOPTIONAL {
-        AutomationError::BadArgumentCount { member, given }
+        AutomationError::BadArgumentCount { member, given, hresult: hr.0 }
     } else if hr == DISP_E_TYPEMISMATCH {
         AutomationError::TypeMismatch { member, argument, hresult: hr.0 }
     } else if hr == DISP_E_OVERFLOW || hr == DISP_E_BADVARTYPE {
         AutomationError::TypeMismatch { member, argument: None, hresult: hr.0 }
     } else if hr == DISP_E_PARAMNOTFOUND {
-        AutomationError::ParameterNotFound { member, argument }
+        AutomationError::ParameterNotFound { member, argument, hresult: hr.0 }
     } else {
         AutomationError::Com {
             hresult: hr.0,
@@ -196,6 +196,7 @@ pub(crate) fn invoke(
     args: Vec<OwnedVariant>,
     value: Option<OwnedVariant>,
 ) -> Result<OwnedVariant, AutomationError> {
+    // The positional count, for mapping `puArgErr` back to the caller's order.
     let given = args.len();
     // `rgvarg` holds the arguments last to first; a put's value goes in front, at index 0.
     let mut rgvarg: Vec<OwnedVariant> = Vec::with_capacity(given.saturating_add(1));
@@ -208,6 +209,8 @@ pub(crate) fn invoke(
         Access::Call => DISPATCH_METHOD,
         Access::Put => DISPATCH_PROPERTYPUT,
     };
+    // What was sent, a put's value included: the count a bad-argument-count error reports.
+    let sent = rgvarg.len();
     let params = DISPPARAMS {
         // `OwnedVariant` is `repr(transparent)` over `VARIANT`, so the vector is a `VARIANT` array.
         rgvarg: if rgvarg.is_empty() { std::ptr::null_mut() } else { rgvarg.as_mut_ptr().cast() },
@@ -217,7 +220,8 @@ pub(crate) fn invoke(
     };
     let mut result = OwnedVariant::empty();
     let mut excep = ExcepInfo(EXCEPINFO::default());
-    let mut arg_err = 0u32;
+    // Out of range until the server sets it, so a server that names no argument blames none.
+    let mut arg_err = u32::MAX;
     // SAFETY: `params` points at `rgvarg` (`cArgs` live variants) and, for a put, at one named
     // id; both outlive the call. The callee only reads the arguments (none are by reference), so
     // they stay owned by `rgvarg` and are cleared once when it drops. `result` is `VT_EMPTY` and
@@ -258,7 +262,7 @@ pub(crate) fn invoke(
                     given.checked_sub(1).and_then(|last| last.checked_sub(rg))
                 }
             });
-            Err(map_hresult(e, name, access, given, argument, "invoking"))
+            Err(map_hresult(e, name, access, sent, argument, "invoking"))
         }
     }
 }
@@ -367,5 +371,20 @@ mod tests {
             map(windows::Win32::Foundation::RPC_E_CALL_REJECTED),
             AutomationError::Com { .. }
         ));
+        // Every mapped kind keeps the HRESULT it came from.
+        for hr in [
+            DISP_E_UNKNOWNNAME,
+            DISP_E_MEMBERNOTFOUND,
+            DISP_E_BADPARAMCOUNT,
+            DISP_E_PARAMNOTOPTIONAL,
+            DISP_E_TYPEMISMATCH,
+            DISP_E_OVERFLOW,
+            DISP_E_BADVARTYPE,
+            DISP_E_PARAMNOTFOUND,
+            RPC_E_DISCONNECTED,
+            windows::Win32::Foundation::E_FAIL,
+        ] {
+            assert_eq!(map(hr).hresult(), Some(hr.0), "{hr:?}");
+        }
     }
 }

@@ -105,7 +105,7 @@ mod worker;
 mod tests;
 
 pub use connect::{ActiveObject, Connector, MAX_PROG_ID_LEN, SOLID_EDGE_PROG_ID};
-pub use error::{Access, AutomationError};
+pub use error::{Access, AutomationError, StartCause};
 pub use handles::DEFAULT_MAX_HANDLES;
 pub use invoke::{MAX_ARGUMENTS, MAX_INFO_UNITS, MAX_NAME_LEN};
 pub use value::{

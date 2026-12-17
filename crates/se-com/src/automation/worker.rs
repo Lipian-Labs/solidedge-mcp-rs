@@ -58,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::connect::{ActiveObject, Connector};
-use super::error::{Access, AutomationError};
+use super::error::{Access, AutomationError, StartCause};
 use super::handles::{DEFAULT_MAX_HANDLES, HandleTable};
 use super::invoke::{self, MAX_ARGUMENTS};
 use super::value::{Handle, Value};
@@ -345,7 +345,8 @@ impl Worker {
         let value = value
             .map(|v| variant::to_variant(v, &mut budget, &resolve, &format!("{name} value")))
             .transpose()?;
-        let outcome = invoke::dispid(&disp, name, access, args.len())
+        let sent = args.len().saturating_add(usize::from(value.is_some()));
+        let outcome = invoke::dispid(&disp, name, access, sent)
             .and_then(|id| invoke::invoke(&disp, id, name, access, built, value));
         let result = self.watch(outcome)?;
         let raw = variant::from_variant(
@@ -406,7 +407,7 @@ fn run(
         Err(source) => {
             let _ = ready.send(Err(AutomationError::WorkerStart {
                 context: "CoInitializeEx".to_owned(),
-                source: Some(source),
+                source: StartCause::Com(source),
             }));
             return;
         }
@@ -540,7 +541,7 @@ impl Session {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let wake = WakeEvent::new().map_err(|source| AutomationError::WorkerStart {
             context: "CreateEventW".to_owned(),
-            source: Some(source),
+            source: StartCause::Com(source),
         })?;
         let state = Arc::new(State { wake, progress: Mutex::new(Progress::default()) });
         let capacity = options.queue_capacity.clamp(1, MAX_QUEUE_CAPACITY);
@@ -559,8 +560,8 @@ impl Session {
                 let _ = done_tx.send(());
             })
             .map_err(|e| AutomationError::WorkerStart {
-                context: format!("spawning the thread: {e}"),
-                source: None,
+                context: "spawning the thread".to_owned(),
+                source: StartCause::Spawn(e),
             })?;
         match ready_rx.recv() {
             Ok(Ok(())) => {}
