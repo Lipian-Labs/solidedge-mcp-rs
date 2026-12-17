@@ -41,8 +41,9 @@
 //! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
 //! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
 //! from the one document object `ActiveDocument` returned, so they always belong together.
-//! The members `se_properties`, `se_variables`, `se_occurrences` and `se_bom` read are listed
-//! in the `properties`, `variables` and `occurrences` submodules.
+//! The members `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
+//! and `se_features` read are listed in the `properties`, `variables`, `occurrences`,
+//! `selection` and `features` submodules.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -294,6 +295,22 @@ impl Backend for ComBackend {
     ) -> Result<DocumentRead<Bom>, BackendError> {
         let started = Instant::now();
         self.run(|reader| occurrences::read_bom(reader, document, options, &|| started.elapsed()))
+    }
+
+    fn selection(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<Selection>, BackendError> {
+        self.run(|reader| selection::read_selection(reader, document, page))
+    }
+
+    fn features(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<FeatureList>, BackendError> {
+        self.run(|reader| features::read_features(reader, document, page))
     }
 }
 
@@ -756,9 +773,12 @@ pub(super) fn read_active_document<A: Automation>(
 mod tests;
 
 mod document;
+mod features;
 mod occurrences;
 mod properties;
+mod selection;
 mod variables;
 use super::{
-    DocumentRead, DocumentRef, Page, PropertySetList, SetLookup, VariableQuery, VariableTable,
+    DocumentRead, DocumentRef, FeatureList, Page, PropertySetList, Selection, SetLookup,
+    VariableQuery, VariableTable,
 };

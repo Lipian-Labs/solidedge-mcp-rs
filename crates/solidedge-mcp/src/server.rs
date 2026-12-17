@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only), and seven read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
-//! `se_document`, `se_properties`, `se_variables`, `se_occurrences` and `se_bom`.
+//! mode only), and nine read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
+//! `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
+//! and `se_features`.
 //!
 //! # Permission mode
 //!
@@ -90,7 +91,10 @@ table of a part, sheet metal or assembly document) read one open document, the a
 default; they change nothing.
 7. se_occurrences shows an assembly's occurrence tree (`depth` levels, `from` to go on) and se_bom \
 its bill of materials (one row per file, quantities multiplied down the levels); both read the \
-active document unless `document` names another, and change nothing.";
+active document unless `document` names another, and change nothing.
+8. se_selection shows what is selected in a document, and se_features the feature list of a part \
+or sheet metal document in tree order with its flags; both read the active document unless \
+`document` names another, and change nothing.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -1178,6 +1182,71 @@ impl SolidEdgeServer {
         let answer = self
             .run_live(move |b| {
                 live::bom::answer(b, document.as_deref(), &request, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// What is selected in a document open in the running Solid Edge (the active one, or
+    /// `document` by name or full path): how many objects, and for each its position, its
+    /// type in words where this server knows the type number (the raw number otherwise) and
+    /// its name (many selectable objects, such as faces and edges, have none). Paged with
+    /// `offset`. Changes nothing, the selection included.
+    #[tool(annotations(
+        title = "Show what is selected in a Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_selection(
+        &self,
+        Parameters(args): Parameters<live::selection::SelectionArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::selection::SELECTION_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let page = backend::Page { offset, limit };
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::selection::answer(b, document.as_deref(), page, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// The feature list of a part or sheet metal document open in the running Solid Edge
+    /// (the active one, or `document` by name or full path), in tree order: each feature's
+    /// position, name, type in words where this server knows the type number (the raw number
+    /// otherwise), and flags (suppressed, failed, warning, rolled back, synchronous). Paged
+    /// with `offset`. Assemblies, drafts and synchronous documents are refused. Changes
+    /// nothing.
+    #[tool(annotations(
+        title = "Show the feature list of a Solid Edge part",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_features(
+        &self,
+        Parameters(args): Parameters<live::features::FeaturesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::features::FEATURE_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let page = backend::Page { offset, limit };
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::features::answer(b, document.as_deref(), page, MAX_RESULT_CHARS)
             })
             .await;
         live_result(answer)

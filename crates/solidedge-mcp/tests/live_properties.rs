@@ -24,7 +24,9 @@ use solidedge_mcp::backend::{
     PropertyInfo, PropertyList, PropertySetInfo, PropertySetList, SetLookup, Text, VariableInfo,
     VariableKind, VariableQuery, VariableTable,
 };
-use solidedge_mcp::backend::{Bom, BomOptions, OccurrenceOptions, OccurrenceTree};
+use solidedge_mcp::backend::{
+    Bom, BomOptions, FeatureList, OccurrenceOptions, OccurrenceTree, Selection,
+};
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 
@@ -268,6 +270,22 @@ mod support {
         fn bom(&self, _: &DocumentRef, _: &BomOptions) -> Result<DocumentRead<Bom>, BackendError> {
             Err(BackendError::Unsupported { what: "a bill of materials in this stand-in".into() })
         }
+
+        fn selection(
+            &self,
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<Selection>, BackendError> {
+            Err(BackendError::Unsupported { what: "the selection in this stand-in".into() })
+        }
+
+        fn features(
+            &self,
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<FeatureList>, BackendError> {
+            Err(BackendError::Unsupported { what: "features in this stand-in".into() })
+        }
     }
 
     pub(crate) fn doc(name: &str, kind: DocumentKind, active: bool, path: &str) -> DocumentInfo {
@@ -412,7 +430,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_read_only_in_every_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 13), (Mode::Engineer, 14), (Mode::Full, 14)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 16)] {
         let client = connect("list", mode, workshop()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

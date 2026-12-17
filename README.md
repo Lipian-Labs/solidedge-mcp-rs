@@ -111,6 +111,8 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_variables` | The variable table of a part, sheet metal or assembly document: variables and dimensions with value, units type, formula and exposed name; filter by name (read-only) |
 | `se_occurrences` | The occurrence tree of an assembly (the active one, or one by name or full path), indented by level: each occurrence's name, referenced file, and flags (assembly, quantity, hidden, reference only, not in reports); `depth` levels, a cap on occurrences read and a `from` path to go on (read-only) |
 | `se_bom` | The bill of materials of an assembly: one row per distinct file with its total quantity (each top-level occurrence's quantity multiplied down its subtree, not yet confirmed on a real assembly), top level or all levels; reference-only and not-in-reports occurrences left out and counted (read-only) |
+| `se_selection` | What is selected in a document (the active one, or one by name or full path): how many objects, and per object its type in words (or the raw number) and its name; paged with `offset` (read-only; never changes the selection) |
+| `se_features` | The feature list of a part or sheet metal document in tree order: each feature's name, type in words (or the raw number) and flags (suppressed, failed, warning, rolled back, synchronous); paged with `offset` (read-only) |
 
 `se_status` and the tools after it read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000).
 
