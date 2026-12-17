@@ -700,7 +700,9 @@ mod tests {
         let mut console = Console::new(Vec::new(), Vec::new());
         assert_eq!(run(args(&["--version"]), &env, &mut console), EXIT_OK);
         let (out, err) = console.into_parts();
-        assert_eq!(String::from_utf8(out).unwrap(), "solidedge-mcp 0.0.0\n");
+        // The workspace version, so a release bump does not have to edit this test.
+        let expected = concat!("solidedge-mcp ", env!("CARGO_PKG_VERSION"), "\n");
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
         assert!(err.is_empty());
     }
 }

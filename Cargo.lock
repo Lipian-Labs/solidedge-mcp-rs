@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "se-com"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "se-index",
  "windows",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "se-index"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "html5gum",
  "rusqlite",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "solidedge-mcp"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rmcp",
  "schemars",
