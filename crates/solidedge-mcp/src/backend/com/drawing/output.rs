@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What leaves the draft: a picture of its window, through a [`TempImage`] deleted before the
 //! call returns (Solid Edge picks the size, about 2560 x 944 measured, read from the PNG
-//! header), and a PDF copy (`SaveCopyAs`), only to a path checked again right before.
+//! header), and a PDF copy (`SaveCopyAs`), saved to a temporary file and then copied to a path
+//! that must not exist.
 
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use se_com::automation::{Handle, Target, Value};
@@ -66,23 +68,52 @@ pub(super) fn png_size(png: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-/// Write a PDF copy of the draft to `path`, which must still not exist; then it must.
+/// Write a PDF copy of the draft to `path`, which must not exist. Solid Edge asks in a dialog
+/// before it overwrites a file and waits for the answer, so it never gets `path`: it saves to a
+/// new file in `folder`, which is then copied to `path`, created only if it still does not exist.
 pub(super) fn pdf<A: Automation>(
     reader: &mut Reader<'_, A>,
     draft: Handle,
-    path: &Path,
+    (path, folder): (&Path, PathBuf),
 ) -> Result<(), BackendError> {
     pdf_still_free(path)?;
-    let Some(text) = path.to_str() else {
-        return Err(BackendError::Failed { cause: "the PDF path is not valid Unicode".to_owned() });
+    // Dropped on every path below, deleting the file and its folder.
+    let file = TempImage::with_extension(folder, "pdf")?;
+    let Some(text) = file.path().to_str().map(str::to_owned) else {
+        return Err(BackendError::Failed {
+            cause: "the temporary folder's path is not valid Unicode".to_owned(),
+        });
     };
-    let args = [Value::Str(text.to_owned())];
-    reader.act(Act::Call, draft.into(), "SaveCopyAs", &args, "DraftDocument.SaveCopyAs")?;
-    match path.try_exists() {
-        Ok(true) => Ok(()),
-        _ => Err(BackendError::Failed {
-            cause: "Solid Edge answered DraftDocument.SaveCopyAs, but no PDF file is at the path"
-                .to_owned(),
-        }),
+    let args = [Value::Str(text.clone())];
+    reader
+        .act(Act::Call, draft.into(), "SaveCopyAs", &args, "DraftDocument.SaveCopyAs")
+        .map_err(|e| hide(e, &text))?;
+    publish(file.path(), path)
+}
+
+/// Copy the saved PDF to `path`, which is created here and never overwritten; a copy that stops
+/// partway is deleted again.
+fn publish(saved: &Path, path: &Path) -> Result<(), BackendError> {
+    let mut source = File::open(saved).map_err(|_| BackendError::Failed {
+        cause: "Solid Edge answered DraftDocument.SaveCopyAs, but wrote no PDF file".to_owned(),
+    })?;
+    let mut target = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(target) => target,
+        Err(e) => {
+            // Says it in the usual words when a file appeared there meanwhile.
+            pdf_still_free(path)?;
+            return Err(BackendError::Failed {
+                cause: format!("the PDF file could not be created ({})", e.kind()),
+            });
+        }
+    };
+    if let Err(e) = std::io::copy(&mut source, &mut target) {
+        drop(target);
+        // This call created the file, so removing it takes nothing of anyone else's.
+        let _ = std::fs::remove_file(path);
+        return Err(BackendError::Failed {
+            cause: format!("the PDF file could not be written ({})", e.kind()),
+        });
     }
+    Ok(())
 }

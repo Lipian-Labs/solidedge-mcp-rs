@@ -38,6 +38,8 @@ pub const GAP_PLAIN_M: f64 = 0.015;
 pub const ISO_CLEARANCE_M: f64 = 0.01;
 /// A frame this much larger than the empty frame (metres, at scale 1) holds geometry.
 pub const GEOMETRY_TOLERANCE_M: f64 = 1e-6;
+/// How far past the border a view placed exactly on it may come out by rounding.
+const ROUNDING_M: f64 = 1e-9;
 /// The shares of the free width left of the views that are tried, best first.
 const SHARES_X: [f64; 4] = [0.35, 0.2, 0.1, 0.0];
 /// The shares of the free height below the views that are tried, best first.
@@ -210,11 +212,12 @@ struct Rect {
 }
 
 impl Rect {
+    /// Whether it lies in `outer`, its edges included (up to [`ROUNDING_M`]).
     fn within(&self, outer: &Self) -> bool {
-        self.left >= outer.left
-            && self.bottom >= outer.bottom
-            && self.right <= outer.right
-            && self.top <= outer.top
+        self.left >= outer.left - ROUNDING_M
+            && self.bottom >= outer.bottom - ROUNDING_M
+            && self.right <= outer.right + ROUNDING_M
+            && self.top <= outer.top + ROUNDING_M
     }
 
     fn overlaps(&self, other: &Self) -> bool {
