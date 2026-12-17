@@ -41,8 +41,8 @@
 //! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
 //! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
 //! from the one document object `ActiveDocument` returned, so they always belong together.
-//! The occurrence tree and the bill of materials read through this module's [`Reader`] too;
-//! their members are listed in `occurrences.rs`.
+//! The members `se_properties`, `se_variables`, `se_occurrences` and `se_bom` read are listed
+//! in the `properties`, `variables` and `occurrences` submodules.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -53,8 +53,8 @@ use se_com::automation::{
 };
 
 use super::{
-    ActiveDocument, AppStatus, AssemblyRead, Backend, BackendError, Bom, BomOptions, DialogInfo,
-    DocumentInfo, DocumentKind, DocumentList, ListOptions, OccurrenceOptions, OccurrenceTree,
+    ActiveDocument, AppStatus, Backend, BackendError, Bom, BomOptions, DialogInfo, DocumentInfo,
+    DocumentKind, DocumentList, ListOptions, OccurrenceOptions, OccurrenceTree,
 };
 
 /// `RPC_E_CALL_REJECTED`: the server's message filter rejected the call (it is busy).
@@ -251,19 +251,49 @@ impl Backend for ComBackend {
         self.timeout
     }
 
+    fn property_sets(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<PropertySetList>, BackendError> {
+        self.run(|reader| properties::read_property_sets(reader, document, page))
+    }
+
+    fn properties(
+        &self,
+        document: &DocumentRef,
+        set: &str,
+        page: Page,
+    ) -> Result<DocumentRead<SetLookup>, BackendError> {
+        self.run(|reader| properties::read_properties(reader, document, set, page))
+    }
+
+    fn variables(
+        &self,
+        document: &DocumentRef,
+        query: &VariableQuery,
+    ) -> Result<DocumentRead<VariableTable>, BackendError> {
+        self.run(|reader| variables::read_variables(reader, document, query))
+    }
+
     fn occurrences(
         &self,
+        document: &DocumentRef,
         options: &OccurrenceOptions,
-    ) -> Result<AssemblyRead<OccurrenceTree>, BackendError> {
+    ) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
         let started = Instant::now();
         self.run(|reader| {
-            super::occurrences::read_occurrences(reader, options, &|| started.elapsed())
+            occurrences::read_occurrences(reader, document, options, &|| started.elapsed())
         })
     }
 
-    fn bom(&self, options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError> {
+    fn bom(
+        &self,
+        document: &DocumentRef,
+        options: &BomOptions,
+    ) -> Result<DocumentRead<Bom>, BackendError> {
         let started = Instant::now();
-        self.run(|reader| super::occurrences::read_bom(reader, options, &|| started.elapsed()))
+        self.run(|reader| occurrences::read_bom(reader, document, options, &|| started.elapsed()))
     }
 }
 
@@ -451,30 +481,6 @@ impl<'a, A: Automation> Reader<'a, A> {
             Some(Value::Nothing | Value::Empty | Value::Null) => Object::Nothing,
             _ => Object::Unknown,
         })
-    }
-
-    /// A method call that answers an object, such as a collection's `Item(index)`; its objects
-    /// are recorded like those of a get.
-    pub(super) fn call_object(
-        &mut self,
-        target: Target,
-        member: &str,
-        args: &[Value],
-        what: &str,
-    ) -> Result<Object, BackendError> {
-        self.reads = self.reads.saturating_add(1);
-        match self.auto.call(target, member, args) {
-            Ok(value) => {
-                self.track(&value);
-                Ok(match value {
-                    Value::Object(handle) => Object::Some(handle),
-                    Value::Nothing | Value::Empty | Value::Null => Object::Nothing,
-                    _ => Object::Unknown,
-                })
-            }
-            Err(e) if degrades(&e) => Ok(Object::Unknown),
-            Err(e) => Err(fatal(e, what)),
-        }
     }
 
     /// How many gets and method calls this reader made so far.
@@ -748,3 +754,11 @@ pub(super) fn read_active_document<A: Automation>(
 
 #[cfg(test)]
 mod tests;
+
+mod document;
+mod occurrences;
+mod properties;
+mod variables;
+use super::{
+    DocumentRead, DocumentRef, Page, PropertySetList, SetLookup, VariableQuery, VariableTable,
+};

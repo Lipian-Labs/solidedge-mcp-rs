@@ -13,8 +13,9 @@ use std::time::Duration;
 use se_com::automation::{Access, AutomationError, Handle, Target, Value};
 
 use super::*;
-use crate::backend::DialogInfo;
-use crate::backend::com::{Automation, ItemAccess, Reader};
+use crate::backend::com::ItemAccess;
+use crate::backend::occurrences::file_name;
+use crate::backend::{DialogInfo, DocumentKind, ErrorKind};
 
 const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003_u32 as i32;
 
@@ -135,6 +136,8 @@ struct Fake {
     active: Option<usize>,
     /// (object id, member) pairs that fail.
     fail: HashMap<(String, String), fn() -> AutomationError>,
+    /// Top-level positions whose `Item` is refused.
+    refuse_items: Vec<usize>,
     live: Mutex<HashMap<Handle, String>>,
     minted: Mutex<u32>,
     log: Mutex<Vec<String>>,
@@ -231,7 +234,10 @@ impl Fake {
             }
             (coll, "Item", Some(i)) if kind == "call" && self.items(coll).is_some() => {
                 let (items, prefix) = self.items(coll).unwrap();
-                if i == 0 || i > items.len() {
+                if i == 0
+                    || i > items.len()
+                    || (coll.starts_with("occs:") && self.refuse_items.contains(&i))
+                {
                     return Err(exception());
                 }
                 Ok(self.mint(format!("{prefix}{i}")))
@@ -347,43 +353,63 @@ fn with_reader<T>(
     (result, leftover)
 }
 
+fn tree_at(
+    fake: &Fake,
+    document: &DocumentRef,
+    options: &OccurrenceOptions,
+) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
+    let clock = ticking();
+    let (result, leftover) = with_reader(fake, |r| read_occurrences(r, document, options, &clock));
+    assert!(leftover.is_empty());
+    assert_eq!(fake.live(), 0, "every handle released");
+    result
+}
+
 fn tree_of(
     fake: &Fake,
     options: &OccurrenceOptions,
-) -> Result<AssemblyRead<OccurrenceTree>, BackendError> {
+) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
+    tree_at(fake, &DocumentRef::Active, options)
+}
+
+fn bom_at(
+    fake: &Fake,
+    document: &DocumentRef,
+    options: &BomOptions,
+) -> Result<DocumentRead<Bom>, BackendError> {
     let clock = ticking();
-    let (result, leftover) = with_reader(fake, |r| read_occurrences(r, options, &clock));
+    let (result, leftover) = with_reader(fake, |r| read_bom(r, document, options, &clock));
     assert!(leftover.is_empty());
     assert_eq!(fake.live(), 0, "every handle released");
     result
 }
 
-fn bom_of(fake: &Fake, options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError> {
-    let clock = ticking();
-    let (result, leftover) = with_reader(fake, |r| read_bom(r, options, &clock));
-    assert!(leftover.is_empty());
-    assert_eq!(fake.live(), 0, "every handle released");
-    result
+fn bom_of(fake: &Fake, options: &BomOptions) -> Result<DocumentRead<Bom>, BackendError> {
+    bom_at(fake, &DocumentRef::Active, options)
 }
 
 fn options(depth: usize, from: &[usize], max: usize) -> OccurrenceOptions {
-    OccurrenceOptions {
-        document: DocumentRef::Active,
-        depth,
-        from: from.to_vec(),
-        max_occurrences: max,
-    }
+    OccurrenceOptions { depth, from: from.to_vec(), max_occurrences: max }
 }
 
-fn read<T>(answer: AssemblyRead<T>) -> T {
+fn read<T>(answer: DocumentRead<T>) -> T {
     match answer {
-        AssemblyRead::Read(t) => t,
+        DocumentRead::Read { data, .. } => data,
         _ => panic!("not read"),
     }
 }
 
 fn paths(tree: &OccurrenceTree) -> Vec<String> {
     tree.items.iter().map(|i| crate::live::occurrences::path_text(&i.path)).collect()
+}
+
+/// Frame.asm listed at position 1 with its full path.
+fn listed_frame() -> DocumentRef {
+    DocumentRef::At {
+        index: 1,
+        name: Some("Frame.asm".to_owned()),
+        full_path: Some("C:\\Work\\Frame.asm".to_owned()),
+    }
 }
 
 #[test]
@@ -394,9 +420,13 @@ fn the_model_has_the_intended_shape() {
 #[test]
 fn the_top_level_is_read_with_every_field_and_only_gets_and_item_calls() {
     let fake = Fake::new(vec![widget_doc(), frame_doc()], Some(1));
-    let tree = read(tree_of(&fake, &options(1, &[], 200)).unwrap());
-    assert_eq!(tree.document.as_deref(), Some("Frame.asm"));
-    assert_eq!(tree.kind, Some(DocumentKind::Assembly));
+    let DocumentRead::Read { document, data: tree } =
+        tree_of(&fake, &options(1, &[], 200)).unwrap()
+    else {
+        panic!("not read")
+    };
+    assert_eq!(document.name.as_deref(), Some("Frame.asm"));
+    assert_eq!(document.kind, Some(DocumentKind::Assembly));
     assert_eq!(tree.top_level, 13);
     assert_eq!(tree.items.len(), 13);
     assert_eq!(tree.next, None);
@@ -432,8 +462,10 @@ fn the_top_level_is_read_with_every_field_and_only_gets_and_item_calls() {
         assert!(!line.contains("OccurrenceDocument"), "{line}");
     }
     assert_eq!(
-        log[..5],
+        log[..7],
         [
+            "get app.Documents",
+            "get docs.Count",
             "get app.ActiveDocument",
             "get doc1.Name",
             "get doc1.Type",
@@ -513,6 +545,33 @@ fn the_cap_stops_the_read_and_from_goes_on_exactly_there() {
 }
 
 #[test]
+fn an_unreadable_occurrence_is_neither_repeated_nor_skipped_by_the_next_page() {
+    // Pages of 3 over the top level with Item(4) and Item(5) refused: the second page ends on
+    // the two unreadable positions and the third goes on at 7, after them.
+    let mut seen = Vec::new();
+    let mut from = Vec::new();
+    loop {
+        let mut fake = Fake::new(vec![frame_doc()], Some(0));
+        fake.refuse_items = vec![4, 5];
+        let page = read(tree_of(&fake, &options(1, &from, 3)).unwrap());
+        seen.extend(page.items.iter().map(|i| (i.path.clone(), i.read)));
+        match page.next {
+            Some(next) => from = next,
+            None => break,
+        }
+    }
+    let expected: Vec<(Vec<usize>, bool)> = (1..=13).map(|i| (vec![i], i != 4 && i != 5)).collect();
+    assert_eq!(seen, expected, "positions 1 to 13 once each, 4 and 5 as unreadable rows");
+    // A window of unreadable occurrences only still says where to go on.
+    let mut fake = Fake::new(vec![frame_doc()], Some(0));
+    fake.fail_on("occs:d0", "Item", exception);
+    let page = read(tree_of(&fake, &options(1, &[], 5)).unwrap());
+    assert_eq!(page.items.len(), 5);
+    assert!(page.items.iter().all(|i| !i.read));
+    assert_eq!(page.next, Some(vec![6]));
+}
+
+#[test]
 fn a_path_that_does_not_exist_is_not_found() {
     let fake = Fake::new(vec![frame_doc()], Some(0));
     let err = tree_of(&fake, &options(4, &[14], 10)).unwrap_err();
@@ -529,59 +588,82 @@ fn a_path_that_does_not_exist_is_not_found() {
     );
     // Below a part: it has no sub-occurrences collection.
     let err = tree_of(&fake, &options(4, &[1, 1], 10)).unwrap_err();
-    assert_eq!(err.kind(), crate::backend::ErrorKind::NotFound);
+    assert_eq!(err.kind(), ErrorKind::NotFound);
 }
 
 #[test]
-fn a_part_is_not_an_assembly_and_nothing_more_is_read() {
+fn a_part_is_the_wrong_kind_and_nothing_more_is_read() {
     let fake = Fake::new(vec![widget_doc(), frame_doc()], Some(0));
+    let widget =
+        DocumentHeader { name: Some("Widget.par".to_owned()), kind: Some(DocumentKind::Part) };
     assert_eq!(
         tree_of(&fake, &options(1, &[], 10)).unwrap(),
-        AssemblyRead::NotAnAssembly {
-            name: Some("Widget.par".to_owned()),
-            kind: DocumentKind::Part
-        }
+        DocumentRead::WrongKind { document: widget.clone() }
     );
-    assert_eq!(fake.log(), ["get app.ActiveDocument", "get doc0.Name", "get doc0.Type"]);
+    assert_eq!(
+        fake.log(),
+        [
+            "get app.Documents",
+            "get docs.Count",
+            "get app.ActiveDocument",
+            "get doc0.Name",
+            "get doc0.Type"
+        ]
+    );
     let none = Fake::new(vec![widget_doc()], None);
-    assert_eq!(tree_of(&none, &options(1, &[], 10)).unwrap(), AssemblyRead::NoActiveDocument);
-    let bom = bom_of(
-        &fake,
-        &BomOptions { document: DocumentRef::Active, levels: BomLevels::All, max_occurrences: 10 },
-    );
-    assert!(matches!(bom.unwrap(), AssemblyRead::NotAnAssembly { kind: DocumentKind::Part, .. }));
+    assert_eq!(tree_of(&none, &options(1, &[], 10)).unwrap(), DocumentRead::NoActiveDocument);
+    let bom = bom_of(&fake, &bom_options(BomLevels::All, 10)).unwrap();
+    assert_eq!(bom, DocumentRead::WrongKind { document: widget });
 }
 
 #[test]
-fn a_document_by_index_is_checked_to_be_still_the_listed_one() {
+fn a_listed_document_is_read_from_the_object_that_was_checked() {
     let fake = Fake::new(vec![widget_doc(), frame_doc()], Some(0));
-    let at = |name: &str, full: &str| DocumentRef::At {
-        index: 1,
-        name: Some(name.to_owned()),
-        full_path: Some(full.to_owned()),
-    };
-    let tree = read(
-        tree_of(
-            &fake,
-            &OccurrenceOptions {
-                document: at("Frame.asm", "c:\\work\\FRAME.asm"),
-                ..options(1, &[], 5)
-            },
-        )
-        .unwrap(),
-    );
+    let tree = read(tree_at(&fake, &listed_frame(), &options(1, &[], 5)).unwrap());
     assert_eq!(tree.items.len(), 5);
     assert_eq!(tree.next, Some(vec![6]));
-    // Another document is at that place now.
-    let err = tree_of(
-        &fake,
-        &OccurrenceOptions { document: at("Rack.asm", "C:\\Work\\Rack.asm"), ..options(1, &[], 5) },
-    )
-    .unwrap_err();
+    let log = fake.log();
+    assert!(log.contains(&"call docs.Item(2)".to_owned()), "{log:?}");
+    assert!(log.contains(&"get doc1.FullName".to_owned()));
+    assert!(log.contains(&"get doc1.Occurrences".to_owned()));
+    assert!(!log.contains(&"get app.ActiveDocument".to_owned()), "the active one is not asked");
+}
+
+/// Position 1 now holds `doc`; Frame.asm was listed there. Both tools refuse with NotFound,
+/// release everything and never read the other document's occurrences.
+fn refused_in_place_of_frame(doc: Doc) {
+    let fake = Fake::new(vec![widget_doc(), doc], Some(1));
+    let err = tree_at(&fake, &listed_frame(), &options(2, &[], 50)).unwrap_err();
     assert_eq!(
         err.to_string(),
-        "Not found: that document: the open documents changed during the call; try again."
+        "Not found: the document listed at position 2 (the documents changed while reading; \
+         call again)."
     );
+    let err = bom_at(&fake, &listed_frame(), &bom_options(BomLevels::All, 50)).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::NotFound);
+    assert_eq!(fake.live(), 0);
+    let log = fake.log();
+    assert!(!log.iter().any(|l| l.contains(".Occurrences") || l.contains("occs:")), "{log:?}");
+}
+
+#[test]
+fn a_replaced_document_is_refused_and_its_occurrences_never_read() {
+    refused_in_place_of_frame(Doc {
+        name: "Rack.asm".to_owned(),
+        full: "C:\\Work\\Rack.asm".to_owned(),
+        kind: 3,
+        top: frame(),
+    });
+}
+
+#[test]
+fn a_namesake_in_another_folder_is_refused_and_its_occurrences_never_read() {
+    refused_in_place_of_frame(Doc {
+        name: "Frame.asm".to_owned(),
+        full: "D:\\Old\\Frame.asm".to_owned(),
+        kind: 3,
+        top: frame(),
+    });
 }
 
 #[test]
@@ -601,17 +683,8 @@ fn a_failure_partway_fails_the_call_and_releases_every_handle() {
     let mut fake = Fake::new(vec![frame_doc()], Some(0));
     fake.fail_on("subs:d0:6", "Count", timeout);
     assert_eq!(
-        bom_of(
-            &fake,
-            &BomOptions {
-                document: DocumentRef::Active,
-                levels: BomLevels::All,
-                max_occurrences: 5000
-            }
-        )
-        .unwrap_err()
-        .kind(),
-        crate::backend::ErrorKind::Timeout
+        bom_of(&fake, &bom_options(BomLevels::All, 5000)).unwrap_err().kind(),
+        ErrorKind::Timeout
     );
 }
 
@@ -639,7 +712,7 @@ fn members_that_are_not_answered_are_unknown() {
 }
 
 fn bom_options(levels: BomLevels, max: usize) -> BomOptions {
-    BomOptions { document: DocumentRef::Active, levels, max_occurrences: max }
+    BomOptions { levels, max_occurrences: max }
 }
 
 fn rows(bom: &Bom) -> Vec<(String, u64, Option<bool>)> {
@@ -727,37 +800,13 @@ fn a_capped_bom_says_it_is_incomplete_and_unknowns_are_counted() {
 }
 
 #[test]
-fn the_tally_sorts_by_file_name_ignoring_case() {
-    let mut tally = BomTally::default();
-    tally.add("D:\\b\\zeta.par", 1, Some(false));
-    tally.add("C:\\a\\Alpha.par", 2, None);
-    tally.add("C:\\A\\ALPHA.PAR", 3, Some(false));
-    tally.add("D:\\z\\alpha.par", 1, Some(false));
-    tally.add("beta.asm", 1, Some(true));
-    let rows = tally.into_rows();
-    let shown: Vec<(&str, u64, Option<bool>)> =
-        rows.iter().map(|r| (r.file.as_str(), r.quantity, r.assembly)).collect();
-    assert_eq!(
-        shown,
-        [
-            ("C:\\a\\Alpha.par", 5, Some(false)),
-            ("D:\\z\\alpha.par", 1, Some(false)),
-            ("beta.asm", 1, Some(true)),
-            ("D:\\b\\zeta.par", 1, Some(false)),
-        ]
-    );
-    assert_eq!(file_name("C:/x/y.par"), "y.par");
-    assert_eq!(file_name("plain"), "plain");
-}
-
-#[test]
 fn com_backend_reports_not_running_for_both_reads() {
-    use crate::backend::{Backend, ComBackend, ErrorKind};
+    use crate::backend::{Backend, ComBackend};
     // Registered on every Windows, but in-process: never in the running object table.
     let backend = ComBackend::with_prog_id("Scripting.Dictionary", Duration::from_secs(5));
-    let err = backend.occurrences(&options(1, &[], 10)).unwrap_err();
+    let err = backend.occurrences(&DocumentRef::Active, &options(1, &[], 10)).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::NotRunning);
-    let err = backend.bom(&bom_options(BomLevels::All, 10)).unwrap_err();
+    let err = backend.bom(&DocumentRef::Active, &bom_options(BomLevels::All, 10)).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::NotRunning);
     assert_eq!(backend.live_handles().unwrap(), Some(0));
 }

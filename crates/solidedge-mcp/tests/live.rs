@@ -17,8 +17,12 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::{
-    ActiveDocument, AppStatus, AssemblyRead, Backend, BackendError, Bom, BomOptions, DialogInfo,
-    DocumentInfo, DocumentKind, DocumentList, ListOptions, OccurrenceOptions, OccurrenceTree,
+    ActiveDocument, AppStatus, Backend, BackendError, DialogInfo, DocumentInfo, DocumentKind,
+    DocumentList, ListOptions,
+};
+use solidedge_mcp::backend::{
+    Bom, BomOptions, DocumentRead, DocumentRef, OccurrenceOptions, OccurrenceTree, Page,
+    PropertySetList, SetLookup, VariableQuery, VariableTable,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -119,23 +123,44 @@ mod support {
             self.0.lock().unwrap().timeout.unwrap_or(Duration::from_secs(10))
         }
 
-        // The occurrence tools are tested against their own stand-in (`tests/live_occurrences.rs`);
-        // here they answer the scripted failure, else that this stand-in has no assemblies.
-        fn occurrences(
+        // se_properties and se_variables are tested end to end in `live_properties.rs`; here
+        // they only need to exist.
+        fn property_sets(
             &self,
-            _options: &OccurrenceOptions,
-        ) -> Result<AssemblyRead<OccurrenceTree>, BackendError> {
-            match self.enter() {
-                Some(e) => Err(e),
-                None => Err(BackendError::Unsupported { what: "occurrences".to_owned() }),
-            }
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<PropertySetList>, BackendError> {
+            Err(BackendError::Unsupported { what: "property sets in this stand-in".into() })
         }
 
-        fn bom(&self, _options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError> {
-            match self.enter() {
-                Some(e) => Err(e),
-                None => Err(BackendError::Unsupported { what: "a bill of materials".to_owned() }),
-            }
+        fn properties(
+            &self,
+            _: &DocumentRef,
+            _: &str,
+            _: Page,
+        ) -> Result<DocumentRead<SetLookup>, BackendError> {
+            Err(BackendError::Unsupported { what: "properties in this stand-in".into() })
+        }
+
+        fn variables(
+            &self,
+            _: &DocumentRef,
+            _: &VariableQuery,
+        ) -> Result<DocumentRead<VariableTable>, BackendError> {
+            Err(BackendError::Unsupported { what: "variables in this stand-in".into() })
+        }
+
+        // se_occurrences and se_bom are tested end to end in `live_occurrences.rs`.
+        fn occurrences(
+            &self,
+            _: &DocumentRef,
+            _: &OccurrenceOptions,
+        ) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
+            Err(BackendError::Unsupported { what: "occurrences in this stand-in".into() })
+        }
+
+        fn bom(&self, _: &DocumentRef, _: &BomOptions) -> Result<DocumentRead<Bom>, BackendError> {
+            Err(BackendError::Unsupported { what: "a bill of materials in this stand-in".into() })
         }
     }
 
@@ -268,13 +293,29 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
         names.sort_unstable();
         let mut expected: Vec<&str> = LOOKUP_AND_SDK.to_vec();
-        expected.extend(["se_document", "se_documents", "se_status", "se_occurrences", "se_bom"]);
+        expected.extend([
+            "se_bom",
+            "se_document",
+            "se_documents",
+            "se_occurrences",
+            "se_properties",
+            "se_status",
+            "se_variables",
+        ]);
         if install {
             expected.push("se_sdk_install");
         }
         expected.sort_unstable();
         assert_eq!(names, expected, "{mode:?}");
-        for name in ["se_status", "se_documents", "se_document", "se_occurrences", "se_bom"] {
+        for name in [
+            "se_status",
+            "se_documents",
+            "se_document",
+            "se_properties",
+            "se_variables",
+            "se_occurrences",
+            "se_bom",
+        ] {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             assert!(tool.description.as_deref().is_some_and(|d| d.len() > 40), "{name}");
             let a = tool.annotations.as_ref().unwrap();
@@ -708,7 +749,7 @@ async fn a_slow_backend_call_does_not_stall_the_server() {
         .unwrap()
         .unwrap();
     // The server answers other requests meanwhile.
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 11);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 13);
     let search = ok(&client, "se_api_search", json!({"query": "Widget"})).await;
     assert!(search.contains("has not been built yet"), "{search}");
     // Another live call waits for its turn (live calls run one at a time) ...
@@ -794,7 +835,7 @@ async fn overlapping_live_calls_are_bounded_and_the_rest_answer_busy() {
 }
 
 #[test]
-fn serve_warns_about_a_bad_timeout_and_lists_the_tools() {
+fn serve_warns_about_a_bad_timeout_and_lists_every_read_only_tool() {
     let dir = scratch("serve-timeout");
     let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
         .args(["serve", "--index", dir.join("none.db").to_str().unwrap()])
@@ -829,7 +870,7 @@ fn serve_warns_about_a_bad_timeout_and_lists_the_tools() {
     let output = child.wait_with_output().unwrap();
     let line = collected.lines().find(|l| l.contains("\"id\":2")).unwrap();
     let frame: Value = serde_json::from_str(line).unwrap();
-    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 11);
+    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 13);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr

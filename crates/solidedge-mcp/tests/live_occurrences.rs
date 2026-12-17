@@ -15,9 +15,10 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::{
-    ActiveDocument, AppStatus, AssemblyRead, Backend, BackendError, Bom, BomLevels, BomOptions,
-    BomTally, DialogInfo, DocumentInfo, DocumentKind, DocumentList, DocumentRef, ListOptions,
-    MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats, is_assembly,
+    ActiveDocument, AppStatus, Backend, BackendError, Bom, BomLevels, BomOptions, BomTally,
+    DialogInfo, DocumentHeader, DocumentInfo, DocumentKind, DocumentList, DocumentRead,
+    DocumentRef, ListOptions, MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree,
+    Page, PropertySetList, ReadStats, SetLookup, VariableQuery, VariableTable, reads_occurrences,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -145,9 +146,11 @@ mod support {
         /// Returned once each, before anything else.
         pub(crate) fail_once: VecDeque<BackendError>,
         pub(crate) dialog: Option<DialogInfo>,
-        /// The options of each occurrences and bom call.
-        pub(crate) asked_tree: Vec<OccurrenceOptions>,
-        pub(crate) asked_bom: Vec<BomOptions>,
+        /// The document and options of each occurrences and bom call.
+        pub(crate) asked_tree: Vec<(DocumentRef, OccurrenceOptions)>,
+        pub(crate) asked_bom: Vec<(DocumentRef, BomOptions)>,
+        /// Occurrence paths Solid Edge does not return (as `Item` refused).
+        pub(crate) unreadable: Vec<Vec<usize>>,
     }
 
     /// A [`Backend`] over invented assemblies.
@@ -179,13 +182,24 @@ mod support {
         }
     }
 
-    fn flatten(nodes: &[Node], parent: &[usize], depth: usize, out: &mut Vec<OccurrenceInfo>) {
+    /// The occurrences in tree order; an unreadable one keeps its place, without its subtree.
+    fn flatten(
+        nodes: &[Node],
+        parent: &[usize],
+        depth: usize,
+        unreadable: &[Vec<usize>],
+        out: &mut Vec<OccurrenceInfo>,
+    ) {
         for (i, node) in nodes.iter().enumerate() {
             let mut path = parent.to_vec();
             path.push(i.checked_add(1).unwrap());
+            if unreadable.contains(&path) {
+                out.push(OccurrenceInfo { path, ..OccurrenceInfo::default() });
+                continue;
+            }
             out.push(info(node, path.clone()));
             if path.len() < depth {
-                flatten(&node.children, &path, depth, out);
+                flatten(&node.children, &path, depth, unreadable, out);
             }
         }
     }
@@ -228,15 +242,15 @@ mod support {
         }
 
         /// The document `document` names, or what to answer instead.
-        fn pick(
+        fn pick<T>(
             &self,
             document: &DocumentRef,
-        ) -> Result<Result<Doc, AssemblyRead<()>>, BackendError> {
+        ) -> Result<Result<(DocumentHeader, Doc), DocumentRead<T>>, BackendError> {
             let s = self.0.lock().unwrap();
             let doc = match document {
                 DocumentRef::Active => match s.active {
                     Some(i) => s.docs[i].clone(),
-                    None => return Ok(Err(AssemblyRead::NoActiveDocument)),
+                    None => return Ok(Err(DocumentRead::NoActiveDocument)),
                 },
                 DocumentRef::At { index, full_path, .. } => {
                     let doc = s
@@ -248,11 +262,11 @@ mod support {
                     doc
                 }
             };
-            match doc.info.kind {
-                Some(kind) if !is_assembly(kind) => {
-                    Ok(Err(AssemblyRead::NotAnAssembly { name: doc.info.name.clone(), kind }))
-                }
-                _ => Ok(Ok(doc)),
+            let header = DocumentHeader { name: doc.info.name.clone(), kind: doc.info.kind };
+            if reads_occurrences(header.kind) {
+                Ok(Ok((header, doc)))
+            } else {
+                Ok(Err(DocumentRead::WrongKind { document: header }))
             }
         }
     }
@@ -306,24 +320,47 @@ mod support {
             Duration::from_secs(10)
         }
 
+        fn property_sets(
+            &self,
+            _: &DocumentRef,
+            _: Page,
+        ) -> Result<DocumentRead<PropertySetList>, BackendError> {
+            Err(BackendError::Unsupported { what: "property sets in this stand-in".into() })
+        }
+
+        fn properties(
+            &self,
+            _: &DocumentRef,
+            _: &str,
+            _: Page,
+        ) -> Result<DocumentRead<SetLookup>, BackendError> {
+            Err(BackendError::Unsupported { what: "properties in this stand-in".into() })
+        }
+
+        fn variables(
+            &self,
+            _: &DocumentRef,
+            _: &VariableQuery,
+        ) -> Result<DocumentRead<VariableTable>, BackendError> {
+            Err(BackendError::Unsupported { what: "variables in this stand-in".into() })
+        }
+
         fn occurrences(
             &self,
+            document: &DocumentRef,
             options: &OccurrenceOptions,
-        ) -> Result<AssemblyRead<OccurrenceTree>, BackendError> {
+        ) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
             if let Some(e) = self.enter() {
                 return Err(e);
             }
-            self.0.lock().unwrap().asked_tree.push(options.clone());
-            let doc = match self.pick(&options.document)? {
-                Ok(doc) => doc,
-                Err(AssemblyRead::NoActiveDocument) => return Ok(AssemblyRead::NoActiveDocument),
-                Err(AssemblyRead::NotAnAssembly { name, kind }) => {
-                    return Ok(AssemblyRead::NotAnAssembly { name, kind });
-                }
-                Err(AssemblyRead::Read(())) => panic!("pick never reads"),
+            self.0.lock().unwrap().asked_tree.push((document.clone(), options.clone()));
+            let (header, doc) = match self.pick(document)? {
+                Ok(picked) => picked,
+                Err(answer) => return Ok(answer),
             };
+            let unreadable = self.0.lock().unwrap().unreadable.clone();
             let mut all = Vec::new();
-            flatten(&doc.top, &[], options.depth, &mut all);
+            flatten(&doc.top, &[], options.depth, &unreadable, &mut all);
             let start = if options.from.is_empty() {
                 0
             } else {
@@ -344,40 +381,30 @@ mod support {
             let items: Vec<OccurrenceInfo> =
                 all.iter().skip(start).take(options.max_occurrences).cloned().collect();
             let next = all.get(start.checked_add(items.len()).unwrap()).map(|i| i.path.clone());
-            Ok(AssemblyRead::Read(OccurrenceTree {
-                document: doc.info.name.clone(),
-                kind: doc.info.kind,
-                top_level: doc.top.len(),
-                stats: stats(items.len()),
-                items,
-                next,
-            }))
+            let data =
+                OccurrenceTree { top_level: doc.top.len(), stats: stats(items.len()), items, next };
+            Ok(DocumentRead::Read { document: header, data })
         }
 
-        fn bom(&self, options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError> {
+        fn bom(
+            &self,
+            document: &DocumentRef,
+            options: &BomOptions,
+        ) -> Result<DocumentRead<Bom>, BackendError> {
             if let Some(e) = self.enter() {
                 return Err(e);
             }
-            self.0.lock().unwrap().asked_bom.push(options.clone());
-            let doc = match self.pick(&options.document)? {
-                Ok(doc) => doc,
-                Err(AssemblyRead::NoActiveDocument) => return Ok(AssemblyRead::NoActiveDocument),
-                Err(AssemblyRead::NotAnAssembly { name, kind }) => {
-                    return Ok(AssemblyRead::NotAnAssembly { name, kind });
-                }
-                Err(AssemblyRead::Read(())) => panic!("pick never reads"),
+            self.0.lock().unwrap().asked_bom.push((document.clone(), options.clone()));
+            let (header, doc) = match self.pick(document)? {
+                Ok(picked) => picked,
+                Err(answer) => return Ok(answer),
             };
             let depth = match options.levels {
                 BomLevels::Top => 1,
                 BomLevels::All => MAX_BOM_LEVELS,
             };
             let mut t = Tally {
-                bom: Bom {
-                    document: doc.info.name.clone(),
-                    kind: doc.info.kind,
-                    complete: true,
-                    ..Bom::default()
-                },
+                bom: Bom { complete: true, ..Bom::default() },
                 rows: BomTally::default(),
                 read: 0,
                 max: options.max_occurrences,
@@ -387,7 +414,7 @@ mod support {
             let mut bom = t.bom;
             bom.rows = t.rows.into_rows();
             bom.stats = stats(t.read);
-            Ok(AssemblyRead::Read(bom))
+            Ok(DocumentRead::Read { document: header, data: bom })
         }
     }
 
@@ -477,7 +504,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 11), (Mode::Engineer, 12), (Mode::Full, 12)] {
+    for (mode, count) in [(Mode::ReadOnly, 13), (Mode::Engineer, 14), (Mode::Full, 14)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
@@ -548,7 +575,7 @@ async fn a_document_by_name_or_full_path() {
     );
     let (tree, bom) = {
         let s = backend.0.lock().unwrap();
-        (s.asked_tree[0].document.clone(), s.asked_bom[0].document.clone())
+        (s.asked_tree[0].0.clone(), s.asked_bom[0].0.clone())
     };
     let big = DocumentRef::At {
         index: 1,
@@ -607,7 +634,7 @@ async fn the_cap_and_from_page_through_a_large_tree_exactly_once() {
     // offset starts at a top-level occurrence; the maximum limit is 1000.
     let text = ok(&client, "se_occurrences", json!({"offset": 11, "limit": 5000})).await;
     assert!(text.contains("\nFrom occurrence 12:\n- 12 \"Cover.asm:1\""), "{text}");
-    let asked = backend.0.lock().unwrap().asked_tree.last().cloned().unwrap();
+    let (_, asked) = backend.0.lock().unwrap().asked_tree.last().cloned().unwrap();
     assert_eq!((asked.from, asked.max_occurrences, asked.depth), (vec![12], 1000, 1));
     assert_eq!(
         err(&client, "se_occurrences", json!({"from": "2/x"})).await,
@@ -669,6 +696,8 @@ async fn the_bom_of_a_large_assembly() {
          - \"Spoke.par\": 96\n\
          - \"Wheel.asm\": 4, assembly\n\
          Left out: 2 occurrences marked reference only or not in reports, with what they contain.\n\
+         Totals: each top-level occurrence's Quantity multiplies everything in its subtree; each \
+         sub-occurrence counts once.\n\
          Read 261 occurrences in 12.0 ms (2354 calls to Solid Edge).\n"
     );
     let text = ok(&client, "se_bom", json!({"document": "Big.asm", "limit": 4, "offset": 4})).await;
@@ -692,8 +721,8 @@ async fn the_bom_of_a_large_assembly() {
         "{text}"
     );
     let asked = backend.0.lock().unwrap().asked_bom.clone();
-    assert_eq!(asked.iter().map(|o| o.max_occurrences).collect::<Vec<_>>(), [2000, 2000, 30]);
-    assert!(asked.iter().all(|o| o.levels == BomLevels::All));
+    assert_eq!(asked.iter().map(|o| o.1.max_occurrences).collect::<Vec<_>>(), [2000, 2000, 30]);
+    assert!(asked.iter().all(|o| o.1.levels == BomLevels::All));
     client.cancel().await.unwrap();
 }
 
@@ -724,26 +753,25 @@ async fn odd_names_are_escaped() {
 }
 
 #[tokio::test]
-async fn a_part_or_draft_is_the_wrong_type_and_no_active_document_is_an_error() {
+async fn a_part_or_draft_is_the_wrong_kind_and_no_active_document_is_an_error() {
     let backend = solid_edge();
     backend.0.lock().unwrap().active = Some(2);
     let client = connect("wrong", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
     assert_eq!(
         err(&client, "se_occurrences", json!({})).await,
-        "\"Widget.par\" is a part; se_occurrences needs an assembly. It reads assembly, weldment \
-         assembly and synchronous assembly documents; se_documents lists the open documents with \
-         their types."
+        "\"Widget.par\" (part) cannot be read by se_occurrences: it reads assembly documents \
+         (assembly, weldment assembly and synchronous assembly)."
     );
-    assert!(
-        err(&client, "se_bom", json!({"document": "plan.dft"}))
-            .await
-            .starts_with("\"Plan.dft\" is a draft; se_bom needs an assembly.")
+    assert_eq!(
+        err(&client, "se_bom", json!({"document": "plan.dft"})).await,
+        "\"Plan.dft\" (draft) cannot be read by se_bom: it reads assembly documents (assembly, \
+         weldment assembly and synchronous assembly)."
     );
     backend.0.lock().unwrap().active = None;
     assert_eq!(
         err(&client, "se_bom", json!({})).await,
-        "No document is active in Solid Edge, so se_bom has no assembly to read. Give `document` \
-         (se_documents lists the open documents), or make an assembly active in Solid Edge."
+        "No document is active in Solid Edge. Give `document` (se_documents lists the open \
+         documents), or open one in Solid Edge."
     );
     client.cancel().await.unwrap();
 }
@@ -810,5 +838,63 @@ async fn bad_arguments_are_error_results() {
         call(&client, "se_occurrences", json!({"depth": "deep"})).await.is_error,
         Some(true)
     );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn unreadable_occurrences_keep_their_place_across_pages() {
+    let backend = solid_edge();
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.active = Some(1);
+        s.unreadable = vec![vec![4], vec![5], vec![6]];
+    }
+    let client =
+        connect("unreadable", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
+    // Pages of 3: the second ends on an all-unreadable window and still says where to go on.
+    let first = ok(&client, "se_occurrences", json!({"limit": 3})).await;
+    assert!(first.contains("call again with from=\"4\" to go on.\n"), "{first}");
+    let second = ok(&client, "se_occurrences", json!({"limit": 3, "from": "4"})).await;
+    assert!(
+        second.contains(
+            "- 4 (Solid Edge did not return this occurrence)\n\
+             - 5 (Solid Edge did not return this occurrence)\n\
+             - 6 (Solid Edge did not return this occurrence)\n\
+             More: the read stopped after 3 occurrences (`limit`, at most 1000); call again with \
+             from=\"7\" to go on.\n\
+             3 occurrences shown could not be read; each keeps its place.\n"
+        ),
+        "{second}"
+    );
+    let third = ok(&client, "se_occurrences", json!({"limit": 3, "from": "7"})).await;
+    assert!(third.contains("\n- 7 \"Gearbox.asm:1\""), "{third}");
+    let rows: Vec<String> = [first, second, third]
+        .iter()
+        .flat_map(|t| {
+            t.lines()
+                .filter(|l| l.starts_with("- "))
+                .map(|l| l.split(' ').nth(1).unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(rows, ["1", "2", "3", "4", "5", "6", "7", "8", "9"], "none repeated, none skipped");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn every_bill_of_materials_says_how_its_totals_are_made() {
+    let client = connect("totals", Mode::ReadOnly, solid_edge()).await;
+    for args in [json!({}), json!({"levels": "top"}), json!({"limit": 1, "offset": 2})] {
+        let text = ok(&client, "se_bom", args.clone()).await;
+        assert_eq!(
+            text.matches(
+                "Totals: each top-level occurrence's Quantity multiplies everything in its \
+                 subtree; each sub-occurrence counts once.\n"
+            )
+            .count(),
+            1,
+            "{args}: {text}"
+        );
+    }
     client.cancel().await.unwrap();
 }

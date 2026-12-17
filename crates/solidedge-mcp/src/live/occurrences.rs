@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `se_occurrences` and `se_bom`: their arguments, the choice of the document (by name or full
-//! path through [`select`](super::select), else the active one), and the text of an
-//! [`OccurrenceTree`]. The bill of materials' text is in [`super::bom`].
+//! `se_occurrences`: its arguments and the text of an [`OccurrenceTree`], and what `se_bom`
+//! shares with it (how a file and the read's cost are shown). The document is chosen by
+//! [`resolve`](super::properties::resolve), as for every tool that reads one document; the bill
+//! of materials' text is in [`super::bom`].
 
 use std::fmt::Write as _;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::properties::{document_label, fit, not_read, plural, resolve};
 use super::{MAX_NAME_CHARS, MAX_PATH_CHARS, quoted_name, safe_text};
 use crate::backend::{
-    AssemblyRead, Backend, BackendError, DialogInfo, DocumentKind, DocumentRef, ListOptions,
-    OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats, file_name,
+    Backend, BackendError, DocumentRead, OccurrenceInfo, OccurrenceOptions, OccurrenceTree,
+    ReadStats, file_name,
 };
 
 /// `se_occurrences` occurrences read per call: default and maximum.
 pub const OCCURRENCE_LIMIT: (usize, usize) = (200, 1000);
 /// The deepest `depth` `se_occurrences` takes (and the most levels of a `from` path).
 pub const MAX_DEPTH: usize = 8;
-/// How many documents are searched for `document` (as `se_document` does).
-pub const DOCUMENT_SEARCH: usize = 1000;
-/// The longest `document` the tools take, in bytes.
-pub const MAX_DOCUMENT_BYTES: usize = 2048;
 /// The longest `from` path, in bytes.
 pub const MAX_FROM_BYTES: usize = 128;
+/// What `se_occurrences` and `se_bom` read, for their wrong-kind error.
+pub const WORKS_ON: &str =
+    "assembly documents (assembly, weldment assembly and synchronous assembly)";
 
 /// Input of `se_occurrences`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -86,51 +87,27 @@ pub fn parse_path(text: &str) -> Result<Vec<usize>, String> {
     Ok(path)
 }
 
-/// One request of `se_occurrences`, checked.
+/// One request of `se_occurrences`, checked (the document is chosen apart).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRequest {
-    /// The document asked for; `None`: the active one.
-    pub document: Option<String>,
-    /// What to read (its `document` is replaced once the document is chosen).
+    /// What to read.
     pub options: OccurrenceOptions,
     /// Whether to show full paths.
     pub paths: bool,
 }
 
-/// The text of an error result for an over-long string argument.
-fn too_long(what: &str, text: &str, limit: usize) -> Option<String> {
-    (text.len() > limit).then(|| {
-        format!("`{what}` is {} bytes long, over the {limit}-byte limit; shorten it.", text.len())
-    })
-}
-
-/// A blank optional argument counts as absent.
-fn given(text: Option<&String>) -> Option<&str> {
-    text.map(|t| t.trim()).filter(|t| !t.is_empty())
-}
-
-/// `document` checked: absent, or a name of at most [`MAX_DOCUMENT_BYTES`].
-///
-/// # Errors
-///
-/// The text of an error result.
-pub fn document_arg(document: Option<&String>) -> Result<Option<String>, String> {
-    if let Some(e) = document.and_then(|d| too_long("document", d, MAX_DOCUMENT_BYTES)) {
-        return Err(e);
-    }
-    Ok(given(document).map(str::to_owned))
-}
-
 impl TreeRequest {
-    /// The request `args` make, with defaults and limits applied.
+    /// The request `args` make, with defaults and limits applied; `document` is not looked at.
     ///
     /// # Errors
     ///
-    /// The text of an error result for an over-long or malformed argument.
+    /// The text of an error result for an over-long or malformed `from`.
     pub fn new(args: &OccurrencesArgs) -> Result<Self, String> {
-        let document = document_arg(args.document.as_ref())?;
-        if let Some(e) = args.from.as_ref().and_then(|f| too_long("from", f, MAX_FROM_BYTES)) {
-            return Err(e);
+        if let Some(from) = args.from.as_ref().filter(|f| f.len() > MAX_FROM_BYTES) {
+            return Err(format!(
+                "`from` is {} bytes long, over the {MAX_FROM_BYTES}-byte limit; shorten it.",
+                from.len()
+            ));
         }
         let depth =
             args.depth.map_or(1, |d| usize::try_from(d).unwrap_or(MAX_DEPTH)).clamp(1, MAX_DEPTH);
@@ -141,7 +118,7 @@ impl TreeRequest {
             OCCURRENCE_LIMIT.1,
             usize::MAX,
         );
-        let from = match given(args.from.as_ref()) {
+        let from = match args.from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
             Some(text) => {
                 let path = parse_path(text)?;
                 if path.len() > depth {
@@ -159,132 +136,10 @@ impl TreeRequest {
             None => Vec::new(),
         };
         Ok(Self {
-            document,
-            options: OccurrenceOptions {
-                document: DocumentRef::Active,
-                depth,
-                from,
-                max_occurrences: limit,
-            },
+            options: OccurrenceOptions { depth, from, max_occurrences: limit },
             paths: args.paths.unwrap_or(false),
         })
     }
-}
-
-/// The document `name` names among the open documents (by [`select`](super::select), so a
-/// bare name must be unique in a complete search), or the active one when `name` is `None`.
-/// The inner `Err` is the text of an error result.
-///
-/// # Errors
-///
-/// When the documents cannot be listed.
-pub fn choose(
-    backend: &dyn Backend,
-    name: Option<&str>,
-) -> Result<Result<DocumentRef, String>, BackendError> {
-    let Some(name) = name else {
-        return Ok(Ok(DocumentRef::Active));
-    };
-    let list =
-        backend.documents(ListOptions { offset: 0, limit: DOCUMENT_SEARCH, with_paths: true })?;
-    let doc = match super::select(&list, name) {
-        Ok(doc) => doc,
-        Err(text) => return Ok(Err(text)),
-    };
-    let Some(at) = list.items.iter().position(|d| std::ptr::eq(d, doc)) else {
-        return Ok(Err(format!(
-            "\"{}\" could not be found again.",
-            safe_text(name, MAX_NAME_CHARS)
-        )));
-    };
-    Ok(Ok(DocumentRef::At {
-        index: list.offset.saturating_add(at),
-        name: doc.name.clone(),
-        full_path: doc.full_path.clone(),
-    }))
-}
-
-/// Run `se_occurrences` on `backend`: choose the document, then read the tree.
-///
-/// # Errors
-///
-/// Any [`BackendError`] of the two calls.
-pub fn fetch_tree(
-    backend: &dyn Backend,
-    request: &TreeRequest,
-) -> Result<Result<AssemblyRead<OccurrenceTree>, String>, BackendError> {
-    let document = match choose(backend, request.document.as_deref())? {
-        Ok(document) => document,
-        Err(text) => return Ok(Err(text)),
-    };
-    let options = OccurrenceOptions { document, ..request.options.clone() };
-    backend.occurrences(&options).map(Ok)
-}
-
-/// The kinds `tool` works on, as a sentence.
-fn assembly_kinds() -> &'static str {
-    "assembly, weldment assembly and synchronous assembly documents"
-}
-
-/// The error text for a document that is not an assembly: "\"Widget.par\" is a part; ...".
-#[must_use]
-pub fn wrong_type(tool: &str, name: Option<&str>, kind: DocumentKind) -> String {
-    let article = match kind.label().chars().next() {
-        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
-        _ => "a",
-    };
-    format!(
-        "{} is {article} {}; {tool} needs an assembly. It reads {}; se_documents lists the open \
-         documents with their types.",
-        quoted_name(name),
-        kind.label(),
-        assembly_kinds()
-    )
-}
-
-/// The error text when no document is active.
-#[must_use]
-pub fn no_active(tool: &str) -> String {
-    format!(
-        "No document is active in Solid Edge, so {tool} has no assembly to read. Give `document` \
-         (se_documents lists the open documents), or make an assembly active in Solid Edge."
-    )
-}
-
-/// The answer of `tool` for a backend result: `Ok` text of a normal result, `Err` text of an
-/// error result (with the dialog advice for a busy or silent Solid Edge).
-///
-/// # Errors
-///
-/// The text of an error result.
-pub fn answer<T>(
-    tool: &str,
-    result: Result<Result<AssemblyRead<T>, String>, BackendError>,
-    dialog: Option<&DialogInfo>,
-    render: impl FnOnce(&T) -> String,
-) -> Result<String, String> {
-    match result {
-        Ok(Ok(AssemblyRead::Read(data))) => Ok(render(&data)),
-        Ok(Ok(AssemblyRead::NoActiveDocument)) => Err(no_active(tool)),
-        Ok(Ok(AssemblyRead::NotAnAssembly { name, kind })) => {
-            Err(wrong_type(tool, name.as_deref(), kind))
-        }
-        Ok(Err(text)) => Err(text),
-        Err(err) => Err(super::error_text(&err, dialog)),
-    }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
-/// `"Frame.asm" (assembly)`.
-pub(super) fn document_title(name: Option<&str>, kind: Option<DocumentKind>) -> String {
-    format!(
-        "{} ({})",
-        quoted_name(name),
-        kind.map_or_else(|| "type unknown".to_owned(), DocumentKind::label)
-    )
 }
 
 /// The referenced file as shown: its name, or its full path when `paths`.
@@ -364,21 +219,38 @@ fn occurrence_line(info: &OccurrenceInfo, paths: bool) -> String {
     line
 }
 
-/// `se_occurrences`: the rows of `tree` read with `depth` levels and a cap of `limit`
-/// occurrences, as many as fit in `max_chars` with the header and the footer (which always
-/// fit). The footer says where to go on and what the read cost.
-#[must_use]
+/// `from="3/1"`, with the depth to keep when it is not 1.
+fn go_on(path: &[usize], depth: usize) -> String {
+    if depth > 1 {
+        format!("from=\"{}\" and depth={depth}", path_text(path))
+    } else {
+        format!("from=\"{}\"", path_text(path))
+    }
+}
+
+/// `se_occurrences`: the rows of `read` (read as `request` asked), as many as fit in
+/// `max_chars` with the header and the footer, which always fit. The footer says where to go
+/// on (after the last row shown), how many rows shown Solid Edge did not return, and what the
+/// read cost.
+///
+/// # Errors
+///
+/// The text of an error result when nothing was read (no active document, wrong kind).
 pub fn tree(
-    tree: &OccurrenceTree,
-    depth: usize,
-    from: &[usize],
-    limit: usize,
-    paths: bool,
+    read: &DocumentRead<OccurrenceTree>,
+    request: &TreeRequest,
     max_chars: usize,
-) -> String {
+) -> Result<String, String> {
+    if let Some(text) = not_read(read, "se_occurrences", WORKS_ON) {
+        return Err(text);
+    }
+    let DocumentRead::Read { document, data: tree } = read else {
+        return Err("Nothing was read.".to_owned());
+    };
+    let OccurrenceOptions { depth, ref from, max_occurrences: limit } = request.options;
     let mut header = format!(
         "Occurrences of {}, {}: {} at the top level.\n",
-        document_title(tree.document.as_deref(), tree.kind),
+        document_label(document),
         if depth <= 1 { "top level only".to_owned() } else { format!("{depth} levels") },
         tree.top_level
     );
@@ -388,15 +260,14 @@ pub fn tree(
     if tree.top_level == 0 {
         header.push_str("The assembly has no occurrences.\n");
     }
-    let footer = |shown: usize| {
+    let footer = |shown: usize, _cut: bool| {
         let mut text = String::new();
         match tree.items.get(shown) {
             Some(first_left) => {
                 let _ = writeln!(
                     text,
-                    "More: this answer reached its size limit; call again with from=\"{}\" to go \
-                     on.",
-                    path_text(&first_left.path)
+                    "More: this answer reached its size limit; call again with {} to go on.",
+                    go_on(&first_left.path, depth)
                 );
             }
             None => {
@@ -404,51 +275,48 @@ pub fn tree(
                     let _ = writeln!(
                         text,
                         "More: the read stopped after {limit} occurrence{} (`limit`, at most {}); \
-                         call again with from=\"{}\" to go on.",
+                         call again with {} to go on.",
                         plural(limit),
                         OCCURRENCE_LIMIT.1,
-                        path_text(next)
+                        go_on(next, depth)
                     );
                 }
             }
+        }
+        let unread = tree.items.iter().take(shown).filter(|i| !i.read).count();
+        if unread > 0 {
+            let _ = writeln!(
+                text,
+                "{unread} occurrence{} shown could not be read; each keeps its place.",
+                plural(unread)
+            );
         }
         text.push_str(&stats_line(&tree.stats));
         text
     };
     let rows: Vec<String> =
-        tree.items.iter().map(|i| format!("{}\n", occurrence_line(i, paths))).collect();
-    let shown = fit(&|_| header.clone(), &rows, max_chars, &footer);
-    let mut out = header;
-    for row in rows.iter().take(shown) {
-        out.push_str(row);
-    }
-    out.push_str(&footer(shown));
-    out
+        tree.items.iter().map(|i| format!("{}\n", occurrence_line(i, request.paths))).collect();
+    Ok(fit(&|_| header.clone(), &rows, &footer, max_chars))
 }
 
-/// How many of `rows` fit in `max_chars` with `header(shown)` and `footer(shown)`: at least
-/// one when there is one.
-pub(super) fn fit(
-    header: &dyn Fn(usize) -> String,
-    rows: &[String],
+/// The occurrence tree of the assembly `document` names (or the active one), rendered within
+/// `max_chars`. The inner `Err` is the text of an error result.
+///
+/// # Errors
+///
+/// The backend's error.
+pub fn answer(
+    backend: &dyn Backend,
+    document: Option<&str>,
+    request: &TreeRequest,
     max_chars: usize,
-    footer: &dyn Fn(usize) -> String,
-) -> usize {
-    let chars = |s: &str| s.chars().count();
-    let mut shown = usize::from(!rows.is_empty());
-    let mut body = rows.first().map_or(0, |r| chars(r));
-    for row in rows.iter().skip(1) {
-        let more = shown.saturating_add(1);
-        let body_more = body.saturating_add(chars(row));
-        let size =
-            chars(&header(more)).saturating_add(body_more).saturating_add(chars(&footer(more)));
-        if size > max_chars {
-            break;
-        }
-        shown = more;
-        body = body_more;
-    }
-    shown
+) -> Result<Result<String, String>, BackendError> {
+    let target = match resolve(backend, document)? {
+        Ok(target) => target,
+        Err(text) => return Ok(Err(text)),
+    };
+    let read = backend.occurrences(&target, &request.options)?;
+    Ok(tree(&read, request, max_chars))
 }
 
 #[cfg(test)]

@@ -7,10 +7,11 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::occurrences::{choose, document_arg, document_title, fit, shown_file, stats_line};
+use super::occurrences::{WORKS_ON, shown_file, stats_line};
+use super::properties::{document_label, fit, more_line, not_read, plural, range, resolve};
 use crate::backend::{
-    AssemblyRead, Backend, BackendError, Bom, BomLevels, BomOptions, BomRow, DocumentRef,
-    MAX_BOM_LEVELS, file_name,
+    Backend, BackendError, Bom, BomLevels, BomOptions, BomRow, DocumentRead, MAX_BOM_LEVELS,
+    file_name,
 };
 
 /// `se_bom` rows per call: default and maximum.
@@ -52,12 +53,10 @@ pub struct BomArgs {
     pub paths: Option<bool>,
 }
 
-/// One request of `se_bom`, checked.
+/// One request of `se_bom`, checked (the document is chosen apart).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BomRequest {
-    /// The document asked for; `None`: the active one.
-    pub document: Option<String>,
-    /// What to read (its `document` is replaced once the document is chosen).
+    /// What to read.
     pub options: BomOptions,
     /// The first row to show.
     pub offset: usize,
@@ -68,13 +67,9 @@ pub struct BomRequest {
 }
 
 impl BomRequest {
-    /// The request `args` make, with defaults and limits applied.
-    ///
-    /// # Errors
-    ///
-    /// The text of an error result for an over-long `document`.
-    pub fn new(args: &BomArgs) -> Result<Self, String> {
-        let document = document_arg(args.document.as_ref())?;
+    /// The request `args` make, with defaults and limits applied; `document` is not looked at.
+    #[must_use]
+    pub fn new(args: &BomArgs) -> Self {
         let (offset, limit) = crate::render::clamp_page(
             args.offset,
             args.limit,
@@ -93,35 +88,13 @@ impl BomRequest {
             Some(LevelsArg::Top) => BomLevels::Top,
             Some(LevelsArg::All) | None => BomLevels::All,
         };
-        Ok(Self {
-            document,
-            options: BomOptions { document: DocumentRef::Active, levels, max_occurrences },
+        Self {
+            options: BomOptions { levels, max_occurrences },
             offset,
             limit,
             paths: args.paths.unwrap_or(false),
-        })
+        }
     }
-}
-
-/// Run `se_bom` on `backend`: choose the document, then read the bill of materials.
-///
-/// # Errors
-///
-/// Any [`BackendError`] of the two calls.
-pub fn fetch_bom(
-    backend: &dyn Backend,
-    request: &BomRequest,
-) -> Result<Result<AssemblyRead<Bom>, String>, BackendError> {
-    let document = match choose(backend, request.document.as_deref())? {
-        Ok(document) => document,
-        Err(text) => return Ok(Err(text)),
-    };
-    let options = BomOptions { document, ..request.options.clone() };
-    backend.bom(&options).map(Ok)
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
 }
 
 fn bom_line(row: &BomRow, paths: bool, same_name: usize) -> String {
@@ -141,11 +114,30 @@ fn bom_line(row: &BomRow, paths: bool, same_name: usize) -> String {
     line
 }
 
-/// `se_bom`: rows `offset..offset + limit` of `bom` (read with `levels` and a cap of
-/// `max_occurrences`), as many as fit in `max_chars` with the header and the footer, which
-/// always fit. The footer says what was left out, where to go on and what the read cost.
-#[must_use]
-pub fn bom(bom: &Bom, request: &BomRequest, max_chars: usize) -> String {
+/// The footer line every bill of materials carries: how its totals are made, which rests on
+/// `Occurrence.Quantity` being a per-occurrence multiplier (not yet seen on a real assembly).
+pub const QUANTITY_NOTE: &str = "Totals: each top-level occurrence's Quantity multiplies \
+                                 everything in its subtree; each sub-occurrence counts once.\n";
+
+/// `se_bom`: rows `offset..offset + limit` of `read` (read as `request` asked), as many as fit
+/// in `max_chars` with the header and the footer, which always fit. The footer says what was
+/// left out, how the totals are made, where to go on (after the last row shown) and what the
+/// read cost.
+///
+/// # Errors
+///
+/// The text of an error result when nothing was read (no active document, wrong kind).
+pub fn bom(
+    read: &DocumentRead<Bom>,
+    request: &BomRequest,
+    max_chars: usize,
+) -> Result<String, String> {
+    if let Some(text) = not_read(read, "se_bom", WORKS_ON) {
+        return Err(text);
+    }
+    let DocumentRead::Read { document, data: bom } = read else {
+        return Err("Nothing was read.".to_owned());
+    };
     let total = bom.rows.len();
     let offset = request.offset;
     let levels = match request.options.levels {
@@ -155,7 +147,7 @@ pub fn bom(bom: &Bom, request: &BomRequest, max_chars: usize) -> String {
     let window: Vec<&BomRow> = bom.rows.iter().skip(offset).take(request.limit).collect();
     let title = format!(
         "Bill of materials of {}, {levels}: {total} distinct file{}",
-        document_title(bom.document.as_deref(), bom.kind),
+        document_label(document),
         plural(total)
     );
     let header = |shown: usize| {
@@ -166,14 +158,9 @@ pub fn bom(bom: &Bom, request: &BomRequest, max_chars: usize) -> String {
                 "{title}; none at offset {offset} (offsets run from 0 to {}).\n",
                 total.saturating_sub(1)
             )
-        } else if offset == 0 && shown == total {
-            format!("{title}:\n")
         } else {
-            format!(
-                "{title}; files {} to {} (offset {offset}):\n",
-                offset.saturating_add(1),
-                offset.saturating_add(shown)
-            )
+            let end = offset.saturating_add(shown);
+            format!("{title}{}:\n", range("file", "files", offset, end, total))
         }
     };
     let mut names: HashMap<String, usize> = HashMap::new();
@@ -190,30 +177,18 @@ pub fn bom(bom: &Bom, request: &BomRequest, max_chars: usize) -> String {
         })
         .collect();
     let notes = notes(bom, request);
-    let footer = |shown: usize| {
+    let footer = |shown: usize, cut: bool| {
         let mut text = notes.clone();
-        let next = offset.saturating_add(shown);
-        if shown > 0 && next < total {
-            let _ = writeln!(
-                text,
-                "More: files {} to {total} are not shown{}; call again with offset={next}.",
-                next.saturating_add(1),
-                if shown < rows.len() { " (this answer reached its size limit)" } else { "" }
-            );
+        if shown > 0 {
+            text.push_str(&more_line("files", offset.saturating_add(shown), total, cut));
         }
         text.push_str(&stats_line(&bom.stats));
         text
     };
-    let shown = fit(&header, &rows, max_chars, &footer);
-    let mut out = header(shown);
-    for row in rows.iter().take(shown) {
-        out.push_str(row);
-    }
-    out.push_str(&footer(shown));
-    out
+    Ok(fit(&header, &rows, &footer, max_chars))
 }
 
-/// What was left out of `bom` and why, one line each.
+/// What was left out of `bom` and why, one line each, and how the totals are made.
 fn notes(bom: &Bom, request: &BomRequest) -> String {
     let mut text = String::new();
     if bom.skipped > 0 {
@@ -261,7 +236,30 @@ fn notes(bom: &Bom, request: &BomRequest) -> String {
             request.options.max_occurrences, BOM_READ_LIMIT.1
         );
     }
+    if !bom.rows.is_empty() {
+        text.push_str(QUANTITY_NOTE);
+    }
     text
+}
+
+/// The bill of materials of the assembly `document` names (or the active one), rendered
+/// within `max_chars`. The inner `Err` is the text of an error result.
+///
+/// # Errors
+///
+/// The backend's error.
+pub fn answer(
+    backend: &dyn Backend,
+    document: Option<&str>,
+    request: &BomRequest,
+    max_chars: usize,
+) -> Result<Result<String, String>, BackendError> {
+    let target = match resolve(backend, document)? {
+        Ok(target) => target,
+        Err(text) => return Ok(Err(text)),
+    };
+    let read = backend.bom(&target, &request.options)?;
+    Ok(bom(&read, request, max_chars))
 }
 
 #[cfg(test)]

@@ -4,6 +4,28 @@
 use std::time::Duration;
 
 use super::*;
+use crate::backend::{DocumentHeader, DocumentKind};
+
+fn frame_header() -> DocumentHeader {
+    DocumentHeader { name: Some("Frame.asm".to_owned()), kind: Some(DocumentKind::Assembly) }
+}
+
+/// `tree` of `data` read from Frame.asm with `depth`, `from` and `limit`.
+fn render(
+    data: &OccurrenceTree,
+    depth: usize,
+    from: &[usize],
+    limit: usize,
+    paths: bool,
+    max_chars: usize,
+) -> String {
+    let read = DocumentRead::Read { document: frame_header(), data: data.clone() };
+    let request = TreeRequest {
+        options: OccurrenceOptions { depth, from: from.to_vec(), max_occurrences: limit },
+        paths,
+    };
+    tree(&read, &request, max_chars).unwrap()
+}
 
 fn occ(path: &[usize], name: &str, file: &str) -> OccurrenceInfo {
     OccurrenceInfo {
@@ -31,8 +53,6 @@ fn small() -> OccurrenceTree {
     bolt.reference_only = Some(true);
     bolt.in_reports = Some(false);
     OccurrenceTree {
-        document: Some("Frame.asm".to_owned()),
-        kind: Some(DocumentKind::Assembly),
         top_level: 3,
         items: vec![
             occ(&[1], "Base.par:1", "C:\\Work\\Base.par"),
@@ -49,7 +69,7 @@ fn small() -> OccurrenceTree {
 #[test]
 fn a_tree_is_indented_with_paths_files_and_flags() {
     assert_eq!(
-        tree(&small(), 2, &[], 200, false, 24_000),
+        render(&small(), 2, &[], 200, false, 24_000),
         "Occurrences of \"Frame.asm\" (assembly), 2 levels: 3 at the top level.\n\
          - 1 \"Base.par:1\", file \"Base.par\"\n\
          - 2 \"Hinge.asm:1\", file \"Hinge.asm\", assembly of 2 sub-occurrences\n\
@@ -62,9 +82,9 @@ fn a_tree_is_indented_with_paths_files_and_flags() {
 
 #[test]
 fn full_paths_only_when_asked() {
-    let text = tree(&small(), 2, &[], 200, true, 24_000);
+    let text = render(&small(), 2, &[], 200, true, 24_000);
     assert!(text.contains("- 1 \"Base.par:1\", file \"C:\\Work\\Base.par\"\n"), "{text}");
-    assert!(!tree(&small(), 2, &[], 200, false, 24_000).contains("C:\\"));
+    assert!(!render(&small(), 2, &[], 200, false, 24_000).contains("C:\\"));
 }
 
 #[test]
@@ -80,13 +100,14 @@ fn unknown_and_unread_occurrences_say_so() {
     ];
     t.stats = ReadStats { occurrences: 1, calls: 1, elapsed: Duration::ZERO };
     assert_eq!(
-        tree(&t, 1, &[], 200, false, 24_000),
+        render(&t, 1, &[], 200, false, 24_000),
         "Occurrences of \"Frame.asm\" (assembly), top level only: 3 at the top level.\n\
          - 1 (Solid Edge did not return this occurrence)\n\
          - 2 (name unknown), file unknown, assembly unknown, quantity unknown, visibility \
          unknown, reference-only unknown, reports unknown\n\
          - 3 \"Odd\\u{7}\\\"x\\\".asm:1\", file \"Odd\\u{202e}.asm\", assembly (its \
          sub-occurrences could not be counted)\n\
+         1 occurrence shown could not be read; each keeps its place.\n\
          Read 1 occurrence in 0.0 ms (1 call to Solid Edge).\n"
     );
 }
@@ -95,7 +116,7 @@ fn unknown_and_unread_occurrences_say_so() {
 fn a_capped_read_names_the_path_to_go_on_from() {
     let mut t = small();
     t.next = Some(vec![3, 1]);
-    let text = tree(&t, 3, &[2], 5, false, 24_000);
+    let text = render(&t, 3, &[2], 5, false, 24_000);
     assert!(
         text.starts_with(
             "Occurrences of \"Frame.asm\" (assembly), 3 levels: 3 at the top level.\nFrom \
@@ -106,7 +127,7 @@ fn a_capped_read_names_the_path_to_go_on_from() {
     assert!(
         text.ends_with(
             "More: the read stopped after 5 occurrences (`limit`, at most 1000); call again \
-             with from=\"3/1\" to go on.\nRead 5 occurrences in 23.5 ms (44 calls to Solid \
+             with from=\"3/1\" and depth=3 to go on.\nRead 5 occurrences in 23.5 ms (44 calls to Solid \
              Edge).\n"
         ),
         "{text}"
@@ -121,7 +142,7 @@ fn the_size_limit_cuts_on_a_row_and_keeps_the_footer() {
         .collect();
     t.top_level = 300;
     t.next = Some(vec![301]);
-    let text = tree(&t, 1, &[], 300, false, 24_000);
+    let text = render(&t, 1, &[], 300, false, 24_000);
     assert!(text.chars().count() <= 24_000);
     let rows = text.lines().filter(|l| l.starts_with("- ")).count();
     assert!(rows > 100 && rows < 300, "{rows}");
@@ -140,32 +161,65 @@ fn the_size_limit_cuts_on_a_row_and_keeps_the_footer() {
 #[test]
 fn an_empty_assembly() {
     let t = OccurrenceTree {
-        document: Some("Empty.asm".to_owned()),
-        kind: Some(DocumentKind::Assembly),
         stats: ReadStats { occurrences: 0, calls: 5, elapsed: Duration::from_millis(2) },
         ..OccurrenceTree::default()
     };
     assert_eq!(
-        tree(&t, 1, &[], 200, false, 24_000),
-        "Occurrences of \"Empty.asm\" (assembly), top level only: 0 at the top level.\n\
+        render(&t, 1, &[], 200, false, 24_000),
+        "Occurrences of \"Frame.asm\" (assembly), top level only: 0 at the top level.\n\
          The assembly has no occurrences.\n\
          Read 0 occurrences in 2.0 ms (5 calls to Solid Edge).\n"
     );
 }
 
 #[test]
-fn wrong_types_and_no_active_document_are_sentences() {
+fn wrong_kinds_and_no_active_document_are_error_results() {
+    let request = TreeRequest::new(&OccurrencesArgs::default()).unwrap();
+    let widget =
+        DocumentHeader { name: Some("Widget.par".to_owned()), kind: Some(DocumentKind::Part) };
     assert_eq!(
-        wrong_type("se_occurrences", Some("Widget.par"), DocumentKind::Part),
-        "\"Widget.par\" is a part; se_occurrences needs an assembly. It reads assembly, \
-         weldment assembly and synchronous assembly documents; se_documents lists the open \
-         documents with their types."
+        tree(&DocumentRead::WrongKind { document: widget }, &request, 24_000).unwrap_err(),
+        "\"Widget.par\" (part) cannot be read by se_occurrences: it reads assembly documents \
+         (assembly, weldment assembly and synchronous assembly)."
     );
     assert!(
-        wrong_type("se_bom", None, DocumentKind::AssemblyViewer)
-            .starts_with("(name unknown) is an assembly viewer; se_bom needs an assembly.")
+        tree(&DocumentRead::NoActiveDocument, &request, 24_000)
+            .unwrap_err()
+            .starts_with("No document is active in Solid Edge.")
     );
-    assert!(no_active("se_bom").starts_with("No document is active in Solid Edge, so se_bom"));
+}
+
+#[test]
+fn a_page_cut_by_the_size_limit_goes_on_after_the_last_row_shown_at_the_same_depth() {
+    // Unreadable and readable rows alternate, three levels deep; the cut falls inside.
+    let mut t = small();
+    t.items = (1..=400)
+        .map(|i| {
+            let path = [7, 2, i];
+            if i % 2 == 0 {
+                OccurrenceInfo { path: path.to_vec(), ..OccurrenceInfo::default() }
+            } else {
+                occ(&path, &format!("{i:03}{}", "W".repeat(150)), "C:\\Lib\\Part.par")
+            }
+        })
+        .collect();
+    t.next = None;
+    let text = render(&t, 3, &[7, 2, 1], 400, false, 24_000);
+    assert!(text.chars().count() <= 24_000);
+    let rows: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("- 7/2/")).collect();
+    assert!(rows.len() > 100 && rows.len() < 400, "{}", rows.len());
+    let last = rows.len();
+    assert!(rows[last - 1].contains(&format!("- 7/2/{last} ")), "{}", rows[last - 1]);
+    assert!(
+        text.contains(&format!(
+            "More: this answer reached its size limit; call again with from=\"7/2/{}\" and \
+             depth=3 to go on.\n{} occurrences shown could not be read; each keeps its place.\n",
+            last + 1,
+            last / 2
+        )),
+        "{}",
+        &text[text.len() - 400..]
+    );
 }
 
 #[test]
@@ -181,16 +235,7 @@ fn paths_parse_strictly() {
 #[test]
 fn arguments_get_defaults_and_limits() {
     let r = TreeRequest::new(&OccurrencesArgs::default()).unwrap();
-    assert_eq!(r.document, None);
-    assert_eq!(
-        r.options,
-        OccurrenceOptions {
-            document: DocumentRef::Active,
-            depth: 1,
-            from: Vec::new(),
-            max_occurrences: 200
-        }
-    );
+    assert_eq!(r.options, OccurrenceOptions { depth: 1, from: Vec::new(), max_occurrences: 200 });
     let r = TreeRequest::new(&OccurrencesArgs {
         document: Some("  Frame.asm ".to_owned()),
         depth: Some(99),
@@ -200,7 +245,6 @@ fn arguments_get_defaults_and_limits() {
         ..OccurrencesArgs::default()
     })
     .unwrap();
-    assert_eq!(r.document.as_deref(), Some("Frame.asm"));
     assert_eq!((r.options.depth, r.options.max_occurrences), (8, 1000));
     assert_eq!(r.options.from, [5], "offset 4 is the fifth top-level occurrence");
     assert!(r.paths);
@@ -222,10 +266,10 @@ fn arguments_get_defaults_and_limits() {
     );
     assert_eq!(
         TreeRequest::new(&OccurrencesArgs {
-            document: Some("x".repeat(3000)),
+            from: Some("1/".repeat(100)),
             ..OccurrencesArgs::default()
         })
         .unwrap_err(),
-        "`document` is 3000 bytes long, over the 2048-byte limit; shorten it."
+        "`from` is 200 bytes long, over the 128-byte limit; shorten it."
     );
 }

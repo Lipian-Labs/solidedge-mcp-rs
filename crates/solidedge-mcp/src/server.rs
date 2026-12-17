@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only), and five read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
-//! `se_document`, `se_occurrences` and `se_bom`.
+//! mode only), and seven read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
+//! `se_document`, `se_properties`, `se_variables`, `se_occurrences` and `se_bom`.
 //!
 //! # Permission mode
 //!
@@ -56,8 +56,6 @@ use se_index::db::{
 };
 
 use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
-use crate::live::bom::{self, BomArgs, BomRequest};
-use crate::live::occurrences::{self, OccurrencesArgs, TreeRequest};
 use crate::live::{self, IndexState, ServerFacts};
 use crate::mode::Mode;
 use crate::paths;
@@ -87,9 +85,12 @@ by absolute path; the user then runs `solidedge-mcp index build`.
 5. se_status, se_documents and se_document read the running Solid Edge (they never start it and \
 never change anything): whether it runs, its version, the open documents, and one document with \
 its full path.
-6. se_occurrences shows an assembly's occurrence tree (`depth` levels, `from` to go on) and se_bom \
+6. se_properties (a document's file properties, by property set) and se_variables (the variable \
+table of a part, sheet metal or assembly document) read one open document, the active one by \
+default; they change nothing.
+7. se_occurrences shows an assembly's occurrence tree (`depth` levels, `from` to go on) and se_bom \
 its bill of materials (one row per file, quantities multiplied down the levels); both read the \
-active document unless `document` names another.";
+active document unless `document` names another, and change nothing.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -305,6 +306,43 @@ pub struct DocumentArgs {
 /// Input of `se_sdk_status`: none.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SdkStatusArgs {}
+
+/// Input of `se_properties`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct PropertiesArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub document: Option<String>,
+    /// A property set's name (whole, ignoring case) to list its properties; leave it out to
+    /// list the property sets.
+    #[schemars(length(max = 256))]
+    pub set: Option<String>,
+    /// The most property sets or properties to list (default 100, at most 500).
+    #[schemars(range(min = 1, max = 500))]
+    pub limit: Option<u32>,
+    /// The first one to list, 0-based (default 0); the answer says which offset gets the next.
+    pub offset: Option<u32>,
+}
+
+/// Input of `se_variables`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct VariablesArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub document: Option<String>,
+    /// Only entries whose name contains this text, ignoring case (the first 2000 entries are
+    /// searched).
+    #[schemars(length(max = 256))]
+    pub filter: Option<String>,
+    /// The most entries to list (default 100, at most 500).
+    #[schemars(range(min = 1, max = 500))]
+    pub limit: Option<u32>,
+    /// The first entry to list, 0-based (default 0; among the matches with `filter`); the
+    /// answer says which offset gets the next.
+    pub offset: Option<u32>,
+}
 
 /// Input of `se_sdk_install`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -1003,12 +1041,93 @@ impl SolidEdgeServer {
         }
     }
 
-    /// The occurrence tree of an assembly (the active document, or `document` by name or full
-    /// path), depth-first in tree order and indented by level: each occurrence's path, name,
-    /// referenced file (its name; the full path with `paths`), and flags (assembly with its
-    /// sub-occurrence count, quantity when not 1, hidden, reference only, not in reports).
-    /// `depth` levels (default 1); at most `limit` occurrences are read (default 200, at most
-    /// 1000), and the answer names the `from` path that goes on. Reads only.
+    /// The file properties of a document open in the running Solid Edge (the active one, or
+    /// `document` by name or full path). Without `set`: its property sets with how many
+    /// properties each holds. With `set` (a set's name, ignoring case): that set's properties
+    /// with their values and value types; dates are the stored local time with no zone. Paged
+    /// with `offset`. Changes nothing.
+    #[tool(annotations(
+        title = "Show the file properties of a Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_properties(
+        &self,
+        Parameters(args): Parameters<PropertiesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES)
+            .and_then(|()| {
+                check_opt("set", args.set.as_ref(), live::properties::MAX_SET_NAME_BYTES)
+            })
+        {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::properties::PROPERTY_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let page = backend::Page { offset, limit };
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let set = given(args.set.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::properties::answer(
+                    b,
+                    document.as_deref(),
+                    set.as_deref(),
+                    page,
+                    MAX_RESULT_CHARS,
+                )
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// The variable table of a part, sheet metal or assembly document open in the running
+    /// Solid Edge (the active one, or `document` by name or full path): each variable and
+    /// dimension with its name, kind, value (Solid Edge's internal value, not converted to
+    /// display units), units type, formula and exposed name. `filter` keeps names containing a
+    /// text. Paged with `offset`. Changes nothing.
+    #[tool(annotations(
+        title = "Show the variable table of a Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_variables(
+        &self,
+        Parameters(args): Parameters<VariablesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES)
+            .and_then(|()| {
+                check_opt("filter", args.filter.as_ref(), live::variables::MAX_FILTER_BYTES)
+            })
+        {
+            return error_result(e);
+        }
+        let (lim_default, lim_max) = live::variables::VARIABLE_LIMIT;
+        let (offset, limit) =
+            render::clamp_page(args.offset, args.limit, lim_default, lim_max, usize::MAX);
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let filter = given(args.filter.as_ref()).map(str::to_owned);
+        let query = backend::VariableQuery { offset, limit, filter };
+        let answer = self
+            .run_live(move |b| {
+                live::variables::answer(b, document.as_deref(), &query, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// The occurrence tree of an assembly open in the running Solid Edge (the active one, or
+    /// `document` by name or full path), depth-first in tree order and indented by level:
+    /// each occurrence's path, name, referenced file (its name; the full path with `paths`),
+    /// and flags (assembly with its sub-occurrence count, quantity when not 1, hidden,
+    /// reference only, not in reports). `depth` levels (default 1); at most `limit`
+    /// occurrences are read (default 200, at most 1000), and the answer names the `from` path
+    /// that goes on. Changes nothing.
     #[tool(annotations(
         title = "Show the occurrence tree of a Solid Edge assembly",
         read_only_hint = true,
@@ -1018,39 +1137,31 @@ impl SolidEdgeServer {
     ))]
     pub async fn se_occurrences(
         &self,
-        Parameters(args): Parameters<OccurrencesArgs>,
+        Parameters(args): Parameters<live::occurrences::OccurrencesArgs>,
     ) -> CallToolResult {
-        let request = match TreeRequest::new(&args) {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let request = match live::occurrences::TreeRequest::new(&args) {
             Ok(request) => request,
             Err(text) => return error_result(text),
         };
-        let shown = request.clone();
-        let (result, dialog) =
-            self.run_live(move |backend| occurrences::fetch_tree(backend, &request)).await;
-        let render = |tree: &_| {
-            let o = &shown.options;
-            occurrences::tree(
-                tree,
-                o.depth,
-                &o.from,
-                o.max_occurrences,
-                shown.paths,
-                MAX_RESULT_CHARS,
-            )
-        };
-        match occurrences::answer("se_occurrences", result, dialog.as_ref(), render) {
-            Ok(text) => text_result(text, ""),
-            Err(text) => error_result(text),
-        }
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::occurrences::answer(b, document.as_deref(), &request, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
     }
 
-    /// The bill of materials of an assembly (the active document, or `document` by name or
-    /// full path): one row per distinct referenced file, sorted by file name, with its total
-    /// quantity (quantities multiplied down the levels) and whether it is an assembly.
-    /// `levels`: "all" (default; sub-assemblies are rows too) or "top". Occurrences marked
-    /// reference only or not in reports are left out and counted. Reads at most
-    /// `max_occurrences` occurrences (default 2000, at most 10000); rows are paged with
-    /// `offset`. Reads only.
+    /// The bill of materials of an assembly open in the running Solid Edge (the active one,
+    /// or `document` by name or full path): one row per distinct referenced file, sorted by
+    /// file name, with its total quantity (each top-level occurrence's quantity multiplied
+    /// down its subtree) and whether it is an assembly. `levels`: "all" (default;
+    /// sub-assemblies are rows too) or "top". Occurrences marked reference only or not in
+    /// reports are left out and counted. Reads at most `max_occurrences` occurrences
+    /// (default 2000, at most 10000); rows are paged with `offset`. Changes nothing.
     #[tool(annotations(
         title = "Show the bill of materials of a Solid Edge assembly",
         read_only_hint = true,
@@ -1058,19 +1169,29 @@ impl SolidEdgeServer {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    pub async fn se_bom(&self, Parameters(args): Parameters<BomArgs>) -> CallToolResult {
-        let request = match BomRequest::new(&args) {
-            Ok(request) => request,
-            Err(text) => return error_result(text),
-        };
-        let shown = request.clone();
-        let (result, dialog) =
-            self.run_live(move |backend| bom::fetch_bom(backend, &request)).await;
-        let render = |data: &_| bom::bom(data, &shown, MAX_RESULT_CHARS);
-        match occurrences::answer("se_bom", result, dialog.as_ref(), render) {
-            Ok(text) => text_result(text, ""),
-            Err(text) => error_result(text),
+    pub async fn se_bom(&self, Parameters(args): Parameters<live::bom::BomArgs>) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
         }
+        let request = live::bom::BomRequest::new(&args);
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::bom::answer(b, document.as_deref(), &request, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+}
+
+/// The result of a live tool whose answer is text or the text of an error result.
+fn live_result(
+    (result, dialog): (Result<Answer, BackendError>, Option<DialogInfo>),
+) -> CallToolResult {
+    match result {
+        Ok(Ok(text)) => text_result(text, ""),
+        Ok(Err(text)) => error_result(text),
+        Err(err) => error_result(live::error_text(&err, dialog.as_ref())),
     }
 }
 

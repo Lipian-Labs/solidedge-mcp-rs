@@ -19,18 +19,27 @@
 //! connection (not running, busy, timeout, disconnected) fail a call.
 
 mod com;
-mod occurrences;
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::time::Duration;
 
 pub use com::ComBackend;
+
+mod document_ref;
+pub mod occurrences;
+pub mod properties;
+pub mod variables;
+pub use document_ref::DocumentRef;
 pub use occurrences::{
-    ASSEMBLY_KINDS, AssemblyRead, Bom, BomLevels, BomOptions, BomRow, BomTally, DocumentRef,
-    MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats, file_name,
-    is_assembly,
+    ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
+    OccurrenceOptions, OccurrenceTree, ReadStats, file_name, reads_occurrences,
 };
+pub use properties::{
+    DocumentHeader, DocumentRead, FieldValue, Page, PropertyInfo, PropertyList, PropertySetInfo,
+    PropertySetList, SetLookup, Text,
+};
+pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
 
 use crate::paths::Env;
 
@@ -429,26 +438,75 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// its turn with it.
     fn call_timeout(&self) -> Duration;
 
-    /// The occurrence tree of an assembly, depth-first from `options.from`, at most
-    /// `options.depth` levels and `options.max_occurrences` occurrences read; a document of
-    /// another kind is [`AssemblyRead::NotAnAssembly`] and nothing more is read.
+    /// The window `page` of the property sets of `document`, each with its name and number of
+    /// properties, and how many sets there are. [`DocumentRead::WrongKind`] for a document
+    /// [`properties::reads_properties`] refuses.
     ///
     /// # Errors
     ///
-    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when `options.from` names no occurrence
-    /// or the document at an index changed.
+    /// Any [`BackendError`]; [`ErrorKind::NotFound`] when the document at the listed position
+    /// of a [`DocumentRef::At`] is gone or is no longer the listed one,
+    /// [`ErrorKind::Unsupported`] when the document has no readable property sets.
+    fn property_sets(
+        &self,
+        document: &DocumentRef,
+        page: Page,
+    ) -> Result<DocumentRead<PropertySetList>, BackendError>;
+
+    /// The property set of `document` named `set` (whole, ignoring case; at most
+    /// [`properties::MAX_SETS_SEARCHED`] sets are searched) with the window `page` of its
+    /// properties: name and value.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`].
+    fn properties(
+        &self,
+        document: &DocumentRef,
+        set: &str,
+        page: Page,
+    ) -> Result<DocumentRead<SetLookup>, BackendError>;
+
+    /// A window of the variable table of `document` (variables and dimensions), filtered by
+    /// name when `query.filter` is set. [`DocumentRead::WrongKind`] for a document
+    /// [`variables::reads_variables`] refuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::Unsupported`] when the document has no
+    /// readable variable table.
+    fn variables(
+        &self,
+        document: &DocumentRef,
+        query: &VariableQuery,
+    ) -> Result<DocumentRead<VariableTable>, BackendError>;
+
+    /// The occurrence tree of the assembly `document`, depth-first from `options.from`, at
+    /// most `options.depth` levels and `options.max_occurrences` occurrences read.
+    /// [`DocumentRead::WrongKind`] for a document [`occurrences::reads_occurrences`] refuses,
+    /// after reading only its identity and kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::NotFound`] also when `options.from` names
+    /// no occurrence.
     fn occurrences(
         &self,
+        document: &DocumentRef,
         options: &OccurrenceOptions,
-    ) -> Result<AssemblyRead<OccurrenceTree>, BackendError>;
+    ) -> Result<DocumentRead<OccurrenceTree>, BackendError>;
 
-    /// The bill of materials of an assembly: one row per distinct file with its total
-    /// quantity, reading at most `options.max_occurrences` occurrences.
+    /// The bill of materials of the assembly `document`: one row per distinct file with its
+    /// total quantity, reading at most `options.max_occurrences` occurrences.
     ///
     /// # Errors
     ///
-    /// As [`Backend::occurrences`].
-    fn bom(&self, options: &BomOptions) -> Result<AssemblyRead<Bom>, BackendError>;
+    /// As [`Backend::property_sets`].
+    fn bom(
+        &self,
+        document: &DocumentRef,
+        options: &BomOptions,
+    ) -> Result<DocumentRead<Bom>, BackendError>;
 }
 
 #[cfg(test)]

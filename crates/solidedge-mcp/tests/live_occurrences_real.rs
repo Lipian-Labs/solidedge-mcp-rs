@@ -17,8 +17,8 @@
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
-    AssemblyRead, Backend, BackendError, BomLevels, BomOptions, ComBackend, DocumentRef, ErrorKind,
-    ListOptions, OccurrenceOptions, ReadStats, is_assembly,
+    Backend, BackendError, BomLevels, BomOptions, ComBackend, DocumentRead, DocumentRef, ErrorKind,
+    ListOptions, OccurrenceOptions, ReadStats, reads_occurrences,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -84,42 +84,35 @@ fn occurrences_and_bom_read_the_running_solid_edge_and_release_every_handle() {
     println!("  {} open: {kinds:?}", list.total);
     assert_eq!(backend.live_handles().unwrap(), Some(0));
 
-    let Some(at) = list.items.iter().position(|d| d.kind.is_some_and(is_assembly)) else {
+    let Some(at) = list.items.iter().position(|d| d.kind.is_some() && reads_occurrences(d.kind))
+    else {
         println!("no assembly is open: the active document must be answered as not an assembly");
-        let options = OccurrenceOptions {
-            document: DocumentRef::Active,
-            depth: 1,
-            from: Vec::new(),
-            max_occurrences: 10,
-        };
+        let options = OccurrenceOptions { depth: 1, from: Vec::new(), max_occurrences: 10 };
         let started = Instant::now();
-        let tree = backend.occurrences(&options);
+        let tree = backend.occurrences(&DocumentRef::Active, &options);
         let Some(tree) = stop_on("occurrences of the active document", started.elapsed(), tree)
         else {
             return;
         };
         match &tree {
-            AssemblyRead::NotAnAssembly { name, kind } => {
+            DocumentRead::WrongKind { document } => {
                 println!(
-                    "  not an assembly: {}, name length {:?}",
-                    kind.label(),
-                    length(name.as_ref())
+                    "  not an assembly: {:?}, name length {:?}",
+                    document.kind.map(|k| k.label()),
+                    length(document.name.as_ref())
                 );
             }
-            AssemblyRead::NoActiveDocument => println!("  no active document"),
-            AssemblyRead::Read(_) => panic!("an assembly was read though none is listed"),
+            DocumentRead::NoActiveDocument => println!("  no active document"),
+            DocumentRead::Read { .. } => panic!("an assembly was read though none is listed"),
         }
         assert_eq!(backend.live_handles().unwrap(), Some(0), "occurrences left handles behind");
         let started = Instant::now();
-        let bom = backend.bom(&BomOptions {
-            document: DocumentRef::Active,
-            levels: BomLevels::All,
-            max_occurrences: 10,
-        });
+        let bom = backend
+            .bom(&DocumentRef::Active, &BomOptions { levels: BomLevels::All, max_occurrences: 10 });
         let Some(bom) = stop_on("bom of the active document", started.elapsed(), bom) else {
             return;
         };
-        assert!(!matches!(bom, AssemblyRead::Read(_)));
+        assert!(!matches!(bom, DocumentRead::Read { .. }));
         assert_eq!(backend.live_handles().unwrap(), Some(0), "bom left handles behind");
         return;
     };
@@ -132,14 +125,14 @@ fn occurrences_and_bom_read_the_running_solid_edge_and_release_every_handle() {
     };
     println!("assembly at position {at}, name length {:?}", length(doc.name.as_ref()));
     let started = Instant::now();
-    let tree = backend.occurrences(&OccurrenceOptions {
-        document: document.clone(),
-        depth: 2,
-        from: Vec::new(),
-        max_occurrences: 200,
-    });
+    let tree = backend.occurrences(
+        &document,
+        &OccurrenceOptions { depth: 2, from: Vec::new(), max_occurrences: 200 },
+    );
     let Some(tree) = stop_on("occurrences, depth 2", started.elapsed(), tree) else { return };
-    let AssemblyRead::Read(tree) = tree else { panic!("the listed assembly was not read") };
+    let DocumentRead::Read { data: tree, .. } = tree else {
+        panic!("the listed assembly was not read")
+    };
     println!("  top level {}, read: {}", tree.top_level, cost(&tree.stats));
     let count = |f: &dyn Fn(&solidedge_mcp::backend::OccurrenceInfo) -> bool| {
         tree.items.iter().filter(|i| f(i)).count()
@@ -159,9 +152,11 @@ fn occurrences_and_bom_read_the_running_solid_edge_and_release_every_handle() {
     assert_eq!(backend.live_handles().unwrap(), Some(0), "occurrences left handles behind");
 
     let started = Instant::now();
-    let bom = backend.bom(&BomOptions { document, levels: BomLevels::All, max_occurrences: 2000 });
+    let bom = backend.bom(&document, &BomOptions { levels: BomLevels::All, max_occurrences: 2000 });
     let Some(bom) = stop_on("bom, all levels", started.elapsed(), bom) else { return };
-    let AssemblyRead::Read(bom) = bom else { panic!("the listed assembly was not read") };
+    let DocumentRead::Read { data: bom, .. } = bom else {
+        panic!("the listed assembly was not read")
+    };
     println!(
         "  rows {}, skipped {}, unreadable {}, unknown file {}, unknown quantity {}, complete {}, \
          read: {}",
