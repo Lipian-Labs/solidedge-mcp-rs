@@ -107,8 +107,10 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_status` | Whether Solid Edge is running: name, version, visible, the active document, the document count and whether a dialog holds it, plus the permission mode and whether the index is built (read-only; never starts Solid Edge) |
 | `se_documents` | The open documents: name, type (part, assembly, sheet metal, draft, ...), active, modified and read-only flags; names only, no paths; paged with `offset` (read-only) |
 | `se_document` | One open document by name or full path, or the active one: the same fields plus its full path (read-only) |
+| `se_occurrences` | The occurrence tree of an assembly (the active one, or one by name or full path), indented by level: each occurrence's name, referenced file, and flags (assembly, quantity, hidden, reference only, not in reports); `depth` levels, a cap on occurrences read and a `from` path to go on (read-only) |
+| `se_bom` | The bill of materials of an assembly: one row per distinct file with its total quantity (multiplied down the levels), top level or all levels; reference-only and not-in-reports occurrences left out and counted (read-only) |
 
-The last three read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000).
+`se_status` and the tools after it read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000).
 
 ## Building
 

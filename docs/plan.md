@@ -53,6 +53,7 @@ flowchart LR
 10. **The live tools go through a backend trait** (`solidedge_mcp::backend::Backend`, issue #33): owned plain data, one error with stable kinds (not running, busy, timeout, disconnected, not found, unsupported, failed), no COM types, so the phase 5 add-in can implement it too. `ComBackend` creates its `se_com` session on the first live call (never at server start), keeps it for the server's lifetime, uses `SE_MCP_TIMEOUT_MS` per call, releases every handle before each call returns, and runs on tokio's blocking pool. A member Solid Edge does not answer is "unknown", never a tool failure.
     - Live calls run one at a time with at most two waiting (each up to the call timeout; the rest are told "busy" at once); a busy or silent Solid Edge is explained by the dialog probe, which never waits behind a call.
     - Nothing is inferred that the data does not prove: a document is active only by equal full paths or a provably unique name, and a bare-name lookup in an incomplete list is refused.
+    - Occurrence reads (issue #35) never read `OccurrenceDocument` or `SubOccurrenceDocument`, which hand out the referenced document: files are told by the occurrences' file-name strings, and the bill of materials has no property columns until a property read is shown not to load documents.
 
 ## Repository layout
 
