@@ -372,33 +372,6 @@ mod tests {
     }
 
     #[test]
-    fn ole_dates_match_the_system_conversion() {
-        use windows::Win32::Foundation::SYSTEMTIME;
-        use windows::Win32::System::Variant::VariantTimeToSystemTime;
-        for value in [-657_434.0, -36_000.75, -1.25, 0.0, 1.5, 40_000.25, 2_958_465.5] {
-            let mut st = SYSTEMTIME::default();
-            // Test-only call into OleAut32 to cross-check the pure conversion.
-            #[allow(unsafe_code)]
-            // SAFETY: `st` is a live local the call writes; the value is passed by copy.
-            let ok = unsafe { VariantTimeToSystemTime(value, &raw mut st) };
-            assert_ne!(ok, 0, "{value}");
-            let ours = OleDate(value).to_civil().unwrap();
-            assert_eq!(
-                (i32::from(st.wYear), st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond),
-                (
-                    ours.year,
-                    u16::from(ours.month),
-                    u16::from(ours.day),
-                    u16::from(ours.hour),
-                    u16::from(ours.minute),
-                    u16::from(ours.second)
-                ),
-                "{value}"
-            );
-        }
-    }
-
-    #[test]
     fn currency_and_decimal_text_is_exact() {
         assert_eq!(Currency(123_400).to_string(), "12.3400");
         assert_eq!(Currency(-5).to_string(), "-0.0005");

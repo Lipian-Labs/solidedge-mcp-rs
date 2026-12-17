@@ -1027,3 +1027,29 @@ fn caps_are_enforced() {
     let err = variant::to_variant(&bad, &mut Budget::new(), &fail, "dec");
     assert!(matches!(err, Err(AutomationError::OutOfRange { .. })));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Dates against the system's own conversion
+
+#[test]
+fn ole_dates_match_the_system_conversion() {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::System::Variant::VariantTimeToSystemTime;
+    for value in [-657_434.0, -36_000.75, -1.25, 0.0, 1.5, 40_000.25, 2_958_465.5] {
+        let mut st = SYSTEMTIME::default();
+        // SAFETY: `st` is a live local the call writes; the value is passed by copy.
+        let ok = unsafe { VariantTimeToSystemTime(value, &raw mut st) };
+        assert_ne!(ok, 0, "{value}");
+        let ours = OleDate(value).to_civil().unwrap();
+        let system = (i32::from(st.wYear), st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        let pure = (
+            ours.year,
+            u16::from(ours.month),
+            u16::from(ours.day),
+            u16::from(ours.hour),
+            u16::from(ours.minute),
+            u16::from(ours.second),
+        );
+        assert_eq!(system, pure, "{value}");
+    }
+}
