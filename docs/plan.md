@@ -55,6 +55,7 @@ flowchart LR
     - Nothing is inferred that the data does not prove: a document is active only by equal full paths or a provably unique name, and a bare-name lookup in an incomplete list is refused.
     - The variable table is the variables collection's `Query("*", 2, 3, true)` result, not the collection itself, which also holds unnamed internal variables (measured, issue #34); collection `Item` members the type libraries declare as methods are called as methods, 1-based.
     - Occurrence reads (issue #35) never read `OccurrenceDocument` or `SubOccurrenceDocument`, which hand out the referenced document: files are told by the occurrences' file-name strings, and the bill of materials has no property columns until a property read is shown not to load documents.
+    - The feature list (issue #36) is a part or sheet metal document's `DesignEdgebarFeatures`, which the type libraries describe as the ordered features; synchronous documents are refused until a real session shows what that list holds there. The selection is the document's `SelectSet`, read through `Count` and `Item` only; its changing methods are never called.
 
 ## Repository layout
 

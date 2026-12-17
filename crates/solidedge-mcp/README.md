@@ -1,6 +1,6 @@
 # solidedge-mcp
 
-The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents`, `se_document`, `se_properties`, `se_variables`, `se_occurrences` and `se_bom`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
+The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents`, `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection` and `se_features`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
 
 ## Command line
 
@@ -49,6 +49,8 @@ The five lookup tools are annotated read-only, non-destructive, idempotent and c
 | `se_variables` | `document?`, `filter?`, `limit?` (100, max 500), `offset?` (0) | The variable table of a part, sheet metal or assembly document (also weldment and synchronous ones): per entry its name, variable or dimension, value, units type, formula and exposed name. `filter` keeps names containing the text, ignoring case |
 | `se_occurrences` | `document?`, `depth?` (1, max 8), `limit?` (200, max 1000), `offset?` (0), `from?`, `paths?` (false) | The occurrence tree of an assembly, depth-first in tree order, one row per occurrence indented by level: its path (`2/5` is the fifth sub-occurrence of the second top-level occurrence), name, referenced file name (full path with `paths: true`), and flags: `assembly of N sub-occurrences`, `quantity N` when not 1, `hidden`, `reference only`, `not in reports`, or the field followed by "unknown" |
 | `se_bom` | `document?`, `levels?` (`all`, or `top`), `limit?` (200, max 1000), `offset?` (0), `max_occurrences?` (2000, max 10000), `paths?` (false) | One row per distinct referenced file, sorted by file name ignoring case, with its total quantity and whether it is an assembly; what was left out and why; the `offset` of the rest |
+| `se_selection` | `document?`, `limit?` (100, max 500), `offset?` (0) | What is selected in a document: how many objects, and per object its position, its type in words (or `object type N`) and its name, or `(unnamed)`. Documents of every type but the viewers |
+| `se_features` | `document?`, `limit?` (200, max 1000), `offset?` (0) | The feature list of a part or sheet metal document in tree order: per feature its position, name, type in words (or `object type N`) and the flags it answers: `suppressed`, `failed`, `warning`, `rolled back`, `synchronous` |
 
 The tools never print paths, with two exceptions: the SDK tools exist to tell the user where the SDK is, so `se_sdk_status` shows the SDK home (and the places it looked when there is none) and the part names, and `se_sdk_install` shows the home and the sources it was given; and `se_document` exists to show one open document's full path (and, when a name matches several open documents, its error lists their full paths so one can be picked). `se_documents` prints names only. `se_occurrences` and `se_bom` print the file names occurrences reference, and their full paths only when called with `paths: true`. `se_sdk_install` reads only the paths it is given and writes only below the SDK home (`se_index::sdk` enforces both); it does not rebuild the index (that takes a minute and is the user's call): its answer says to run `solidedge-mcp index build`. The install runs on tokio's blocking pool: rmcp runs a synchronous tool function inline on the runtime thread, and the server's runtime has one thread, so a several-second unpack would otherwise stall every other message.
 
@@ -198,14 +200,46 @@ Values are Solid Edge's internal values, not converted to the document's display
 "Sheet.dft" (draft) cannot be read by se_variables: it reads part, sheet metal and assembly documents (also their weldment and synchronous types).
 ```
 
+### Selection and features
+
+`se_selection` and `se_features` choose their document like `se_properties` (the active one, or `document` by name or full path, checked on the very object that is then read; a replaced or closed document is refused as not found) and read only the window `offset..offset + limit`, by position in Solid Edge's collection: one row per position, so an object or feature Solid Edge does not return keeps its row (`- 4 (Solid Edge did not return this feature)`), is counted in the footer and is neither repeated nor skipped; a window of such rows only still gives the offset after it, and a page cut by the 24,000-character cap goes on after the last row shown. Names are escaped and cut like every name.
+
+- `se_selection` reads the document's `SelectSet` (its current selection set), the set's `Count`, and per position `Item(index)` (a method, called 1-based), then the object's `Type` and `Name` (gets). Many selectable objects (faces, edges) have no name and show as `(unnamed)`. The selection set's other methods (`Add`, `Remove`, `RemoveAll`, `AddAll`, `Copy`, `Cut`, `Delete`, the display ones) are never called. The session can also report an object's type name from its type information, but the backend's automation seam does not offer that call, so only the `Type` number is used.
+- `se_features` reads a part or sheet metal document's `DesignEdgebarFeatures`, which the type libraries describe as the edge bar's ordered features, updated with history changes, then `Count`, `Item(index)` and per feature `Name`, `Type`, `Status` (its optional out-value not passed), `Suppress` and `ModelingModeType` (gets only; `Name` and `Suppress` are never put). `Models` -> `Model.Features` is not used: it is one model's collection of every feature, described without an order. That this list matches the edge bar's order is read from the description and not yet confirmed on a real part. Synchronous part and sheet metal documents are refused as the wrong kind, because the description names ordered features only; so are assemblies, drafts and weldments. Flags come from what each feature answers: `suppressed` (its `Suppress` flag or a suppressed status), `failed`, `warning` and `rolled back` from its status, `synchronous` from its modeling mode; entries that answer no status (sketches and planes may not) are counted in the footer.
+- Types are shown in words from a list of 89 type numbers (54 of the feature-type enumeration, 35 of the object-type enumeration), each checked against the index built from the installed type libraries and found in no other enumeration there; any other number is shown as `object type N` with a footer line saying that `se_api_enum` with `value` names it (faces and edges, for one, answer with numbers of their own enumeration).
+
+```text
+Selection in "Frame.asm" (assembly): 3 objects selected
+- 1 "Bolt.par:1": part occurrence
+- 2 "Front": reference plane
+- 3 (unnamed): object type 7
+"object type N" is a type number this server has no word for; se_api_enum with `value` set to it names the constant.
+```
+
+```text
+Features of "Widget.par" (part): 6 in tree order
+- 1 "Base": reference plane
+- 2 "Sketch 1": sketch
+- 3 "Extrude 1": extruded protrusion
+- 4 "Cut 1": extruded cutout, suppressed
+- 5 "Hole 1": hole, failed
+- 6 "Hole 2": hole, synchronous
+2 entries shown did not answer a status (failed, warning, rolled back and suppressed are shown only when answered).
+```
+
+```text
+"Frame.asm" (assembly) cannot be read by se_features: it reads part and sheet metal documents (their ordered feature list; synchronous part and sheet metal documents are not read).
+```
+
 ## Tests
 
-`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`, `tests/live_properties.rs` for properties and variables, and `tests/live_occurrences.rs` for the occurrence tools, against invented assemblies of up to four levels and a few hundred occurrences), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
+`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`, `tests/live_properties.rs` for properties and variables, `tests/live_occurrences.rs` for the occurrence tools, against invented assemblies of up to four levels and a few hundred occurrences, and `tests/live_selection.rs` for the selection and the feature list), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
 
 Ignored tests run on real data and print counts, sizes and timings only:
 
 - `cargo test -p solidedge-mcp --test live_real -- --ignored --nocapture` reads the running Solid Edge (if any) through `ComBackend`, prints the application name and version, the document count and per document its type and flags with the lengths of its name and path (never the name or path), and checks that no handle is left after each call. It stops at the first timeout or busy answer.
 - `cargo test -p solidedge-mcp --test live_properties_real -- --ignored --nocapture` reads the active document's property sets, every set's properties and the variable table through `ComBackend`, printing counts, value types, flags, units types, timings and the LENGTHS of names, values and formulas, and checks that no handle is left after each call. It opens nothing; with no document open it says so and passes.
 - `cargo test -p solidedge-mcp --test live_occurrences_real -- --ignored --nocapture` reads the first open assembly's occurrence tree (two levels, at most 200) and bill of materials through `ComBackend`, printing counts, flags and timings per occurrence and per call; with no assembly open it checks that the active document is answered as not an assembly. It never opens or activates a document.
+- `cargo test -p solidedge-mcp --test live_selection_real -- --ignored --nocapture` reads the active document's selection (at most 50 objects) and the first open part or sheet metal document's feature list (at most 50) through `ComBackend`, printing counts, type numbers, flags and the lengths of names; with no part or sheet metal open it checks that the active document is answered as the wrong kind. It never changes the selection, opens or activates a document. Not yet run on a real session.
 - `cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture` builds from the real installation and, with `SE_MCP_SDK`, an SDK copy, then runs every lookup tool once.
 - `$env:SE_MCP_INSTALL = "<install root>"; $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"; cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture` (PowerShell) builds with the SDK found under the installation into a scratch index and help cache (cold, then warm), calls every tool once in `engineer` mode with the install tool writing a scratch home, and runs `sdk install` of the two downloads into a scratch home. Nothing is written into the installation.
