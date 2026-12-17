@@ -67,6 +67,40 @@
 //! [`SessionOptions::queue_capacity`] requests ([`AutomationError::QueueFull`] beyond), each
 //! waiting with its own timeout.
 //!
+//! # Busy retry
+//!
+//! The worker registers a COM message filter (`IMessageFilter`) on its thread right after it
+//! enters the apartment, and revokes it, putting back the previous one, before it leaves, on
+//! every exit path. A call the server refuses with `SERVERCALL_RETRYLATER` (Solid Edge does while
+//! a modal dialog is open, among other states) is retried silently, waiting from
+//! [`RETRY_MIN_DELAY`] and doubling up to [`RETRY_MAX_DELAY`], until the request's retry budget
+//! ends; the call then fails with [`AutomationError::ServerBusy`]. The budget is inside the
+//! request's timeout, never added to it: it ends a tenth of the timeout (at most
+//! [`MAX_REPLY_MARGIN`]) before the caller stops waiting, so the caller gets `ServerBusy`, not
+//! `Timeout`, and the worker is free again. A refusal with `SERVERCALL_REJECTED` is not retried,
+//! nor is anything once the caller has given up. No dialog is ever shown: pending window messages
+//! are answered `PENDINGMSG_WAITDEFPROCESS` (keep waiting) and calls into the worker's apartment
+//! `SERVERCALL_ISHANDLED`, so a server's nested callback cannot deadlock against the worker. A
+//! call that is accepted but does not return is not the filter's business: the timeout and busy
+//! rules above apply. `filter.rs` gives each decision with the documentation it rests on.
+//!
+//! # Dialog probe
+//!
+//! At every attach the worker reads the root's `hWnd` property once (Solid Edge's application
+//! object has it, as a `VT_I4`) and keeps it as a plain integer with the process that owns the
+//! window. [`Session::dialog_state`] then asks the window manager, on the calling thread and
+//! without the worker, whether that window is enabled, hung (`IsHungAppWindow`) or disabled
+//! behind an enabled, visible popup it owns, the modal dialog, whose title and class it reads
+//! (at most [`MAX_TITLE_UNITS`] and [`MAX_CLASS_UNITS`] UTF-16 units): a [`DialogState`]. It works
+//! while the worker is stuck in a call, so a tool can follow a `Timeout`, `Busy` or `ServerBusy`
+//! ([`AutomationError::is_unresponsive`]) with "Solid Edge is waiting on a dialog titled ...".
+//! The probe only reads window-manager state and sends no window a message (`window.rs` lists the
+//! calls and why the title comes from `InternalGetWindowText`). Its limits: a dialog owned by
+//! another top-level window than the main one reads as [`DialogState::Disabled`]; a modeless
+//! popup over an enabled window is not a dialog; before an attach, after a disconnect, when the
+//! root has no `hWnd` or when the window is gone (or its handle now belongs to another process)
+//! the answer is [`DialogState::Unknown`].
+//!
 //! # Errors
 //!
 //! | `HRESULT` | [`AutomationError`] |
@@ -79,6 +113,7 @@
 //! | `DISP_E_TYPEMISMATCH` (with `puArgErr`), `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE` | `TypeMismatch` |
 //! | `DISP_E_PARAMNOTFOUND` (with `puArgErr`) | `ParameterNotFound` |
 //! | `DISP_E_EXCEPTION` | `Exception` (source, description, `wCode`, `scode`, after the deferred fill-in) |
+//! | `RPC_E_CALL_REJECTED`, `RPC_E_SERVERCALL_RETRYLATER` | `ServerBusy` |
 //! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` (also as an exception's `scode`) | `Disconnected` |
 //! | anything else | `Com` |
 //!
@@ -96,9 +131,13 @@ mod value;
 #[allow(unsafe_code)]
 mod connect;
 #[allow(unsafe_code)]
+mod filter;
+#[allow(unsafe_code)]
 mod invoke;
 #[allow(unsafe_code)]
 mod variant;
+#[allow(unsafe_code)]
+mod window;
 #[allow(unsafe_code)]
 mod worker;
 
@@ -108,12 +147,14 @@ mod tests;
 
 pub use connect::{ActiveObject, Connector, MAX_PROG_ID_LEN, SOLID_EDGE_PROG_ID};
 pub use error::{Access, AutomationError, StartCause};
+pub use filter::{MAX_REPLY_MARGIN, RETRY_MAX_DELAY, RETRY_MIN_DELAY};
 pub use handles::DEFAULT_MAX_HANDLES;
 pub use invoke::{MAX_ARGUMENTS, MAX_INFO_UNITS, MAX_NAME_LEN};
 pub use value::{
     CivilDateTime, Currency, Decimal, Handle, HandleParseError, MISSING_SCODE, OleDate, Value,
 };
 pub use variant::{MAX_ARRAY_ELEMENTS, MAX_STRING_UNITS, MAX_TOTAL_STRING_UNITS};
+pub use window::{DialogState, MAX_CLASS_UNITS, MAX_TITLE_UNITS, WhyUnknown};
 pub use worker::{
     DEFAULT_CALL_TIMEOUT, DEFAULT_QUEUE_CAPACITY, DEFAULT_SHUTDOWN_TIMEOUT, MAX_QUEUE_CAPACITY,
     Session, SessionOptions, Status, Target,

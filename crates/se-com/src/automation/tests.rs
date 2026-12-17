@@ -12,21 +12,29 @@
 //!   a call that blocks until the test lets it go, a server that disconnects, a deferred
 //!   `EXCEPINFO`, odd result types, and reference counts (a probe counts its own drops, which
 //!   proves exactly when the worker released it).
+//! - A busy server: a `Scripting.Dictionary` on another session's worker whose message filter is
+//!   swapped for `Rejector`, which refuses incoming calls as the test says, reached from a second
+//!   session through a proxy, so the worker's own filter really gets `RetryRejectedCall`.
+//! - Windows the tests create themselves (`window::testing`), for the dialog probe.
 
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_TYPEMISMATCH,
-    DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_DISCONNECTED,
+    DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_CALL_REJECTED, RPC_E_DISCONNECTED,
 };
+use windows::Win32::Media::Audio::{IMessageFilter, IMessageFilter_Impl};
+use windows::Win32::Media::HTASK;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CLSIDFromProgID, CoCreateInstance, CoDisconnectObject, DISPATCH_FLAGS,
     DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl,
-    IGlobalInterfaceTable, ITypeInfo, SAFEARRAYBOUND,
+    IGlobalInterfaceTable, INTERFACEINFO, ITypeInfo, PENDINGMSG_WAITDEFPROCESS, SAFEARRAYBOUND,
+    SERVERCALL_ISHANDLED, SERVERCALL_REJECTED, SERVERCALL_RETRYLATER,
 };
 use windows::Win32::System::Ole::{SafeArrayCreate, SafeArrayCreateVector, SafeArrayPutElement};
 use windows::Win32::System::Variant::{
@@ -35,8 +43,10 @@ use windows::Win32::System::Variant::{
 };
 use windows::core::{BSTR, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, implement};
 
+use super::filter::{self, CallScope, FilterRegistration};
 use super::invoke;
 use super::variant::{self, Budget, OwnedVariant, Raw, header_mut};
+use super::window::testing::{TestWindow, pump};
 use super::*;
 use crate::typelib::com::ComApartment;
 
@@ -113,7 +123,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 13] = [
+const MEMBERS: [(&str, i32); 14] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -127,6 +137,7 @@ const MEMBERS: [(&str, i32); 13] = [
     ("SlowChildren", 11),
     ("Hook", 12),
     ("MismatchNoArg", 13),
+    ("hWnd", 14),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -142,11 +153,13 @@ struct Probe {
     /// When set, the final `Release` blocks on this gate before the probe goes.
     slow_release: Option<Arc<Gate>>,
     hook: Option<Hook>,
+    /// What `hWnd` returns; without it the member is not found.
+    hwnd: Option<isize>,
 }
 
 impl Probe {
     fn dispatch(counters: &Arc<Counters>, gate: Option<Arc<Gate>>) -> IDispatch {
-        Self::build(counters, gate, None, None)
+        Self::build(counters, gate, None, None, None)
     }
 
     fn build(
@@ -154,10 +167,11 @@ impl Probe {
         gate: Option<Arc<Gate>>,
         slow_release: Option<Arc<Gate>>,
         hook: Option<Hook>,
+        hwnd: Option<isize>,
     ) -> IDispatch {
         counters.created.fetch_add(1, Ordering::SeqCst);
         let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
-        Probe { id, counters: Arc::clone(counters), gate, slow_release, hook }.into()
+        Probe { id, counters: Arc::clone(counters), gate, slow_release, hook, hwnd }.into()
     }
 }
 
@@ -308,7 +322,8 @@ impl IDispatch_Impl for Probe_Impl {
                 unsafe {
                     let psa = SafeArrayCreateVector(VT_DISPATCH, 0, 3);
                     for i in 0..3i32 {
-                        let child = Probe::build(&self.counters, None, self.gate.clone(), None);
+                        let child =
+                            Probe::build(&self.counters, None, self.gate.clone(), None, None);
                         SafeArrayPutElement(psa, &raw const i, child.as_raw())?;
                     }
                     let mut v = VARIANT::default();
@@ -321,6 +336,10 @@ impl IDispatch_Impl for Probe_Impl {
             12 => set((self.hook.as_ref().unwrap())()),
             // A type mismatch that names no argument: `puArgErr` is left alone.
             13 => return Err(DISP_E_TYPEMISMATCH.into()),
+            14 if want_get => match self.hwnd {
+                Some(hwnd) => set(plain_variant(&Value::Int(hwnd as i64))),
+                None => return Err(DISP_E_MEMBERNOTFOUND.into()),
+            },
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
         Ok(())
@@ -343,11 +362,22 @@ fn probe_session_with(
     hook: Option<Hook>,
     options: SessionOptions,
 ) -> Session {
+    probe_session_full(counters, gate, hook, None, options)
+}
+
+/// As [`probe_session`], with a `Hook` member and an `hWnd` property.
+fn probe_session_full(
+    counters: &Arc<Counters>,
+    gate: Option<Arc<Gate>>,
+    hook: Option<Hook>,
+    hwnd: Option<isize>,
+    options: SessionOptions,
+) -> Session {
     let counters = Arc::clone(counters);
     Session::start(
         move || {
             counters.connects.fetch_add(1, Ordering::SeqCst);
-            Ok(Probe::build(&counters, gate.clone(), None, hook.clone()))
+            Ok(Probe::build(&counters, gate.clone(), None, hook.clone(), hwnd))
         },
         options,
     )
@@ -1298,4 +1328,341 @@ fn bstrs_are_allocated_fallibly() {
     let units: Vec<u16> = "abc ✓".encode_utf16().collect();
     let bstr = variant::alloc_bstr(&units, "text").unwrap();
     assert_eq!(&*bstr, units.as_slice());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Busy retry: the worker's message filter
+
+fn worker_thread(session: &Session) -> std::thread::ThreadId {
+    session.submit("thread", |_, _| Ok(std::thread::current().id())).unwrap()
+}
+
+#[test]
+fn the_filter_is_registered_on_the_worker_and_revoked_on_shutdown() {
+    let dict = dictionary();
+    let thread = worker_thread(&dict);
+    assert_eq!(filter::registry::count(thread), 1);
+    let present = dict.submit("filter", |_, _| Ok(filter::current_filter().is_some())).unwrap();
+    assert!(present, "COM reports a filter on the worker thread");
+    drop(dict);
+    // Dropping the last handle waited for the worker, which revoked the filter on its way out.
+    assert_eq!(filter::registry::count(thread), 0);
+}
+
+#[test]
+fn the_filter_is_revoked_when_the_worker_dies() {
+    let dict = dictionary();
+    let thread = worker_thread(&dict);
+    let err = dict
+        .submit("boom", |_, _| -> Result<(), AutomationError> { panic!("test: the worker dies") })
+        .unwrap_err();
+    assert!(matches!(err, AutomationError::WorkerGone), "{err:?}");
+    // The registration guard is dropped while the thread unwinds.
+    eventually(Duration::from_secs(10), || (filter::registry::count(thread) == 0).then_some(()));
+}
+
+/// What the `Rejector` filter does with incoming calls once armed: refuse `left` of them (a
+/// negative count: all) with `answer`, counting each and telling `seen`.
+#[derive(Default)]
+struct Rejections {
+    armed: AtomicBool,
+    left: AtomicI64,
+    answer: AtomicU32,
+    count: AtomicUsize,
+    seen: Mutex<Option<SyncSender<()>>>,
+}
+
+impl Rejections {
+    fn arm(&self, left: i64, answer: u32) {
+        self.count.store(0, Ordering::SeqCst);
+        self.left.store(left, Ordering::SeqCst);
+        self.answer.store(answer, Ordering::SeqCst);
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    fn disarm(&self) {
+        self.armed.store(false, Ordering::SeqCst);
+    }
+
+    fn count(&self) -> usize {
+        self.count.load(Ordering::SeqCst)
+    }
+}
+
+/// A server-side message filter that refuses calls as [`Rejections`] says.
+#[implement(IMessageFilter)]
+struct Rejector(Arc<Rejections>);
+
+impl IMessageFilter_Impl for Rejector_Impl {
+    fn HandleInComingCall(&self, _: u32, _: HTASK, _: u32, _: *const INTERFACEINFO) -> u32 {
+        let r = &self.0;
+        if !r.armed.load(Ordering::SeqCst) || r.left.load(Ordering::SeqCst) == 0 {
+            return SERVERCALL_ISHANDLED.0 as u32;
+        }
+        if r.left.load(Ordering::SeqCst) > 0 {
+            r.left.fetch_sub(1, Ordering::SeqCst);
+        }
+        r.count.fetch_add(1, Ordering::SeqCst);
+        if let Some(seen) = r.seen.lock().unwrap().as_ref() {
+            let _ = seen.try_send(());
+        }
+        r.answer.load(Ordering::SeqCst)
+    }
+
+    fn RetryRejectedCall(&self, _: HTASK, _: u32, _: u32) -> u32 {
+        u32::MAX
+    }
+
+    fn MessagePending(&self, _: HTASK, _: u32, _: u32) -> u32 {
+        PENDINGMSG_WAITDEFPROCESS.0 as u32
+    }
+}
+
+thread_local! {
+    /// The `Rejector` registration on the far session's worker thread.
+    static INSTALLED: RefCell<Option<FilterRegistration>> = const { RefCell::new(None) };
+}
+
+const LATER: u32 = SERVERCALL_RETRYLATER.0 as u32;
+const REJECTED: u32 = SERVERCALL_REJECTED.0 as u32;
+
+/// A `Scripting.Dictionary` on its own session's worker, whose filter is swapped for a
+/// `Rejector`, shared in the global interface table. Apartment-threaded, so another apartment
+/// reaches it only through a proxy, and every call crosses the far worker's message filter.
+struct BusyServer {
+    far: Session,
+    cookie: u32,
+    rejections: Arc<Rejections>,
+}
+
+fn busy_server() -> BusyServer {
+    let far = dictionary();
+    let cookie = share_root(&far);
+    let rejections = Arc::new(Rejections::default());
+    let shared = Arc::clone(&rejections);
+    far.submit("install", move |_, _| {
+        let rejector: IMessageFilter = Rejector(shared).into();
+        let registration = FilterRegistration::register(&rejector).map_err(git_error)?;
+        INSTALLED.with(|i| *i.borrow_mut() = Some(registration));
+        Ok(())
+    })
+    .unwrap();
+    BusyServer { far, cookie, rejections }
+}
+
+impl Drop for BusyServer {
+    fn drop(&mut self) {
+        self.rejections.disarm();
+        let _ = self.far.submit("uninstall", |_, _| {
+            INSTALLED.with(|i| drop(i.borrow_mut().take()));
+            Ok(())
+        });
+        revoke(&self.far, self.cookie);
+    }
+}
+
+/// A proxy to the shared object, unmarshaled on the calling thread.
+fn proxy(cookie: u32) -> Result<IDispatch, AutomationError> {
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: `raw` receives an AddRef'd `IDispatch` proxy, owned below by `from_raw`.
+    unsafe { global_table().GetInterfaceFromGlobal(cookie, &IDispatch::IID, &raw mut raw) }
+        .map_err(git_error)?;
+    // SAFETY: `raw` is the non-null interface the call just returned, owned from here on.
+    Ok(unsafe { IDispatch::from_raw(raw) })
+}
+
+/// A session whose root is a proxy to the busy server's dictionary, attached.
+fn near(server: &BusyServer, timeout: Duration) -> Session {
+    let cookie = server.cookie;
+    let session =
+        Session::start(move || proxy(cookie), options().with_call_timeout(timeout)).unwrap();
+    session.attach().unwrap();
+    session
+}
+
+/// The control and the evidence the retry path runs: without a message filter a refused call
+/// fails at the first refusal; through the worker it is retried, with waits, until accepted.
+#[test]
+fn a_busy_server_is_retried_until_it_accepts() {
+    let server = busy_server();
+    let rejections = Arc::clone(&server.rejections);
+    let cookie = server.cookie;
+    let control = std::thread::spawn(move || {
+        let _apartment = ComApartment::enter().unwrap();
+        let proxy = proxy(cookie).unwrap();
+        rejections.arm(-1, LATER);
+        let started = Instant::now();
+        let outcome = invoke::dispid(&proxy, "Count", Access::Get, 0);
+        let took = started.elapsed();
+        rejections.disarm();
+        (outcome, took)
+    });
+    let (outcome, took) = control.join().unwrap();
+    let err = outcome.unwrap_err();
+    // Observed: COM without a filter cancels at the first refusal with `RPC_E_CALL_REJECTED`,
+    // the same code a filter's -1 produces.
+    assert!(
+        matches!(&err, AutomationError::ServerBusy { hresult, .. } if *hresult == RPC_E_CALL_REJECTED.0),
+        "{err:?}"
+    );
+    assert_eq!(server.rejections.count(), 1, "no filter, no retry");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+
+    let session = near(&server, Duration::from_secs(30));
+    server.rejections.arm(3, LATER);
+    let started = Instant::now();
+    assert_eq!(session.get(Target::Root, "Count", &[]).unwrap(), Value::Int(0));
+    let took = started.elapsed();
+    assert_eq!(server.rejections.count(), 3, "refused three times, then served");
+    // The filter asked for waits of 100, 100 and 200 ms: COM waited, it did not spin.
+    assert!(took >= Duration::from_millis(350), "{took:?}");
+}
+
+/// A server that never accepts: the retries stop a margin before the caller's timeout, so the
+/// caller gets `ServerBusy` inside its own timeout, and the worker is free again at once.
+#[test]
+fn a_server_that_stays_busy_is_server_busy_inside_the_timeout() {
+    let server = busy_server();
+    let timeout = Duration::from_millis(1500);
+    let session = near(&server, timeout);
+    assert_eq!(
+        session.dialog_state(),
+        DialogState::Unknown { why: WhyUnknown::NoWindowProperty },
+        "a dictionary has no window"
+    );
+    server.rejections.arm(-1, LATER);
+    let started = Instant::now();
+    let err = session.get(Target::Root, "Count", &[]).unwrap_err();
+    let took = started.elapsed();
+    match &err {
+        AutomationError::ServerBusy { member, waited, hresult } => {
+            assert_eq!(member, "Count");
+            assert_eq!(*hresult, RPC_E_CALL_REJECTED.0, "the filter cancelled");
+            assert!(*waited >= Duration::from_secs(1) && *waited < timeout, "{waited:?}");
+        }
+        other => panic!("expected ServerBusy, got {other:?}"),
+    }
+    assert!(err.is_unresponsive());
+    assert!(took < timeout, "{took:?}");
+    assert!(server.rejections.count() >= 3, "{}", server.rejections.count());
+    // The call returned, so the worker is not busy.
+    server.rejections.disarm();
+    assert_eq!(session.get(Target::Root, "Count", &[]).unwrap(), Value::Int(0));
+}
+
+/// `SERVERCALL_REJECTED` is not something waiting fixes: no retry.
+#[test]
+fn a_rejected_call_is_not_retried() {
+    let server = busy_server();
+    let session = near(&server, Duration::from_secs(30));
+    server.rejections.arm(-1, REJECTED);
+    let started = Instant::now();
+    let err = session.get(Target::Root, "Count", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ServerBusy { hresult, .. } if *hresult == RPC_E_CALL_REJECTED.0),
+        "{err:?}"
+    );
+    assert_eq!(server.rejections.count(), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// A caller that has given up stops the retries at the next refusal, with a minute of budget
+/// left.
+#[test]
+fn an_abandoned_caller_stops_the_retries() {
+    let server = busy_server();
+    let session = near(&server, Duration::from_secs(120));
+    let (seen_tx, seen) = mpsc::sync_channel(64);
+    *server.rejections.seen.lock().unwrap() = Some(seen_tx);
+    server.rejections.arm(-1, LATER);
+    let gone = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&gone);
+    let worker = session.clone();
+    let call = std::thread::spawn(move || {
+        worker.submit("abandoned", move |worker, _| {
+            let root = worker.target(Target::Root)?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let _scope = CallScope::enter(Instant::now(), Some(deadline), flag);
+            invoke::dispid(&root, "Count", Access::Get, 0)
+        })
+    });
+    seen.recv_timeout(Duration::from_secs(20)).expect("the call was never refused");
+    let marked = Instant::now();
+    gone.store(true, Ordering::SeqCst);
+    let err = call.join().unwrap().unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ServerBusy { hresult, .. } if *hresult == RPC_E_CALL_REJECTED.0),
+        "{err:?}"
+    );
+    assert!(marked.elapsed() < Duration::from_secs(10), "{:?}", marked.elapsed());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The main window and the dialog probe
+
+/// The worker reads `hWnd` at attach; the probe then answers from the calling thread while the
+/// worker is stuck in a call, sees a dialog appear, and forgets the window on a disconnect.
+#[test]
+fn the_dialog_probe_answers_while_the_worker_is_stuck() {
+    let main = TestWindow::new("main", None, true);
+    let counters = Arc::new(Counters::default());
+    let (gate, entered, release) = gate();
+    let session = probe_session_full(&counters, Some(gate), None, Some(main.raw()), options());
+    assert_eq!(session.dialog_state(), DialogState::Unknown { why: WhyUnknown::NotAttached });
+    session.attach().unwrap();
+    pump();
+    assert_eq!(session.dialog_state(), DialogState::None);
+    let short = session.with_timeout(Duration::from_millis(200));
+    let caller = std::thread::spawn(move || short.call(Target::Root, "Block", &[]));
+    entered.recv_timeout(Duration::from_secs(10)).expect("the call never started");
+    let err = caller.join().unwrap().unwrap_err();
+    assert!(matches!(err, AutomationError::Timeout { .. }) && err.is_unresponsive(), "{err:?}");
+    assert!(matches!(session.status(), Err(AutomationError::Busy { .. })));
+    // A dialog opens while the worker is stuck.
+    let dialog = TestWindow::new("Save changes?", Some(&main), true);
+    main.enable(false);
+    pump();
+    let started = Instant::now();
+    let state = session.dialog_state();
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert_eq!(
+        state,
+        DialogState::Modal {
+            title: "Save changes?".to_owned(),
+            title_truncated: false,
+            class: window::testing::CLASS.to_owned(),
+        }
+    );
+    release.send(()).unwrap();
+    eventually(Duration::from_secs(10), || session.status().ok());
+    // A disconnect forgets the window; the next attach reads it again.
+    let err = session.call(Target::Root, "Disconnect", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    assert_eq!(session.dialog_state(), DialogState::Unknown { why: WhyUnknown::NotAttached });
+    drop(dialog);
+    main.enable(true);
+    session.attach().unwrap();
+    pump();
+    assert_eq!(session.dialog_state(), DialogState::None);
+    // Once the window is gone, so is the answer.
+    drop(main);
+    assert_eq!(session.dialog_state(), DialogState::Unknown { why: WhyUnknown::WindowGone });
+}
+
+#[test]
+fn a_root_without_a_usable_window_leaves_the_state_unknown() {
+    let dict = dictionary();
+    dict.attach().unwrap();
+    assert_eq!(dict.dialog_state(), DialogState::Unknown { why: WhyUnknown::NoWindowProperty });
+    let counters = Arc::new(Counters::default());
+    let gone = TestWindow::new("gone", None, false).raw();
+    for raw in [0, gone] {
+        let session = probe_session_full(&counters, None, None, Some(raw), options());
+        session.attach().unwrap();
+        assert_eq!(
+            session.dialog_state(),
+            DialogState::Unknown { why: WhyUnknown::NotAWindow },
+            "{raw}"
+        );
+    }
 }
