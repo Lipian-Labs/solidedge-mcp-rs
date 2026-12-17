@@ -40,12 +40,13 @@
 //!   window is framed (see [`view`](super::view)).
 //! - Re-read: the feature list members `se_features` reads, and `Model.Body` -> `Body.Volume`
 //!   (cubic metres) and `Body.Shells` -> `Shells.Count` (read-only properties).
+//! - Cutouts: the members listed in `cutout`.
 //!
 //! # Layout
 //!
 //! This file holds [`run`], [`part_new`] and the small helpers the others share; the registry
 //! is in `registry`, sketches in `sketch`, their relations and dimensions in `constrain`, and
-//! the features in `feature`.
+//! the features in `feature` and `cutout`.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -53,6 +54,7 @@ use super::{Act, Automation, BackendError, ItemAccess, Reader};
 use crate::backend::DocumentKind;
 use crate::backend::modeling::{DocId, MAX_DOCUMENTS, NewPart, PART_PROG_ID};
 
+pub(super) use cutout::{cut_extrude, cut_revolve};
 pub(super) use feature::{extrude, revolve};
 pub(super) use registry::{Registry, forget_all};
 pub(super) use sketch::sketch;
@@ -199,6 +201,7 @@ pub(super) fn part_new<A: Automation>(
 }
 
 mod constrain;
+mod cutout;
 mod feature;
 mod registry;
 mod sketch;

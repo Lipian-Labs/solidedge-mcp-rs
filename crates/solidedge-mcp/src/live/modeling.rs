@@ -19,7 +19,7 @@ use crate::backend::modeling::{
 use crate::backend::{FeatureStatus, ModelingMode};
 
 /// Cubic inches per cubic metre.
-const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
+pub(super) const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
 
 /// A length unit argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -32,7 +32,7 @@ pub enum UnitsArg {
 }
 
 impl UnitsArg {
-    fn units(self) -> Units {
+    pub(super) fn units(self) -> Units {
         match self {
             Self::In => Units::Inch,
             Self::Mm => Units::Millimetre,
@@ -53,7 +53,7 @@ pub enum SideArg {
 }
 
 impl SideArg {
-    fn side(self) -> Side {
+    pub(super) fn side(self) -> Side {
         match self {
             Self::Right => Side::Right,
             Self::Left => Side::Left,
@@ -186,7 +186,7 @@ pub struct RevolveArgs {
 }
 
 /// A registered document id, or the error text.
-fn document_id(text: &str, registered: &Registered) -> Result<DocId, String> {
+pub(super) fn document_id(text: &str, registered: &Registered) -> Result<DocId, String> {
     let shown = safe_text(text, 40);
     let Some(id) = DocId::parse(text) else {
         return Err(format!(
@@ -204,7 +204,11 @@ fn document_id(text: &str, registered: &Registered) -> Result<DocId, String> {
 }
 
 /// A registered sketch id of `doc`, and whether it has an axis; or the error text.
-fn sketch_id(text: &str, doc: DocId, registered: &Registered) -> Result<(SketchId, bool), String> {
+pub(super) fn sketch_id(
+    text: &str,
+    doc: DocId,
+    registered: &Registered,
+) -> Result<(SketchId, bool), String> {
     let shown = safe_text(text, 40);
     let Some(id) = SketchId::parse(text) else {
         return Err(format!(

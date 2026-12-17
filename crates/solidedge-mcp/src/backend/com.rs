@@ -373,6 +373,14 @@ impl Backend for ComBackend {
         self.run_model(|reader, registry| modeling::revolve(reader, registry, spec))
     }
 
+    fn cut_extrude(&self, spec: &CutExtrudeSpec) -> Result<CutDone, BackendError> {
+        self.run_model(|reader, registry| modeling::cut_extrude(reader, registry, spec))
+    }
+
+    fn cut_revolve(&self, spec: &CutRevolveSpec) -> Result<CutDone, BackendError> {
+        self.run_model(|reader, registry| modeling::cut_revolve(reader, registry, spec))
+    }
+
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
     }
@@ -918,7 +926,8 @@ mod selection;
 mod variables;
 mod view;
 use super::modeling::{
-    ExtrudeSpec, FeatureDone, NewPart, Registered, RevolveSpec, SketchDone, SketchSpec,
+    CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
+    RevolveSpec, SketchDone, SketchSpec,
 };
 use super::view::{ViewImage, ViewSpec};
 use super::{

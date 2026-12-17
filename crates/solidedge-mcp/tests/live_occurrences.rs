@@ -464,6 +464,20 @@ mod support {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
 
+        fn cut_extrude(
+            &self,
+            _: &solidedge_mcp::backend::CutExtrudeSpec,
+        ) -> Result<solidedge_mcp::backend::CutDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
+        fn cut_revolve(
+            &self,
+            _: &solidedge_mcp::backend::CutRevolveSpec,
+        ) -> Result<solidedge_mcp::backend::CutDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
+
         fn view(
             &self,
             _: &solidedge_mcp::backend::ViewSpec,
@@ -558,7 +572,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 21)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 23)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
