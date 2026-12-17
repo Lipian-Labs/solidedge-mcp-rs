@@ -19,14 +19,14 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_TYPEMISMATCH,
-    DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_CALL_REJECTED, RPC_E_DISCONNECTED,
+    DISP_E_UNKNOWNNAME, E_FAIL, E_NOINTERFACE, E_NOTIMPL, RPC_E_CALL_REJECTED, RPC_E_DISCONNECTED,
 };
 use windows::Win32::Media::Audio::{IMessageFilter, IMessageFilter_Impl};
 use windows::Win32::Media::HTASK;
@@ -98,6 +98,26 @@ struct Counters {
     connects: AtomicUsize,
     id_calls: AtomicUsize,
     next_id: AtomicI64,
+    /// How many times the root's `GetTypeInfoCount` was called: the worker's root probe, or
+    /// `type_name` on the root.
+    root_probes: AtomicUsize,
+    /// The whole server is gone (`Disconnect` sets it, the next connect clears it): every
+    /// `GetTypeInfoCount` fails with `RPC_E_DISCONNECTED`.
+    server_gone: AtomicBool,
+    /// When not 0, the `HRESULT` the root's `GetTypeInfoCount` fails with.
+    root_answer: AtomicI32,
+    /// How many times a child's `GetTypeInfoCount` was called: the worker's probe of a handle, or
+    /// `type_name` on a handle.
+    child_probes: AtomicUsize,
+    /// When not 0, the `HRESULT` a child's `GetTypeInfoCount` fails with.
+    child_answer: AtomicI32,
+    /// When not 0, the `HRESULT` the next child `GetTypeInfoCount` fails with, once, before
+    /// `child_answer` applies: fails a `type_name` call but not the probe after it.
+    child_answer_once: AtomicI32,
+    /// When not 0, the `HRESULT` `Vanish` fails with; `RPC_E_DISCONNECTED` otherwise.
+    vanish_code: AtomicI32,
+    /// The `scode` of the exception `Refuse` raises.
+    refuse_scode: AtomicI32,
 }
 
 impl Counters {
@@ -123,7 +143,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 14] = [
+const MEMBERS: [(&str, i32); 17] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -138,6 +158,9 @@ const MEMBERS: [(&str, i32); 14] = [
     ("Hook", 12),
     ("MismatchNoArg", 13),
     ("hWnd", 14),
+    ("Vanish", 15),
+    ("NoInterface", 16),
+    ("Refuse", 17),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -155,6 +178,8 @@ struct Probe {
     hook: Option<Hook>,
     /// What `hWnd` returns; without it the member is not found.
     hwnd: Option<isize>,
+    /// Made by the session's connector: the root object.
+    root: bool,
 }
 
 impl Probe {
@@ -171,7 +196,21 @@ impl Probe {
     ) -> IDispatch {
         counters.created.fetch_add(1, Ordering::SeqCst);
         let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
-        Probe { id, counters: Arc::clone(counters), gate, slow_release, hook, hwnd }.into()
+        let counters = Arc::clone(counters);
+        Probe { id, counters, gate, slow_release, hook, hwnd, root: false }.into()
+    }
+
+    /// A root object, as the session's connector makes it.
+    fn root(
+        counters: &Arc<Counters>,
+        gate: Option<Arc<Gate>>,
+        hook: Option<Hook>,
+        hwnd: Option<isize>,
+    ) -> IDispatch {
+        counters.created.fetch_add(1, Ordering::SeqCst);
+        let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
+        let counters = Arc::clone(counters);
+        Probe { id, counters, gate, slow_release: None, hook, hwnd, root: true }.into()
     }
 }
 
@@ -209,6 +248,23 @@ unsafe extern "system" fn deferred_fill(info: *mut EXCEPINFO) -> HRESULT {
 
 impl IDispatch_Impl for Probe_Impl {
     fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        let counters = &self.counters;
+        let (calls, answer) = if self.root {
+            (&counters.root_probes, counters.root_answer.load(Ordering::SeqCst))
+        } else {
+            let answer = match counters.child_answer_once.swap(0, Ordering::SeqCst) {
+                0 => counters.child_answer.load(Ordering::SeqCst),
+                once => once,
+            };
+            (&counters.child_probes, answer)
+        };
+        calls.fetch_add(1, Ordering::SeqCst);
+        if counters.server_gone.load(Ordering::SeqCst) {
+            return Err(RPC_E_DISCONNECTED.into());
+        }
+        if answer != 0 {
+            return Err(HRESULT(answer).into());
+        }
         Ok(0)
     }
 
@@ -258,14 +314,25 @@ impl IDispatch_Impl for Probe_Impl {
                 self.counters.id_calls.fetch_add(1, Ordering::SeqCst);
                 set(plain_variant(&Value::Int(self.id)));
             }
-            2 if want_get => set(object_variant(Probe::dispatch(&self.counters, None))),
+            // Children carry the parent's hook, so a conversion can fail on a handle target.
+            2 if want_get => set(object_variant(Probe::build(
+                &self.counters,
+                None,
+                None,
+                self.hook.clone(),
+                None,
+            ))),
             3 => {
                 let gate = self.gate.as_ref().unwrap();
                 gate.entered.lock().unwrap().send(()).unwrap();
                 let _ = gate.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
                 set(object_variant(Probe::dispatch(&self.counters, None)));
             }
-            4 => return Err(RPC_E_DISCONNECTED.into()),
+            // The whole server goes: the root probe fails too, until the next connect.
+            4 => {
+                self.counters.server_gone.store(true, Ordering::SeqCst);
+                return Err(RPC_E_DISCONNECTED.into());
+            }
             5 if flags == DISPATCH_METHOD => {
                 if params.cArgs == 0 {
                     return Err(DISP_E_BADPARAMCOUNT.into());
@@ -340,6 +407,26 @@ impl IDispatch_Impl for Probe_Impl {
                 Some(hwnd) => set(plain_variant(&Value::Int(hwnd as i64))),
                 None => return Err(DISP_E_MEMBERNOTFOUND.into()),
             },
+            // Only this object goes; the server (and its root) stays.
+            15 => {
+                let code = self.counters.vanish_code.load(Ordering::SeqCst);
+                let code = if code == 0 { RPC_E_DISCONNECTED } else { HRESULT(code) };
+                return Err(code.into());
+            }
+            // What a dead proxy can answer, and a live object too.
+            16 => return Err(E_NOINTERFACE.into()),
+            // A refusal raised as an exception, with whatever `scode` the test chose: a live
+            // Solid Edge raises server-gone codes this way.
+            17 => {
+                let scode = self.counters.refuse_scode.load(Ordering::SeqCst);
+                // SAFETY: `excep` is the zeroed `EXCEPINFO` the caller passed and owns; the BSTR
+                // moved into it is freed once, by the caller.
+                unsafe {
+                    (*excep).bstrDescription = ManuallyDrop::new(BSTR::from("refused"));
+                    (*excep).scode = scode;
+                }
+                return Err(DISP_E_EXCEPTION.into());
+            }
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
         Ok(())
@@ -377,7 +464,8 @@ fn probe_session_full(
     Session::start(
         move || {
             counters.connects.fetch_add(1, Ordering::SeqCst);
-            Ok(Probe::build(&counters, gate.clone(), None, hook.clone(), hwnd))
+            counters.server_gone.store(false, Ordering::SeqCst);
+            Ok(Probe::root(&counters, gate.clone(), hook.clone(), hwnd))
         },
         options,
     )
@@ -1666,3 +1754,12 @@ fn a_root_without_a_usable_window_leaves_the_state_unknown() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// One object gone while the server lives (issue #39), in files of their own beside this one
+
+#[path = "object_gone_tests.rs"]
+mod object_gone_tests;
+
+#[path = "object_gone_proxy_tests.rs"]
+mod object_gone_proxy_tests;

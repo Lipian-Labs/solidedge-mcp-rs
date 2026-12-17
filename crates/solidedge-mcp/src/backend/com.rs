@@ -414,6 +414,13 @@ fn fatal(error: AutomationError, what: &str) -> BackendError {
         AutomationError::Timeout { waited, .. } => {
             BackendError::Timeout { what: what.to_owned(), waited }
         }
+        // One object went away (its document closed, say) while Solid Edge and every other
+        // handle stay: the read can be repeated, so this is no lost connection.
+        AutomationError::ObjectGone { .. } => BackendError::NotFound {
+            what: format!(
+                "the object behind {what} went away (closed?) while it was read; read it again"
+            ),
+        },
         AutomationError::Disconnected { hresult, .. } => BackendError::Disconnected {
             detail: format!("while reading {what}, HRESULT {hresult:#010X}"),
         },

@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, CO_E_SERVER_STOPPING, DISP_E_BADPARAMCOUNT, DISP_E_BADVARTYPE,
     DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_OVERFLOW, DISP_E_PARAMNOTFOUND,
-    DISP_E_PARAMNOTOPTIONAL, DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_NOTIMPL,
+    DISP_E_PARAMNOTOPTIONAL, DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_NOINTERFACE, E_NOTIMPL,
     RPC_E_CALL_REJECTED, RPC_E_CONNECTION_TERMINATED, RPC_E_DISCONNECTED, RPC_E_INVALID_OBJECT,
     RPC_E_SERVER_DIED, RPC_E_SERVER_DIED_DNE, RPC_E_SERVERCALL_RETRYLATER, TYPE_E_ELEMENTNOTFOUND,
 };
@@ -34,6 +34,8 @@ pub const MAX_INFO_UNITS: usize = 4096;
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
 /// `MEMBERID_NIL`: asks `GetDocumentation` about the type itself.
 const MEMBERID_NIL: i32 = -1;
+/// What the errors of [`type_name`] name as the member.
+pub(crate) const TYPE_INFORMATION: &str = "type information";
 
 /// `HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)`: the server process is gone.
 pub(crate) const RPC_SERVER_UNAVAILABLE: HRESULT = HRESULT(0x8007_06BA_u32 as i32);
@@ -43,8 +45,9 @@ pub(crate) const RPC_CALL_FAILED: HRESULT = HRESULT(0x8007_06BE_u32 as i32);
 /// `HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE)`: the call failed and did not execute.
 pub(crate) const RPC_CALL_FAILED_DNE: HRESULT = HRESULT(0x8007_06BF_u32 as i32);
 
-/// The `HRESULT`s that mean the server (or the object's stub in it) is gone, so every proxy this
-/// session holds is dead. From Microsoft's COM error documentation: `RPC_E_DISCONNECTED` (the
+/// The `HRESULT`s that mean the server (or the object's stub in it) is gone: on the root, every
+/// proxy this session holds is dead; on another object, the worker probes the root before it
+/// decides (see `worker.rs`). From Microsoft's COM error documentation: `RPC_E_DISCONNECTED` (the
 /// object disconnected from its clients), `CO_E_OBJNOTCONNECTED` (not connected to the server),
 /// `RPC_E_SERVER_DIED` / `RPC_E_SERVER_DIED_DNE` (the server died during the call),
 /// `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING` (the server is shutting down), and the
@@ -75,6 +78,72 @@ pub(crate) fn is_disconnect(hr: HRESULT) -> bool {
 /// answered `SERVERCALL_REJECTED`).
 pub(crate) fn is_server_busy(hr: HRESULT) -> bool {
     hr == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER
+}
+
+/// What an object answered to [`probe`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Liveness {
+    /// It answered: the object (and its server) lives.
+    Alive,
+    /// It refused the probe as busy ([`is_server_busy`]): the server lives (only a running
+    /// server's message filter refuses), but it would not say more within the request's budget.
+    Busy,
+    /// It failed with a server-gone `HRESULT` ([`is_disconnect`]) or with `E_NOINTERFACE`: the
+    /// object is gone (and, on the root, the server). `GetTypeInfoCount` is part of every
+    /// `IDispatch`, so a live object has no reason to answer `E_NOINTERFACE`; a cut-off proxy may
+    /// (see [`gone_candidate`]).
+    Gone,
+    /// It failed any other way.
+    Failed,
+}
+
+/// Asks an object whether it is still there, with `IDispatch::GetTypeInfoCount`: the root, to
+/// tell one object gone from the server gone, and the object a call was made on, to tell a dead
+/// object from a live one that answered with a misleading code (see [`gone_candidate`]).
+///
+/// Why this call: it exists on every `IDispatch`, so it needs no knowledge of the server's
+/// members; it only returns a count and changes nothing; and on a proxy it is not answered
+/// locally (unlike `AddRef`, `Release` and a repeated `QueryInterface`, which the proxy caches) but
+/// goes to the server as a real call, through the server's message filter. The tests
+/// `the_root_probe_crosses_the_apartment` (a refusing server counts the probe) and
+/// `the_root_probe_fails_on_a_disconnected_root` (a cut-off root fails it with a server-gone
+/// code) show both. It runs on the worker inside the request, so the worker's message filter
+/// retries a busy refusal only within the request's own retry budget.
+pub(crate) fn probe(object: &IDispatch) -> Liveness {
+    // SAFETY: `object` is a live interface owned by the caller; the call only returns a count.
+    match unsafe { object.GetTypeInfoCount() } {
+        Ok(_) => Liveness::Alive,
+        Err(e) if is_disconnect(e.code()) || e.code() == E_NOINTERFACE => Liveness::Gone,
+        Err(e) if is_server_busy(e.code()) => Liveness::Busy,
+        Err(_) => Liveness::Failed,
+    }
+}
+
+/// Whether `error`, from a member call or [`type_name`] on an object, may mean that the object
+/// is gone although no server-gone `HRESULT` came back from the call itself; if so, the code to
+/// report when a [`probe`] of that object confirms it. Only [`Liveness::Gone`] confirms: the
+/// worker keeps the original error for any other answer, so a live object loses nothing.
+///
+/// Two cases:
+///
+/// - A plain `E_NOINTERFACE`, on an object handle only (`on_handle`). A call through a proxy
+///   whose object was cut off with `CoDisconnectObject` mostly fails with `RPC_E_DISCONNECTED`,
+///   but not always: in the run recorded on the pull request of issue #39 it answered
+///   `E_NOINTERFACE` 31 times in 400. A healthy object can also return `E_NOINTERFACE` from a
+///   member, and nothing in the error tells the two apart. The `E_NOINTERFACE` of the result
+///   conversion means the result is no automation object and never gets here.
+/// - An exception (`DISP_E_EXCEPTION`) whose `scode` is a server-gone code, on the root or a
+///   handle. The server answered, so it ran; and a live Solid Edge 2026 was seen raising such
+///   codes as plain refusals (a variable formula that would make a cycle, `RPC_E_SERVER_DIED`;
+///   an unknown name in a formula, `RPC_E_CONNECTION_TERMINATED`) and working on afterwards.
+pub(crate) fn gone_candidate(error: &AutomationError, on_handle: bool) -> Option<i32> {
+    match error {
+        AutomationError::Com { hresult, .. } if on_handle && *hresult == E_NOINTERFACE.0 => {
+            Some(*hresult)
+        }
+        AutomationError::Exception { scode, .. } if is_disconnect(HRESULT(*scode)) => Some(*scode),
+        _ => None,
+    }
 }
 
 /// Cuts a name for an error message.
@@ -251,16 +320,9 @@ pub(crate) fn invoke(
     drop(rgvarg);
     match outcome {
         Ok(()) => Ok(result),
-        Err(e) if e.code() == DISP_E_EXCEPTION => {
-            let err = excep.into_error(name);
-            // An exception whose code says the server is gone is a disconnect too.
-            match &err {
-                AutomationError::Exception { scode, .. } if is_disconnect(HRESULT(*scode)) => {
-                    Err(AutomationError::Disconnected { member: name.to_owned(), hresult: *scode })
-                }
-                _ => Err(err),
-            }
-        }
+        // An exception whose `scode` is a server-gone code stays an exception here: the server
+        // answered, so the worker probes the object before it treats it as gone.
+        Err(e) if e.code() == DISP_E_EXCEPTION => Err(excep.into_error(name)),
         Err(e) => {
             // `puArgErr` indexes `rgvarg`; turn it back into the caller's position (the put value
             // counts as the position after the last argument).
@@ -282,12 +344,12 @@ pub(crate) fn type_name(disp: &IDispatch) -> Result<Option<String>, AutomationEr
     let fail = |e: windows::core::Error| {
         if is_disconnect(e.code()) {
             AutomationError::Disconnected {
-                member: "type information".to_owned(),
+                member: TYPE_INFORMATION.to_owned(),
                 hresult: e.code().0,
             }
         } else if is_server_busy(e.code()) {
             AutomationError::ServerBusy {
-                member: "type information".to_owned(),
+                member: TYPE_INFORMATION.to_owned(),
                 waited: filter::waited(),
                 hresult: e.code().0,
             }
@@ -405,5 +467,29 @@ mod tests {
         ] {
             assert_eq!(map(hr).hresult(), Some(hr.0), "{hr:?}");
         }
+    }
+
+    #[test]
+    fn gone_candidates_are_a_handle_e_nointerface_and_a_server_gone_exception() {
+        let map = |hr: HRESULT| map_hresult(hr.into(), "M", Access::Get, 0, None, "x");
+        let exception = |scode: HRESULT| AutomationError::Exception {
+            member: "M".to_owned(),
+            source: None,
+            description: None,
+            code: 0,
+            scode: scode.0,
+        };
+        assert_eq!(gone_candidate(&map(E_NOINTERFACE), true), Some(E_NOINTERFACE.0));
+        assert_eq!(gone_candidate(&map(E_NOINTERFACE), false), None, "never on the root");
+        assert_eq!(gone_candidate(&map(windows::Win32::Foundation::E_FAIL), true), None);
+        // A server-gone `HRESULT` of the call itself is a disconnect already, not a candidate.
+        assert_eq!(gone_candidate(&map(RPC_E_DISCONNECTED), true), None);
+        assert_eq!(gone_candidate(&exception(E_NOINTERFACE), true), None);
+        for hr in DISCONNECT_HRESULTS {
+            for on_handle in [true, false] {
+                assert_eq!(gone_candidate(&exception(hr), on_handle), Some(hr.0), "{hr:?}");
+            }
+        }
+        assert_eq!(gone_candidate(&exception(RPC_E_CALL_REJECTED), false), None);
     }
 }

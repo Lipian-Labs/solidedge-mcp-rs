@@ -45,6 +45,19 @@ fn timeout() -> AutomationError {
     AutomationError::Timeout { member: "x".to_owned(), waited: Duration::from_millis(250) }
 }
 
+fn object_gone() -> AutomationError {
+    AutomationError::ObjectGone { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
+}
+
+/// What an object that went away partway through a read reports as `what`.
+fn went_away(what: &str) -> BackendError {
+    BackendError::NotFound {
+        what: format!(
+            "the object behind {what} went away (closed?) while it was read; read it again"
+        ),
+    }
+}
+
 fn not_running() -> AutomationError {
     AutomationError::NotRunning { prog_id: "SolidEdge.Application".to_owned() }
 }
@@ -520,6 +533,27 @@ fn not_running_busy_and_disconnected_fail_the_call() {
         }
     );
     assert_eq!(fake.live(), 0);
+}
+
+/// An object that went away partway (its document closed, say) is not found, with a hint to
+/// read again, never disconnected; every handle is released.
+#[test]
+fn an_object_gone_partway_is_not_found_and_releases_every_handle() {
+    let mut fake = solid_edge(&DOCS, Some(1));
+    fake.set("doc1", "Type", Answer::Fail(object_gone));
+    let (status, leftover, _) = with_reader(&fake, read_status);
+    assert_eq!(status.unwrap_err(), went_away("ActiveDocument.Type"));
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    let (list, leftover, _) = with_reader(&fake, |r| {
+        read_documents(r, ListOptions { offset: 0, limit: 10, with_paths: false })
+    });
+    let err = list.unwrap_err();
+    assert_eq!(err, went_away("Document.Type"));
+    assert_eq!(err.kind(), crate::backend::ErrorKind::NotFound);
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    assert!(!fake.log().iter().any(|l| l.contains("Item(3)")), "stopped where it went away");
 }
 
 #[test]

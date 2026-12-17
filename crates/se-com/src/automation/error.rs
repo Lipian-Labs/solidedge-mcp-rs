@@ -146,12 +146,33 @@ pub enum AutomationError {
         /// The `HRESULT` describing the error (`scode`); 0 when it used `code` instead.
         scode: i32,
     },
-    /// The server went away (it exited or crashed) during this request. Every handle has been
-    /// dropped; the next request attaches again.
+    /// The session dropped its connection during this request: a server-gone `HRESULT` on the
+    /// root, or on an object handle when the root then failed its probe too (see
+    /// [`AutomationError::ObjectGone`]). This does not prove that the server exited: a root probe
+    /// that fails in any other way also ends here. The session has released the root and every
+    /// handle; [`Session::attach`](super::Session::attach) or the next request on the root
+    /// ([`Target::Root`](super::Target::Root)) attaches again, under a new epoch, while
+    /// [`Session::status`](super::Session::status) never attaches and a request on a handle from
+    /// before is [`AutomationError::StaleHandle`].
     Disconnected {
         /// The member being called, or what the worker was doing.
         member: String,
         /// The `HRESULT` that showed it.
+        hresult: i32,
+    },
+    /// One object went away while the server lives: a call on an object handle (or the
+    /// conversion of an object it returned) failed with a server-gone `HRESULT`, or with an
+    /// `E_NOINTERFACE` or an exception with a server-gone `scode` that a probe of the handle
+    /// confirmed, and the root object still answered a probe (or refused it as busy, which only a
+    /// live server does). The
+    /// handle the call was made on has been released and is stale from now on (when the object
+    /// that went away was one the call returned, it was never given a handle and the target stays
+    /// live). Every other handle and the root stay as they were: same epoch, no reattach. A
+    /// Solid Edge example: a document object after its document was closed.
+    ObjectGone {
+        /// The member being called, or what the worker was doing.
+        member: String,
+        /// The `HRESULT` the call failed with.
         hresult: i32,
     },
     /// The request did not finish within its timeout. When it was already running, the worker
@@ -268,6 +289,7 @@ impl AutomationError {
             | Self::ParameterNotFound { hresult, .. }
             | Self::TypeMismatch { hresult, .. }
             | Self::Disconnected { hresult, .. }
+            | Self::ObjectGone { hresult, .. }
             | Self::ServerBusy { hresult, .. }
             | Self::Com { hresult, .. } => Some(*hresult),
             Self::Exception { scode, .. } if *scode != 0 => Some(*scode),
@@ -335,7 +357,11 @@ impl fmt::Display for AutomationError {
             }
             Self::Disconnected { member, hresult } => write!(
                 f,
-                "the server went away during {member} (HRESULT {hresult:#010X}); every handle was dropped and the next request attaches again"
+                "the connection was dropped during {member} (HRESULT {hresult:#010X}); every handle was released, and attach or the next request on the root attaches again"
+            ),
+            Self::ObjectGone { member, hresult } => write!(
+                f,
+                "an object went away during {member} (HRESULT {hresult:#010X}); the server is still there and so are the other handles"
             ),
             Self::Timeout { member, waited } => {
                 write!(f, "{member} did not answer within {} ms", waited.as_millis())
@@ -435,5 +461,16 @@ mod tests {
         let busy = AutomationError::Busy { member: "x".to_owned(), running_for: Duration::ZERO };
         assert!(busy.is_unresponsive());
         assert!(!AutomationError::WorkerGone.is_unresponsive());
+    }
+
+    #[test]
+    fn object_gone_keeps_its_hresult_and_is_not_unresponsive() {
+        let hr = windows::Win32::Foundation::RPC_E_DISCONNECTED.0;
+        let gone = AutomationError::ObjectGone { member: "Name".to_owned(), hresult: hr };
+        assert_eq!(gone.hresult(), Some(hr));
+        assert!(!gone.is_unresponsive());
+        let text = gone.to_string();
+        assert!(text.contains("Name") && text.contains("0x80010108"), "{text}");
+        assert!(gone.source().is_none());
     }
 }

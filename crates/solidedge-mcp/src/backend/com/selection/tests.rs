@@ -46,6 +46,19 @@ fn timeout() -> AutomationError {
     AutomationError::Timeout { member: "x".to_owned(), waited: Duration::from_millis(250) }
 }
 
+fn object_gone() -> AutomationError {
+    AutomationError::ObjectGone { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
+}
+
+/// What an object that went away partway through a read reports as `what`.
+fn went_away(what: &str) -> BackendError {
+    BackendError::NotFound {
+        what: format!(
+            "the object behind {what} went away (closed?) while it was read; read it again"
+        ),
+    }
+}
+
 fn server_busy() -> AutomationError {
     AutomationError::ServerBusy {
         member: "Name".to_owned(),
@@ -419,6 +432,24 @@ fn a_timeout_or_busy_refusal_partway_fails_and_releases_every_handle() {
     let (read, _) = with_reader(&fake, |r| read_selection(r, &DocumentRef::Active, ALL));
     assert_eq!(read.unwrap_err().kind(), ErrorKind::Timeout);
     assert_eq!(fake.live(), 0);
+}
+
+/// An object that went away partway through either reader is not found, never disconnected,
+/// and every handle is released.
+#[test]
+fn an_object_gone_partway_is_not_found_and_releases_every_handle() {
+    let mut fake = model();
+    fake.set("f2", "Status", Answer::Fail(object_gone));
+    let (read, leftover) = with_reader(&fake, |r| read_features(r, &DocumentRef::Active, ALL));
+    assert_eq!(read.unwrap_err(), went_away("Feature.Status"));
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    let mut fake = model();
+    fake.set("plane", "Name", Answer::Fail(object_gone));
+    let (read, leftover) = with_reader(&fake, |r| read_selection(r, &DocumentRef::Active, ALL));
+    assert_eq!(read.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
 }
 
 /// Whether the selection or the feature list of the scripted object `id` was read.

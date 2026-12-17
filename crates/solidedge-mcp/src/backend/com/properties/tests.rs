@@ -43,6 +43,19 @@ fn timeout() -> AutomationError {
     AutomationError::Timeout { member: "x".to_owned(), waited: Duration::from_millis(250) }
 }
 
+fn object_gone() -> AutomationError {
+    AutomationError::ObjectGone { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
+}
+
+/// What an object that went away partway through a read reports as `what`.
+fn went_away(what: &str) -> BackendError {
+    BackendError::NotFound {
+        what: format!(
+            "the object behind {what} went away (closed?) while it was read; read it again"
+        ),
+    }
+}
+
 fn unsupported() -> AutomationError {
     AutomationError::UnsupportedType { vartype: 0x4008, context: "the result".to_owned() }
 }
@@ -630,6 +643,32 @@ fn a_filter_scan_stops_at_its_cap() {
     assert_eq!(data.filter, Some(FilterScan { scanned: MAX_FILTER_SCAN, matched: 0 }));
     assert!(!fake.log().iter().any(|l| l.contains(&format!("Item({})", MAX_FILTER_SCAN + 1))));
     assert_eq!(fake.live(), 0);
+}
+
+/// An object that went away partway through each reader is not found, never disconnected, and
+/// every handle is released.
+#[test]
+fn an_object_gone_partway_is_not_found_and_releases_every_handle() {
+    let mut fake = model();
+    fake.set("set1", "Count", Answer::Fail(object_gone));
+    let (read, leftover) = with_reader(&fake, |r| read_property_sets(r, &DocumentRef::Active, ALL));
+    assert_eq!(read.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    let mut fake = model();
+    fake.set("p2", "Value", Answer::Fail(object_gone));
+    let (read, leftover) =
+        with_reader(&fake, |r| read_properties(r, &DocumentRef::Active, "Custom", ALL));
+    assert_eq!(read.unwrap_err(), went_away("Property.Value"));
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
+    let mut fake = model();
+    fake.set("v1", "Value", Answer::Fail(object_gone));
+    let (read, leftover) =
+        with_reader(&fake, |r| read_variables(r, &DocumentRef::Active, &query(None)));
+    assert_eq!(read.unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(fake.live(), 0);
+    assert!(leftover.is_empty());
 }
 
 #[test]
