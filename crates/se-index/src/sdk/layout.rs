@@ -391,12 +391,24 @@ fn parent_or_dot(path: &Path) -> PathBuf {
     }
 }
 
+/// The parts an install places directly in the SDK home, by name and kind: the only top-level
+/// entries `install_sources` ever moves into a home or replaces there.
+pub(crate) const PLACEABLE_PARTS: [(&str, Kind); 4] = [
+    (HELP_FILE, Kind::File),
+    (API_SAMPLES, Kind::Dir),
+    (ADVANCED, Kind::Dir),
+    (SAMPLE_PROGRAMS, Kind::Dir),
+];
+
+/// Whether a top-level entry called `name` of kind `kind` is one of the [`PLACEABLE_PARTS`],
+/// ignoring ASCII case.
+pub(crate) fn is_placeable_part(name: &str, kind: Kind) -> bool {
+    PLACEABLE_PARTS.iter().any(|(part, k)| *k == kind && part.eq_ignore_ascii_case(name))
+}
+
 /// Whether `dir` directly holds one of the four placeable parts.
 fn holds_any_part(dir: &Path) -> bool {
-    child(dir, HELP_FILE, Kind::File).is_some()
-        || [API_SAMPLES, ADVANCED, SAMPLE_PROGRAMS]
-            .iter()
-            .any(|name| child(dir, name, Kind::Dir).is_some())
+    PLACEABLE_PARTS.iter().any(|(name, kind)| child(dir, name, *kind).is_some())
 }
 
 /// Whether `dir` directly holds help pages and either a contents (`.hhc`) file or at least one

@@ -413,7 +413,8 @@ pub fn install(
     InstallOutcome { lines, ok: report.is_ok() }
 }
 
-/// One block per source: what it was, what was placed, skipped or why it was refused.
+/// One block per source: what it was, what was placed, skipped or left out (top-level entries
+/// that are not SDK parts, never written into the home), or why it was refused.
 #[must_use]
 pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> Vec<String> {
     let mut lines = Vec::new();
@@ -433,6 +434,9 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> 
                 "  skipped {}: already in the SDK home (use {replace_hint} to replace it)",
                 part.name
             ));
+        }
+        if !source.ignored.is_empty() {
+            lines.push(format!("  Left out (not SDK parts): {}", source.ignored.join(", ")));
         }
         if let Some(err) = &source.error {
             lines.push(format!("  failed: {err}"));

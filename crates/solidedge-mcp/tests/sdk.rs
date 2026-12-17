@@ -414,8 +414,8 @@ fn install_places_skips_replaces_and_refuses() {
     let h = p.sdk().display().to_string();
     let expected = format!(
         "SDK home: {h} (the installation's SDK folder, created now)\n\
-         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed Readme.txt\n  \
-         placed sesdk.chm\n\
+         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed sesdk.chm\n  \
+         Left out (not SDK parts): Readme.txt\n\
          {b}: the sample-programs archive\n  placed Sample_Programs\n\
          Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
          the help file, about a minute).\n",

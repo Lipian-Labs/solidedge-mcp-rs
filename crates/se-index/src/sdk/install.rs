@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Setting up the SDK home from archives, folders or the help file, and choosing a writable home.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::archive::{Checker, classify, open, open_regular, plan, safe_components};
-use super::layout::{HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child, child_any};
+use super::layout::{
+    HELP_FILE, Kind, SAMPLE_PROGRAMS, SDK_DIR, child, child_any, is_placeable_part,
+};
 use super::{
     MAX_ARCHIVE_ENTRIES, MAX_TOTAL_BYTES, SdkError, SourceKind, UnsafeReason, unique_path,
 };
@@ -50,6 +53,10 @@ pub struct SourceReport {
     pub placed: Vec<PlacedPart>,
     /// The parts left out because they were already there.
     pub skipped: Vec<SkippedPart>,
+    /// The top-level entries of the source that are not SDK parts (a readme, a licence file,
+    /// any other file or folder next to the parts), sorted: never written into the home, so a
+    /// same-named entry already there is never replaced.
+    pub ignored: Vec<String>,
     /// Why the source was refused or failed; the home is then as it was before this source
     /// (unless moving a later part failed after earlier parts were placed, which `placed` lists).
     pub error: Option<SdkError>,
@@ -103,10 +110,15 @@ const BACKUP_PREFIX: &str = ".se-mcp-backup";
 
 /// Unpack or copy each source into the SDK home `home`, which is created when missing.
 ///
-/// - The SDK archive or an SDK folder: the contents of its `SDK` folder go into `home`
-///   (`sesdk.chm`, `API_Samples`, `Advanced`, the readme).
+/// - The SDK archive or an SDK folder: the SDK parts in its `SDK` folder go into `home`
+///   (`sesdk.chm`, `API_Samples`, `Advanced`, `Sample_Programs`). Every other top-level entry
+///   (the readme, anything else next to the parts) is left out: it is never unpacked or copied,
+///   so a same-named entry in a home shared with other content is never replaced, and its name
+///   is reported in [`SourceReport::ignored`]. It still counts towards the entry and size caps.
 /// - The sample-programs archive or folder: into `home\Sample_Programs`.
 /// - A compiled help file: to `home\sesdk.chm`.
+///
+/// Only those parts are ever moved into the home or replaced there.
 ///
 /// Each source is first unpacked into a staging folder inside `home` with every entry checked
 /// (no absolute paths, drive prefixes, `..`, links, special files, duplicate or case-colliding
@@ -170,6 +182,7 @@ pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions
             kind,
             placed: Vec::new(),
             skipped: Vec::new(),
+            ignored: Vec::new(),
             error: None,
         };
         let result = classified.and_then(|(kind, folder)| {
@@ -226,6 +239,7 @@ fn locked_out(
             },
             placed: Vec::new(),
             skipped: Vec::new(),
+            ignored: Vec::new(),
             error: Some(SdkError::HomeUnavailable { path: path.to_path_buf() }),
         })
         .collect();
@@ -249,23 +263,23 @@ fn install_one(
     }
     let staging = Staging::create(home)?;
     let dir = staging.dir.clone();
+    let mut parts = PartsFilter::default();
     let filled = match kind {
-        SourceKind::SdkArchive => unpack(source, Some(SDK_DIR), &dir),
-        SourceKind::SampleProgramsArchive => unpack(source, None, &dir.join(SAMPLE_PROGRAMS)),
+        SourceKind::SdkArchive => unpack(source, Some(SDK_DIR), &dir, Some(&mut parts)),
+        SourceKind::SampleProgramsArchive => unpack(source, None, &dir.join(SAMPLE_PROGRAMS), None),
         SourceKind::SdkFolder | SourceKind::SampleProgramsFolder => {
             let from = folder.unwrap_or(source);
-            let to = if *kind == SourceKind::SdkFolder {
-                dir.clone()
-            } else {
-                dir.join(SAMPLE_PROGRAMS)
-            };
-            copy_folder(from, &to, *kind == SourceKind::SdkFolder)
+            let is_sdk = *kind == SourceKind::SdkFolder;
+            let to = if is_sdk { dir.clone() } else { dir.join(SAMPLE_PROGRAMS) };
+            copy_folder(from, &to, is_sdk, is_sdk.then_some(&mut parts))
         }
         SourceKind::HelpFile => copy_help_file(source, &dir.join(HELP_FILE)),
         SourceKind::Unknown { .. } => Ok(()),
     };
-    let result =
-        filled.and_then(|()| move_parts(&dir, home, options, report, &mut |a, b| fs::rename(a, b)));
+    let result = filled.and_then(|()| {
+        report.ignored = parts.ignored.into_iter().collect();
+        move_parts(&dir, home, options, report, &mut |a, b| fs::rename(a, b))
+    });
     staging.finish();
     result
 }
@@ -449,8 +463,33 @@ fn resolve(path: &Path) -> Result<PathBuf, SdkError> {
     Ok(real)
 }
 
-/// Move each top-level item of `staging` into `home` with `mover` (a rename; injected so tests
-/// can make it fail).
+/// The top-level entries of an SDK source that are SDK parts ([`is_placeable_part`]); the names
+/// of the others are collected for [`SourceReport::ignored`].
+#[derive(Debug, Default)]
+struct PartsFilter {
+    ignored: BTreeSet<String>,
+}
+
+impl PartsFilter {
+    /// Whether the entry at `parts` (below the source's `SDK` folder) belongs to an SDK part and
+    /// is written; when not, its top-level name is recorded. The stripped top folder itself
+    /// (no parts) is kept.
+    fn keep(&mut self, parts: &[String], is_dir: bool) -> bool {
+        let Some(top) = parts.first() else {
+            return true;
+        };
+        let kind = if parts.len() == 1 && !is_dir { Kind::File } else { Kind::Dir };
+        if is_placeable_part(top, kind) {
+            return true;
+        }
+        self.ignored.insert(top.clone());
+        false
+    }
+}
+
+/// Move each SDK part at the top level of `staging` into `home` with `mover` (a rename;
+/// injected so tests can make it fail). Anything else there is never moved: it is added to
+/// [`SourceReport::ignored`] (the unpack and copy steps already leave such entries out).
 fn move_parts(
     staging: &Path,
     home: &Path,
@@ -469,6 +508,14 @@ fn move_parts(
             continue;
         }
         let new = staging.join(&name);
+        let is_dir = fs::symlink_metadata(&new).map_err(|e| SdkError::io(&new, e))?.is_dir();
+        if !is_placeable_part(&name, if is_dir { Kind::Dir } else { Kind::File }) {
+            if !report.ignored.contains(&name) {
+                report.ignored.push(name);
+                report.ignored.sort();
+            }
+            continue;
+        }
         let target = home.join(&name);
         match existing(home, &name)? {
             Some(old) if !options.replace => {
@@ -632,13 +679,22 @@ fn archive_read_error(path: &Path, source: io::Error) -> SdkError {
     SdkError::Archive { path: path.to_path_buf(), source: Box::new(source) }
 }
 
-/// Unpack a checked archive into `target`, dropping the leading `strip` folder.
-fn unpack(path: &Path, strip: Option<&str>, target: &Path) -> Result<(), SdkError> {
+/// Unpack a checked archive into `target`, dropping the leading `strip` folder. With `parts`,
+/// only the entries of SDK parts are written (every entry is still checked by [`plan`]).
+fn unpack(
+    path: &Path,
+    strip: Option<&str>,
+    target: &Path,
+    mut parts: Option<&mut PartsFilter>,
+) -> Result<(), SdkError> {
     let mut archive = open(path)?;
     let entries = plan(path, &archive, strip)?;
     ensure_dir(target)?;
     let mut sink = Sink::new(path, target, archive_read_error);
     for entry in entries {
+        if parts.as_deref_mut().is_some_and(|p| !p.keep(&entry.parts, entry.is_dir)) {
+            continue;
+        }
         if entry.is_dir {
             ensure_dirs(target, &entry.parts)?;
             continue;
@@ -672,12 +728,21 @@ struct FolderEntry {
 }
 
 /// Copy a source folder into `target` with the archive rules: links refused, names checked, the
-/// count and size caps applied before copying and again while copying.
-fn copy_folder(source: &Path, target: &Path, top_level: bool) -> Result<(), SdkError> {
+/// count and size caps applied before copying (to the whole folder) and again while copying.
+/// With `parts`, only the entries of SDK parts are copied.
+fn copy_folder(
+    source: &Path,
+    target: &Path,
+    top_level: bool,
+    mut parts: Option<&mut PartsFilter>,
+) -> Result<(), SdkError> {
     let entries = walk_folder(source, top_level)?;
     ensure_dir(target)?;
     let mut sink = Sink::new(source, target, SdkError::io);
     for entry in entries {
+        if parts.as_deref_mut().is_some_and(|p| !p.keep(&entry.parts, entry.is_dir)) {
+            continue;
+        }
         if entry.is_dir {
             ensure_dirs(target, &entry.parts)?;
             continue;
@@ -861,6 +926,7 @@ mod tests {
             kind: SourceKind::HelpFile,
             placed: Vec::new(),
             skipped: Vec::new(),
+            ignored: Vec::new(),
             error: None,
         }
     }
@@ -946,6 +1012,42 @@ mod tests {
             }]
         );
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn only_sdk_parts_are_moved_out_of_staging() {
+        let (home, staging) = setup("parts-only");
+        fs::write(home.join("Readme.txt"), "the home's readme").unwrap();
+        fs::write(staging.join("Readme.txt"), "the source's readme").unwrap();
+        fs::create_dir(staging.join("sesdk.chm.d")).unwrap();
+        let mut report = report();
+        let options = InstallOptions { replace: true };
+        move_parts(&staging, &home, options, &mut report, &mut |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read_to_string(home.join("Readme.txt")).unwrap(), "the home's readme");
+        assert_eq!(fs::read_to_string(home.join("sesdk.chm")).unwrap(), "replacement");
+        assert_eq!(report.ignored, vec!["Readme.txt", "sesdk.chm.d"]);
+        assert_eq!(report.placed.len(), 1);
+        assert_eq!(names(&home), vec![".se-mcp-staging-test", "Readme.txt", "sesdk.chm"]);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_part_name_of_the_wrong_kind_is_left_out() {
+        let mut filter = PartsFilter::default();
+        let parts = |s: &str| s.split('/').map(str::to_owned).collect::<Vec<_>>();
+        assert!(filter.keep(&[], true));
+        assert!(filter.keep(&parts("sesdk.chm"), false));
+        assert!(filter.keep(&parts("api_samples"), true));
+        assert!(filter.keep(&parts("API_Samples/Samples/cs/a.cs"), false));
+        assert!(filter.keep(&parts("Sample_Programs/A/A.sln"), false));
+        // A folder called like the help file, a file called like a part folder: not parts.
+        assert!(!filter.keep(&parts("sesdk.chm/x.txt"), false));
+        assert!(!filter.keep(&parts("Advanced"), false));
+        assert!(!filter.keep(&parts("chm_extract/page.html"), false));
+        assert_eq!(
+            filter.ignored.into_iter().collect::<Vec<_>>(),
+            vec!["Advanced", "chm_extract", "sesdk.chm"]
+        );
     }
 
     #[test]

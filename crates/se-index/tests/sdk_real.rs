@@ -202,12 +202,24 @@ fn real_archives_are_recognised_and_install() {
     let elapsed = started.elapsed();
     for source in &report.sources {
         assert!(source.error.is_none(), "{:?}", source.error);
+        let placed: Vec<&str> = source.placed.iter().map(|p| p.name.as_str()).collect();
         println!(
-            "{:?}: {} parts placed, {} skipped",
+            "{:?}: {} parts placed ({}), {} skipped, left out (not SDK parts): {:?}",
             source.kind,
-            source.placed.len(),
-            source.skipped.len()
+            placed.len(),
+            placed.join(", "),
+            source.skipped.len(),
+            source.ignored
         );
+        // Only SDK parts are ever placed.
+        for name in &placed {
+            assert!(
+                ["sesdk.chm", "API_Samples", "Advanced", "Sample_Programs"]
+                    .iter()
+                    .any(|part| part.eq_ignore_ascii_case(name)),
+                "{name} is not an SDK part"
+            );
+        }
     }
     println!("install of both archives: {elapsed:.2?}");
     let status = SdkHome::inspect(&home);

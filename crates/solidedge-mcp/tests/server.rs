@@ -568,8 +568,8 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
         "SDK home: {u} (the per-user SDK folder)\n\
          The per-user SDK folder is used because no Solid Edge installation was found (pass \
          --install <folder> or set SE_MCP_INSTALL to use its SDK folder).\n\
-         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed Readme.txt\n  \
-         placed sesdk.chm\n\
+         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed sesdk.chm\n  \
+         Left out (not SDK parts): Readme.txt\n\
          {b}: the sample-programs archive\n  placed Sample_Programs\n\
          Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
          the help file, about a minute).\n",

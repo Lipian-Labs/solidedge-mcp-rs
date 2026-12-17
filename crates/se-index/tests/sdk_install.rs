@@ -409,7 +409,7 @@ fn refuses_what_it_does_not_know() {
 // Install
 // ---------------------------------------------------------------------------------------------
 
-const SDK_TREE: [&str; 11] = [
+const SDK_TREE: [&str; 10] = [
     "API_Samples/",
     "API_Samples/Samples/",
     "API_Samples/Samples/cs/",
@@ -420,7 +420,6 @@ const SDK_TREE: [&str; 11] = [
     "API_Samples/Samples/vb/Spin/Spin.vb",
     "Advanced/",
     "Advanced/Notes.txt",
-    "Readme.txt",
 ];
 
 fn sdk_tree_with_chm() -> Vec<&'static str> {
@@ -442,11 +441,10 @@ fn installs_the_sdk_archive_into_an_empty_home() {
     assert!(report.is_ok(), "{report:?}");
     let source = &report.sources[0];
     assert_eq!(source.kind, SourceKind::SdkArchive);
-    assert_eq!(
-        source.placed,
-        placed(&home, &["API_Samples", "Advanced", "Readme.txt", "sesdk.chm"], false)
-    );
+    assert_eq!(source.placed, placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], false));
     assert_eq!(source.skipped, vec![]);
+    // The readme next to the parts is not an SDK part: left out and reported.
+    assert_eq!(source.ignored, vec!["Readme.txt"]);
     let got = tree(&home);
     assert_eq!(names(&got), sdk_tree_with_chm());
     let notes = got.iter().find(|(n, _)| n == "Advanced/Notes.txt").unwrap();
@@ -525,11 +523,9 @@ fn an_existing_part_is_kept_unless_replace_is_asked() {
     assert_eq!(report.sources[0].placed, placed(&home, &["Advanced", "sesdk.chm"], false));
     assert_eq!(
         report.sources[0].skipped,
-        vec![
-            SkippedPart { name: "API_Samples".into(), existing: home.join("api_samples") },
-            SkippedPart { name: "Readme.txt".into(), existing: home.join("Readme.txt") },
-        ]
+        vec![SkippedPart { name: "API_Samples".into(), existing: home.join("api_samples") }]
     );
+    assert_eq!(report.sources[0].ignored, vec!["Readme.txt"]);
     assert_eq!(
         fs::read_to_string(home.join("Readme.txt")).unwrap(),
         "the readme Solid Edge put there"
@@ -540,11 +536,120 @@ fn an_existing_part_is_kept_unless_replace_is_asked() {
     assert!(report.is_ok(), "{report:?}");
     assert_eq!(
         report.sources[0].placed,
-        placed(&home, &["API_Samples", "Advanced", "Readme.txt", "sesdk.chm"], true)
+        placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], true)
     );
     assert_eq!(report.sources[0].skipped, vec![]);
-    assert_eq!(names(&tree(&home)), sdk_tree_with_chm());
-    assert_eq!(fs::read_to_string(home.join("Readme.txt")).unwrap(), "invented readme");
+    assert_eq!(report.sources[0].ignored, vec!["Readme.txt"]);
+    let mut expected = sdk_tree_with_chm();
+    expected.push("Readme.txt");
+    expected.sort_unstable();
+    assert_eq!(names(&tree(&home)), expected);
+    // Replacing never reaches the home's own readme: it is not an SDK part.
+    assert_eq!(
+        fs::read_to_string(home.join("Readme.txt")).unwrap(),
+        "the readme Solid Edge put there"
+    );
+}
+
+/// The entries a home shared with other content holds before an install, named like the
+/// extra top-level entries [`with_extras`] adds to a source, with known bytes.
+fn seed_shared_home(home: &Path) -> Vec<(String, Vec<u8>)> {
+    put(home, "LICENSE.txt", "the home's own licence");
+    put(home, "Tools/run.cmd", "the home's own tool");
+    put(home, "Readme.txt", "the home's own readme");
+    tree(home)
+}
+
+/// An SDK source's entries plus a top-level file and a top-level folder that are not SDK parts.
+fn with_extras() -> Vec<support::Raw> {
+    let mut entries = sdk_entries();
+    entries.push(file("SDK/LICENSE.txt", b"the source's licence"));
+    entries.push(folder("SDK/Tools/"));
+    entries.push(file("SDK/Tools/run.cmd", b"the source's tool"));
+    entries
+}
+
+/// The home's own entries, byte for byte, out of a whole tree.
+fn shared_entries(tree: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+    let ours = ["LICENSE.txt", "Readme.txt", "Tools/", "Tools/run.cmd"];
+    tree.iter().filter(|(n, _)| ours.contains(&n.as_str())).cloned().collect()
+}
+
+#[test]
+fn entries_that_are_not_sdk_parts_are_left_out_of_a_shared_home() {
+    let dir = scratch("install-extras");
+    let archive = write_zip(&dir.join("a.zip"), &with_extras());
+    // The same content as a folder: unpack the archive by hand-written entries into a folder.
+    let folder_source = dir.join("extracted").join("SDK");
+    for (name, data) in [
+        ("sesdk.chm", fake_chm("invented help")),
+        ("Readme.txt", b"invented readme".to_vec()),
+        ("API_Samples/Samples/cs/Spin/Spin.cs", b"class Spin {}".to_vec()),
+        ("API_Samples/Samples/vb/Spin/Spin.vb", b"Module Spin\r\nEnd Module".to_vec()),
+        ("Advanced/Notes.txt", b"invented advanced notes\r\n".to_vec()),
+        ("LICENSE.txt", b"the source's licence".to_vec()),
+        ("Tools/run.cmd", b"the source's tool".to_vec()),
+    ] {
+        let path = folder_source.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+    assert_eq!(identify_source(&folder_source), SourceKind::SdkFolder);
+    for (label, source) in [("archive", archive), ("folder", folder_source)] {
+        for replace in [false, true] {
+            let home = dir.join(format!("home-{label}-{replace}"));
+            let before = seed_shared_home(&home);
+            let report =
+                install_sources(std::slice::from_ref(&source), &home, InstallOptions { replace });
+            assert!(report.is_ok(), "{label} {replace}: {report:?}");
+            let source_report = &report.sources[0];
+            assert_eq!(
+                source_report.placed,
+                placed(&home, &["API_Samples", "Advanced", "sesdk.chm"], false),
+                "{label} {replace}"
+            );
+            assert_eq!(source_report.skipped, vec![], "{label} {replace}");
+            assert_eq!(
+                source_report.ignored,
+                vec!["LICENSE.txt", "Readme.txt", "Tools"],
+                "{label} {replace}"
+            );
+            let after = tree(&home);
+            // The home's own entries are byte-identical; the SDK parts are there.
+            assert_eq!(shared_entries(&after), before, "{label} {replace}");
+            let mut expected = sdk_tree_with_chm();
+            expected.extend(["LICENSE.txt", "Readme.txt", "Tools/", "Tools/run.cmd"]);
+            expected.sort_unstable();
+            assert_eq!(names(&after), expected, "{label} {replace}");
+            // Nothing else was left behind (no staging folder, no backup).
+            let mut top = names_in(&home);
+            top.retain(|n| n != INSTALL_LOCK);
+            assert_eq!(
+                top,
+                vec!["API_Samples", "Advanced", "LICENSE.txt", "Readme.txt", "Tools", "sesdk.chm"],
+                "{label} {replace}"
+            );
+        }
+    }
+}
+
+#[test]
+fn left_out_entries_still_count_towards_the_caps() {
+    let dir = scratch("install-extras-caps");
+    // A top-level folder that is not a part, holding one file over the entry cap.
+    let mut entries = sdk_entries();
+    let mut big = file("SDK/Extra/big.bin", b"x");
+    big.declared = Some(u32::MAX);
+    entries.push(big);
+    let archive = write_zip(&dir.join("a.zip"), &entries);
+    let home = dir.join("home");
+    let err = install_error(&archive, &home);
+    assert!(MAX_ENTRY_BYTES < u64::from(u32::MAX));
+    assert!(
+        matches!(&err, SdkError::EntryTooLarge { entry, .. } if entry == "SDK/Extra/big.bin"),
+        "{err:?}"
+    );
+    assert!(!home.join("API_Samples").exists());
 }
 
 #[test]
@@ -1183,10 +1288,10 @@ fn overlapping_installs_into_one_home_place_a_part_once() {
     let placed: Vec<usize> = reports.iter().map(|r| r.sources[0].placed.len()).collect();
     let skipped: Vec<usize> = reports.iter().map(|r| r.sources[0].skipped.len()).collect();
     assert!(reports.iter().all(InstallReport::is_ok));
-    // One install placed the four parts, the other found them there and skipped them.
+    // One install placed the three parts, the other found them there and skipped them.
     let mut pairs: Vec<(usize, usize)> = placed.into_iter().zip(skipped).collect();
     pairs.sort_unstable();
-    assert_eq!(pairs, [(0, 4), (4, 0)]);
+    assert_eq!(pairs, [(0, 3), (3, 0)]);
     assert!(home.join(INSTALL_LOCK).is_file());
 }
 
@@ -1208,7 +1313,7 @@ fn a_source_refused_before_the_lock_stays_refused() {
     let report = install_sources(&[progs.clone(), archive], &home, InstallOptions::default());
     assert!(matches!(report.sources[0].error, Some(SdkError::Overlap { .. })), "{report:?}");
     assert!(report.sources[0].placed.is_empty());
-    assert_eq!(report.sources[1].placed.len(), 4);
+    assert_eq!(report.sources[1].placed.len(), 3);
     assert!(!home.join("Sample_Programs").exists());
 }
 
@@ -1235,7 +1340,7 @@ fn an_install_that_places_nothing_never_breaks_a_concurrent_one() {
         });
         assert!(!failed.is_ok());
         assert!(placed.is_ok(), "round {round}: {placed:?}");
-        assert_eq!(placed.sources[0].placed.len(), 4, "round {round}");
+        assert_eq!(placed.sources[0].placed.len(), 3, "round {round}");
     }
 }
 
