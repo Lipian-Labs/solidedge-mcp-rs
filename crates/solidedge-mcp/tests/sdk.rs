@@ -874,9 +874,9 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
              The per-user SDK folder is used because {r} is not writable (an installation under \
              Program Files needs administrator rights). That folder already holds part of the \
              SDK, and `index build` looks there first, so it does not find these parts by \
-             itself: run `solidedge-mcp index build --sdk {u}` (or set SE_MCP_SDK to it). To use \
-             the conventional <Solid Edge install>\\SDK instead, run `solidedge-mcp sdk install` \
-             from an elevated (administrator) prompt.\n",
+             itself: run `solidedge-mcp index build --sdk \"{u}\"` (or set SE_MCP_SDK to it). To \
+             use the conventional <Solid Edge install>\\SDK instead, run `solidedge-mcp sdk \
+             install` from an elevated (administrator) prompt.\n",
             r = p.sdk().display()
         )),
         "{}",
@@ -884,8 +884,8 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
     );
     assert!(
         ran.out.ends_with(&format!(
-            "Next step: run `solidedge-mcp index build --sdk {u}` to index the SDK (the first \
-             build decompiles the help file, about a minute).\n"
+            "Next step: run `solidedge-mcp index build --sdk \"{u}\"` to index the SDK (the \
+             first build decompiles the help file, about a minute).\n"
         )),
         "{}",
         ran.out
@@ -903,8 +903,8 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
     assert_eq!(
         *last,
         format!(
-            "Next step: run `solidedge-mcp index build --sdk {}` to index the SDK (the first \
-             build decompiles the help file, about a minute).",
+            "Next step: run `solidedge-mcp index build --sdk \"{}\"` to index the SDK (the \
+             first build decompiles the help file, about a minute).",
             home.display()
         )
     );
@@ -918,4 +918,119 @@ fn a_fallback_install_hidden_by_the_installation_sdk_says_how_to_build() {
     assert!(
         outcome.lines.last().unwrap().starts_with("Next step: run `solidedge-mcp index build` ")
     );
+}
+
+/// Helpers for suggested commands, in a `cfg(test)` module so the test-only lint allowances apply.
+#[cfg(test)]
+mod commands {
+    use super::*;
+
+    /// The arguments of the first backticked `solidedge-mcp ...` command in `line`, split the way
+    /// a shell does: spaces separate arguments except inside double quotes, which are removed.
+    pub(crate) fn suggested_args(line: &str) -> Vec<String> {
+        let command = line.split('`').find(|c| c.starts_with("solidedge-mcp ")).unwrap();
+        let (mut args, mut current, mut quoted) = (Vec::new(), String::new(), false);
+        for c in command.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                ' ' if !quoted => {
+                    if !current.is_empty() {
+                        args.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(c),
+            }
+        }
+        args.push(current);
+        assert_eq!(args.remove(0), "solidedge-mcp");
+        args
+    }
+
+    /// Whether the real parser takes `args` as `index build --sdk <home>`.
+    pub(crate) fn parses_as_build_with(args: &[String], home: &Path) -> bool {
+        let os: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        matches!(
+            solidedge_mcp::cli::parse(os),
+            Ok(solidedge_mcp::cli::Command::Build(b)) if b.sdk.as_deref() == Some(home)
+        )
+    }
+}
+
+use commands::{parses_as_build_with, suggested_args};
+
+#[test]
+fn the_next_step_after_an_install_finds_the_home() {
+    // A scratch path with a space, as under a Windows user name with a space.
+    let p = Place::new("sdk next step");
+    let zip = sdk_archive(&p.dir.join("one.zip"));
+    let tail = "to index the SDK (the first build decompiles the help file, about a minute).\n";
+
+    // 1. Named by --sdk: the flag form, the path quoted.
+    let home = p.dir.join("my home");
+    let ran = run_in(&["sdk", "install", s(&zip), "--sdk", s(&home)], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let h = home.display();
+    assert!(
+        ran.out
+            .ends_with(&format!("Next step: run `solidedge-mcp index build --sdk \"{h}\"` {tail}")),
+        "{}",
+        ran.out
+    );
+    let args = suggested_args(ran.out.lines().last().unwrap());
+    assert_eq!(args, ["index", "build", "--sdk", &h.to_string()]);
+    assert!(parses_as_build_with(&args, &home));
+
+    // 2. Named by SE_MCP_SDK: the bare command only while it stays set, or the flag form.
+    let env_home = p.dir.join("env home");
+    fs::create_dir_all(&env_home).unwrap();
+    let mut vars = p.vars();
+    vars.push(("SE_MCP_SDK", env_home.as_path()));
+    let ran = run_in(&["sdk", "install", s(&zip)], &vars, hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let e = env_home.display();
+    assert!(
+        ran.out.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_SDK still set (or \
+             `solidedge-mcp index build --sdk \"{e}\"`) {tail}"
+        )),
+        "{}",
+        ran.out
+    );
+    let last = ran.out.lines().last().unwrap();
+    let flag = &last[last.find("(or ").unwrap()..];
+    let args = suggested_args(flag);
+    assert!(parses_as_build_with(&args, &env_home));
+
+    // 3. A home the default lookup finds: the bare command.
+    let writable = |_: &Path| true;
+    let hooks_w = Hooks { decompile: &fixture_decompiler, writable: Some(&writable) };
+    let ran = run_in(&["sdk", "install", s(&zip)], &p.vars(), hooks_w);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.ends_with(&format!("Next step: run `solidedge-mcp index build` {tail}")),
+        "{}",
+        ran.out
+    );
+
+    // 4. A fallback hidden by the installation's SDK folder: the flag form, quoted.
+    let q = Place::new("sdk next step shadowed");
+    fs::create_dir_all(q.sdk().join("Advanced")).unwrap();
+    let not_writable = |_: &Path| false;
+    let hooks_n = Hooks { decompile: &fixture_decompiler, writable: Some(&not_writable) };
+    let ran = run_in(&["sdk", "install", s(&zip)], &q.vars(), hooks_n);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let u = q.user_sdk();
+    assert!(u.display().to_string().contains(' '));
+    assert!(
+        ran.out.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build --sdk \"{}\"` {tail}",
+            u.display()
+        )),
+        "{}",
+        ran.out
+    );
+    assert!(parses_as_build_with(&suggested_args(ran.out.lines().last().unwrap()), &u));
+    // The explanation's command too.
+    let why = ran.out.lines().nth(1).unwrap();
+    assert!(parses_as_build_with(&suggested_args(why), &u));
 }

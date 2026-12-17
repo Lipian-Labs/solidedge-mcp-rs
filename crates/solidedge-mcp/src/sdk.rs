@@ -324,8 +324,8 @@ pub fn target_lines(target: &InstallTarget) -> Vec<String> {
                     "The per-user SDK folder is used because {} is not writable (an installation \
                      under Program Files needs administrator rights). That folder already holds \
                      part of the SDK, and `index build` looks there first, so it does not find \
-                     these parts by itself: run `solidedge-mcp index build --sdk {home}` (or set \
-                     SE_MCP_SDK to it). To use the conventional <Solid Edge install>\\SDK \
+                     these parts by itself: run `solidedge-mcp index build --sdk \"{home}\"` \
+                     (or set SE_MCP_SDK to it). To use the conventional <Solid Edge install>\\SDK \
                      instead, run `solidedge-mcp sdk install` from an elevated (administrator) \
                      prompt.",
                     tested.display()
@@ -371,6 +371,24 @@ pub fn shadowed(target: &InstallTarget) -> bool {
     )
 }
 
+/// The `index build` command that finds the target's home, as the next step names it (in
+/// backticks; the path in double quotes so a path with spaces stays one argument): with `--sdk`
+/// when the home was named by `--sdk` or is hidden by the installation's SDK folder
+/// ([`shadowed`]); for a home named by `SE_MCP_SDK`, the bare command only while the variable
+/// stays set, or the flag form; else the bare command, since the default lookup finds the home.
+#[must_use]
+pub fn next_build(target: &InstallTarget) -> String {
+    let with_flag = format!("`solidedge-mcp index build --sdk \"{}\"`", target.home().display());
+    match target {
+        InstallTarget::Explicit { label, .. } if *label == "--sdk" => with_flag,
+        InstallTarget::Explicit { label, .. } => {
+            format!("`solidedge-mcp index build` with {label} still set (or {with_flag})")
+        }
+        InstallTarget::Chosen(_) if shadowed(target) => with_flag,
+        InstallTarget::Chosen(_) => "`solidedge-mcp index build`".to_owned(),
+    }
+}
+
 /// The outcome of [`install`]: the report lines and whether every source was set up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallOutcome {
@@ -391,12 +409,7 @@ pub fn install(
 ) -> InstallOutcome {
     let report = install_sources(sources, target.home(), InstallOptions { replace });
     let mut lines = target_lines(target);
-    let build = if shadowed(target) {
-        format!("solidedge-mcp index build --sdk {}", target.home().display())
-    } else {
-        "solidedge-mcp index build".to_owned()
-    };
-    lines.extend(report_lines(&report, replace_hint, &build));
+    lines.extend(report_lines(&report, replace_hint, &next_build(target)));
     InstallOutcome { lines, ok: report.is_ok() }
 }
 
@@ -436,7 +449,7 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> 
     }
     if placed > 0 {
         lines.push(format!(
-            "Next step: run `{build}` to index the SDK (the first build decompiles the help \
+            "Next step: run {build} to index the SDK (the first build decompiles the help \
              file, about a minute)."
         ));
     } else if failed == 0 && report.home_error.is_none() {

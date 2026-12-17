@@ -851,3 +851,24 @@ async fn the_install_tool_reports_a_home_that_cannot_be_locked() {
     );
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_install_tool_names_the_build_that_finds_an_sdk_mcp_sdk_home() {
+    let dir = scratch("srv install next step");
+    let home = dir.join("my home");
+    std::fs::create_dir_all(&home).unwrap();
+    let settings = SdkSettings { explicit: Some(home.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert!(
+        text.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_SDK still set (or \
+             `solidedge-mcp index build --sdk \"{}\"`) to index the SDK (the first build \
+             decompiles the help file, about a minute).\n",
+            home.display()
+        )),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
+}
