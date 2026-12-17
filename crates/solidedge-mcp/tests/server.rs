@@ -622,6 +622,30 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
         )
     );
     client.cancel().await.unwrap();
+
+    // SE_MCP_INSTALL names an installation whose SDK folder holds only a readme, so the
+    // per-user home is used: the tool names no path of that installation, only the variable.
+    let install = dir.join("install");
+    common::put(&install.join("SDK"), "Readme.txt", b"invented readme");
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        install_from_env: true,
+        user_home: Some(user.clone()),
+    };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    let with_path: Vec<&str> =
+        text.lines().filter(|l| l.contains(dir.to_str().unwrap()) || l.contains(":\\")).collect();
+    assert_eq!(with_path, [format!("SDK home: {} (the per-user SDK folder)", user.display())]);
+    assert!(
+        text.ends_with(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_INSTALL still set to index it \
+             (the first build decompiles the help file, about a minute).\n"
+        ),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
 }
 
 #[tokio::test]

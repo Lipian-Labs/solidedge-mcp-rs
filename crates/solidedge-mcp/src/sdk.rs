@@ -91,27 +91,69 @@ pub enum Selection<'a> {
     },
 }
 
-/// The `index build` command that selects the same SDK home as `selection`, in backticks with
-/// every path in double quotes (so a path with spaces stays one argument): `--sdk "<path>"`
-/// after `--sdk`; after `SE_MCP_SDK`, the bare command only while the variable stays set, or
-/// the flag form; `--install "<root>"` when the default lookup started from `--install`; after
-/// `SE_MCP_INSTALL`, the bare command only while it stays set, or the flag form; else the bare
-/// command. Shared by `sdk install`, `sdk status` and the MCP tools.
+/// A suggested command that must select the same SDK home as the report it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suggested {
+    /// `solidedge-mcp index build`.
+    Build,
+    /// `solidedge-mcp sdk install <archive or folder>...`.
+    Install,
+}
+
+impl Suggested {
+    fn base(self) -> &'static str {
+        match self {
+            Self::Build => "solidedge-mcp index build",
+            Self::Install => "solidedge-mcp sdk install <archive or folder>...",
+        }
+    }
+}
+
+/// `path` in double quotes for a Windows command line, so a path with spaces stays one argument.
+/// Backslashes right before the closing quote are doubled: the Windows argument rules read `\"`
+/// as a literal quote and `\\"` as one backslash and the end of the quotes. Other backslashes
+/// stay as they are.
 #[must_use]
-pub fn build_command(selection: Selection<'_>) -> String {
-    const BUILD: &str = "solidedge-mcp index build";
-    let flagged = |flag: &str, path: &Path| format!("`{BUILD} {flag} \"{}\"`", path.display());
+pub fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
+    let trailing = text.len().saturating_sub(text.trim_end_matches('\\').len());
+    format!("\"{text}{}\"", "\\".repeat(trailing))
+}
+
+/// The `kind` command that selects the same SDK home as `selection`, in backticks with every
+/// path [`quoted`]: `--sdk "<path>"` after `--sdk`; after `SE_MCP_SDK`, the bare command only
+/// while the variable stays set, or the flag form; `--install "<root>"` when the default lookup
+/// started from `--install`; after `SE_MCP_INSTALL`, the bare command only while it stays set,
+/// or (with `show_root`) the flag form; else the bare command. `sdk install` needs a folder, so
+/// a help file named as the home is given as its folder there. Shared by `sdk install`,
+/// `sdk status` and the MCP tools.
+#[must_use]
+pub fn suggested(kind: Suggested, selection: Selection<'_>, show_root: bool) -> String {
+    let base = kind.base();
+    let flagged = |flag: &str, path: &Path| format!("`{base} {flag} {}`", quoted(path));
     match selection {
+        Selection::Named { path, .. } if kind == Suggested::Install && path.is_file() => {
+            flagged("--sdk", path.parent().unwrap_or(path))
+        }
         Selection::Named { path, label: "--sdk" } => flagged("--sdk", path),
         Selection::Named { path, label } => {
-            format!("`{BUILD}` with {label} still set (or {})", flagged("--sdk", path))
+            format!("`{base}` with {label} still set (or {})", flagged("--sdk", path))
         }
         Selection::Lookup { root: Some(root), origin: Origin::Flag } => flagged("--install", root),
-        Selection::Lookup { root: Some(root), origin: Origin::Env } => {
-            format!("`{BUILD}` with {INSTALL_ENV} still set (or {})", flagged("--install", root))
+        Selection::Lookup { root: Some(root), origin: Origin::Env } if show_root => {
+            format!("`{base}` with {INSTALL_ENV} still set (or {})", flagged("--install", root))
         }
-        Selection::Lookup { .. } => format!("`{BUILD}`"),
+        Selection::Lookup { root: Some(_), origin: Origin::Env } => {
+            format!("`{base}` with {INSTALL_ENV} still set")
+        }
+        Selection::Lookup { .. } => format!("`{base}`"),
     }
+}
+
+/// The `index build` command that selects the same SDK home as `selection` ([`suggested`]).
+#[must_use]
+pub fn build_command(selection: Selection<'_>) -> String {
+    suggested(Suggested::Build, selection, true)
 }
 
 /// Where a home came from, in words.
@@ -185,12 +227,17 @@ pub enum Audience {
 #[must_use]
 pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) -> Vec<String> {
     let mut lines = Vec::new();
-    let build = build_command(view.selection(explicit_label));
+    let selection = view.selection(explicit_label);
+    // The tool shows no host path but the home's: an installation root that did not supply the
+    // home (the per-user fallback was used) stays out of its suggestions.
+    let show_root = audience == Audience::Cli
+        || !matches!(view.location, SdkLocation::Found { source: SdkSource::UserFallback, .. });
+    let build = suggested(Suggested::Build, selection, show_root);
+    let install = suggested(Suggested::Install, selection, show_root);
     let install_cmd = match audience {
-        Audience::Cli => "`solidedge-mcp sdk install <archive or folder>...`",
+        Audience::Cli => install,
         Audience::Tool => {
-            "the se_sdk_install tool (needs SE_MCP_MODE=engineer or full) or `solidedge-mcp sdk \
-             install <archive or folder>...`"
+            format!("the se_sdk_install tool (needs SE_MCP_MODE=engineer or full) or {install}")
         }
     };
     match (&view.location, &view.status) {
@@ -257,7 +304,7 @@ pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) ->
             lines.extend(missing_lines_without_home(view.install_root.as_deref()));
             lines.push(format!(
                 "Next step: download the Solid Edge SDK and the sample programs from Siemens (a \
-                 login is needed; this tool never downloads them), then run {install_cmd} with \
+                 login is needed; this tool never downloads them), then run {install_cmd}, naming \
                  the downloaded archives, or extract them into the layout above by hand. Then \
                  run {build}."
             ));
