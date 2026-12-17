@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The optional SDK as the command line and the tools show it: where its home is, which parts
+//! are there, what to do next, and setting it up from the downloads the user points at.
+//!
+//! The finding, inspecting and installing is `se_index::sdk`; this module only words the result,
+//! once for `sdk status` / `sdk install` (full paths) and once for the MCP tools, which show no
+//! path but the SDK home and the part names.
+
+use std::path::{Path, PathBuf};
+
+use se_index::sdk::{
+    HomeChoice, HomeReason, InstallOptions, InstallReport, SdkHome, SdkLocation, SdkPart,
+    SdkSource, SdkStatus, SourceKind, choose_home, choose_home_with, install_sources,
+};
+
+/// How the installation root is shown when it is not known.
+pub const INSTALL_PLACEHOLDER: &str = "<Solid Edge install>";
+
+/// What a lookup found: the location and, when there is a home, what is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkView {
+    /// Where the lookup ended.
+    pub location: SdkLocation,
+    /// The parts in the home, when one was found.
+    pub status: Option<SdkStatus>,
+    /// The installation root, when known.
+    pub install_root: Option<PathBuf>,
+}
+
+impl SdkView {
+    /// Inspect the home `location` found, if any.
+    #[must_use]
+    pub fn new(location: SdkLocation, install_root: Option<PathBuf>) -> Self {
+        let status = location.home().map(SdkHome::inspect);
+        Self { location, status, install_root }
+    }
+}
+
+/// Where a home came from, in words.
+#[must_use]
+pub fn source_words(source: SdkSource, explicit_label: &str) -> String {
+    match source {
+        SdkSource::Explicit => format!("named by {explicit_label}"),
+        SdkSource::InstallRoot => "the installation's SDK folder".to_owned(),
+        SdkSource::UserFallback => "the per-user SDK folder".to_owned(),
+    }
+}
+
+/// The line `SdkStatus::lines` gives for each missing part, pointing at the home in use. When
+/// the home is not called `SDK` (an explicit folder), the same sentence names the home itself,
+/// so the advice never splits the SDK over two folders.
+#[must_use]
+pub fn missing_lines(status: &SdkStatus) -> Vec<String> {
+    let found = status.parts.iter().filter(|p| p.path.is_some()).count();
+    let named_sdk = status.home.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SDK"));
+    match status.home.parent().filter(|p| named_sdk && !p.as_os_str().is_empty()) {
+        Some(root) => status
+            .lines(&root.display().to_string())
+            .into_iter()
+            .skip(found.saturating_add(1))
+            .collect(),
+        None => status
+            .missing()
+            .into_iter()
+            .map(|part| {
+                format!(
+                    "Missing {}, {}; it belongs at {}.",
+                    part.label(),
+                    part.adds(),
+                    status.home.join(part.file_name()).display()
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The missing-part lines when there is no SDK home at all: every part, under
+/// `<install root>\SDK` (or a placeholder when the installation is unknown).
+#[must_use]
+pub fn missing_lines_without_home(install_root: Option<&Path>) -> Vec<String> {
+    let root = install_root.map_or_else(|| PathBuf::from(INSTALL_PLACEHOLDER), Path::to_path_buf);
+    let status = SdkHome::inspect(&root.join("SDK"));
+    let display =
+        install_root.map_or_else(|| INSTALL_PLACEHOLDER.to_owned(), |r| r.display().to_string());
+    status.lines(&display).into_iter().skip(1).collect()
+}
+
+/// The parts the index uses (the help file or extracted help, the API samples, the sample
+/// programs) that are present.
+#[must_use]
+pub fn is_complete(status: &SdkStatus) -> bool {
+    status.missing().is_empty()
+}
+
+/// Who reads the report: the command line (full paths, commands) or an MCP tool (the SDK home
+/// and part names only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// `solidedge-mcp sdk status`.
+    Cli,
+    /// `se_sdk_status`.
+    Tool,
+}
+
+/// The report of `sdk status` and `se_sdk_status`: the home (or the places tried), each part
+/// found or missing, and the next step.
+#[must_use]
+pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) -> Vec<String> {
+    let mut lines = Vec::new();
+    let install_cmd = match audience {
+        Audience::Cli => "`solidedge-mcp sdk install <archive or folder>...`",
+        Audience::Tool => {
+            "the se_sdk_install tool (needs SE_MCP_MODE=engineer or full) or `solidedge-mcp sdk \
+             install <archive or folder>...`"
+        }
+    };
+    match (&view.location, &view.status) {
+        (SdkLocation::Found { source, .. }, Some(status)) => {
+            lines.push(format!(
+                "SDK home: {} ({})",
+                status.home.display(),
+                source_words(*source, explicit_label)
+            ));
+            for part in &status.parts {
+                if let Some(path) = &part.path {
+                    lines.push(match audience {
+                        Audience::Cli => {
+                            format!("Found {}: {}", part.part.label(), path.display())
+                        }
+                        Audience::Tool => {
+                            format!("Found {} ({})", part.part.label(), part.part.file_name())
+                        }
+                    });
+                }
+            }
+            lines.extend(missing_lines(status));
+            let has_help = status.has(SdkPart::HelpFile) || status.has(SdkPart::ExtractedHelp);
+            if is_complete(status) {
+                lines.push(format!(
+                    "Next step: run `solidedge-mcp index build` to index it{}.",
+                    if status.has(SdkPart::HelpFile) {
+                        " (the first build decompiles the help file, about a minute)"
+                    } else {
+                        ""
+                    }
+                ));
+            } else if has_help
+                || status.has(SdkPart::ApiSamples)
+                || status.has(SdkPart::SamplePrograms)
+            {
+                lines.push(format!(
+                    "Next step: add the missing parts with {install_cmd} (the SDK download or the \
+                     sample-programs download), then run `solidedge-mcp index build`. What is \
+                     there is already indexed by `solidedge-mcp index build`."
+                ));
+            } else {
+                lines.push(format!(
+                    "Next step: set the SDK up with {install_cmd}, then run `solidedge-mcp index \
+                     build`."
+                ));
+            }
+        }
+        (location, _) => {
+            lines.push("No SDK home found. The SDK is optional: without it every lookup works from the type libraries, without remarks, examples, guides and samples.".to_owned());
+            if let SdkLocation::NotFound { tried } = location
+                && !tried.is_empty()
+            {
+                let tried: Vec<String> = tried.iter().map(|p| p.display().to_string()).collect();
+                lines.push(format!("Looked in: {}", tried.join(", ")));
+            }
+            lines.extend(missing_lines_without_home(view.install_root.as_deref()));
+            lines.push(format!(
+                "Next step: download the Solid Edge SDK and the sample programs from Siemens (a \
+                 login is needed; this tool never downloads them), then run {install_cmd} with \
+                 the downloaded archives, or extract them into the layout above by hand. Then \
+                 run `solidedge-mcp index build`."
+            ));
+        }
+    }
+    lines
+}
+
+/// Where `sdk install` puts the SDK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallTarget {
+    /// A home the user named (`--sdk` or `SE_MCP_SDK`).
+    Explicit {
+        /// The home.
+        home: PathBuf,
+        /// `--sdk` or `SE_MCP_SDK`.
+        label: &'static str,
+    },
+    /// The home [`choose_home`] picked.
+    Chosen(HomeChoice),
+}
+
+impl InstallTarget {
+    /// The home to install into.
+    #[must_use]
+    pub fn home(&self) -> &Path {
+        match self {
+            Self::Explicit { home, .. } => home,
+            Self::Chosen(choice) => &choice.path,
+        }
+    }
+}
+
+/// The home for a named path: an existing file's folder, a folder holding an `SDK` folder (and
+/// no part itself) that `SDK` folder, else the path as given (created when missing).
+#[must_use]
+pub fn explicit_home(path: &Path) -> PathBuf {
+    SdkHome::inspect(path).home
+}
+
+/// Pick the home: `<install root>\SDK` when writable, else `user_fallback`. `writable` replaces
+/// the real writability probe (for tests).
+#[must_use]
+pub fn choose(
+    install_root: Option<&Path>,
+    user_fallback: &Path,
+    writable: Option<&dyn Fn(&Path) -> bool>,
+) -> HomeChoice {
+    match writable {
+        Some(writable) => choose_home_with(install_root, user_fallback, writable),
+        None => choose_home(install_root, user_fallback),
+    }
+}
+
+fn kind_words(kind: &SourceKind) -> String {
+    match kind {
+        SourceKind::SdkArchive => "the SDK archive".to_owned(),
+        SourceKind::SampleProgramsArchive => "the sample-programs archive".to_owned(),
+        SourceKind::SdkFolder => "an extracted SDK folder".to_owned(),
+        SourceKind::SampleProgramsFolder => "an extracted sample-programs folder".to_owned(),
+        SourceKind::HelpFile => "the SDK help file".to_owned(),
+        SourceKind::Unknown { .. } => "not recognised".to_owned(),
+    }
+}
+
+/// Why the home was picked, in words; the elevation advice when the per-user folder was used
+/// because the installation folder is not writable.
+#[must_use]
+pub fn target_lines(target: &InstallTarget) -> Vec<String> {
+    let home = target.home().display();
+    match target {
+        InstallTarget::Explicit { label, .. } => {
+            vec![format!("SDK home: {home} (named by {label})")]
+        }
+        InstallTarget::Chosen(choice) => match &choice.reason {
+            HomeReason::InstallSdkWritable => {
+                vec![format!("SDK home: {home} (the installation's SDK folder)")]
+            }
+            HomeReason::InstallRootWritable => {
+                vec![format!("SDK home: {home} (the installation's SDK folder, created now)")]
+            }
+            HomeReason::InstallNotWritable { tested } => vec![
+                format!("SDK home: {home} (the per-user SDK folder)"),
+                format!(
+                    "The per-user SDK folder is used because {} is not writable (an installation \
+                     under Program Files needs administrator rights). `index build` finds the SDK \
+                     there too. To use the conventional <Solid Edge install>\\SDK instead, run \
+                     `solidedge-mcp sdk install` from an elevated (administrator) prompt.",
+                    tested.display()
+                ),
+            ],
+            HomeReason::InstallSdkOccupied { path } => vec![
+                format!("SDK home: {home} (the per-user SDK folder)"),
+                format!(
+                    "The per-user SDK folder is used because {} exists but is not a folder.",
+                    path.display()
+                ),
+            ],
+            HomeReason::NoInstallRoot => vec![
+                format!("SDK home: {home} (the per-user SDK folder)"),
+                "The per-user SDK folder is used because no Solid Edge installation was found \
+                 (pass --install <folder> or set SE_MCP_INSTALL to use its SDK folder)."
+                    .to_owned(),
+            ],
+        },
+    }
+}
+
+/// The outcome of [`install`]: the report lines and whether every source was set up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOutcome {
+    /// What to show.
+    pub lines: Vec<String>,
+    /// Every source was set up without an error (parts skipped as present are fine).
+    pub ok: bool,
+}
+
+/// Install `sources` into the target's home and word the result. `replace_hint` is how the user
+/// asks for replacing (`--replace`, or `replace: true` for the tool).
+#[must_use]
+pub fn install(
+    sources: &[PathBuf],
+    target: &InstallTarget,
+    replace: bool,
+    replace_hint: &str,
+) -> InstallOutcome {
+    let report = install_sources(sources, target.home(), InstallOptions { replace });
+    let mut lines = target_lines(target);
+    lines.extend(report_lines(&report, replace_hint));
+    InstallOutcome { lines, ok: report.is_ok() }
+}
+
+/// One block per source: what it was, what was placed, skipped or why it was refused.
+#[must_use]
+pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut placed = 0usize;
+    for source in &report.sources {
+        lines.push(format!("{}: {}", source.source.display(), kind_words(&source.kind)));
+        for part in &source.placed {
+            placed = placed.saturating_add(1);
+            let verb = if part.replaced { "replaced" } else { "placed" };
+            lines.push(format!("  {verb} {}", part.name));
+        }
+        for part in &source.skipped {
+            lines.push(format!(
+                "  skipped {}: already in the SDK home (use {replace_hint} to replace it)",
+                part.name
+            ));
+        }
+        if let Some(err) = &source.error {
+            lines.push(format!("  failed: {err}"));
+        }
+    }
+    let failed = report.sources.iter().filter(|s| s.error.is_some()).count();
+    if failed > 0 {
+        lines.push(format!(
+            "{failed} of {} sources failed; the SDK home keeps what it had for them.",
+            report.sources.len()
+        ));
+    }
+    if placed > 0 {
+        lines.push(
+            "Next step: run `solidedge-mcp index build` to index the SDK (the first build \
+             decompiles the help file, about a minute)."
+                .to_owned(),
+        );
+    } else if failed == 0 {
+        lines.push("Nothing new was placed; the SDK home already had every part.".to_owned());
+    }
+    lines
+}

@@ -210,7 +210,8 @@ CREATE INDEX toc_parent ON toc(parent);
 CREATE INDEX toc_title ON toc(title);
 CREATE INDEX toc_local ON toc(local);
 
--- sample_id: '<cs|vb>/<project>/<relative path>'.
+-- sample_id: '<cs|vb>/<project>/<relative path>' for an API sample,
+-- 'programs/<project>/<relative path>' for a sample program. language: cs, vb, cpp or vb6.
 CREATE TABLE samples (
     id        INTEGER PRIMARY KEY,
     sample_id TEXT NOT NULL UNIQUE COLLATE NOCASE,

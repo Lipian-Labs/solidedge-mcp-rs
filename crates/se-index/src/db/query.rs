@@ -489,7 +489,8 @@ pub struct TocItem {
 /// A sample source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
-    /// `<cs|vb>/<project>/<relative path>`.
+    /// `<cs|vb>/<project>/<relative path>` for an API sample, `programs/<project>/<relative
+    /// path>` for a sample program.
     pub id: String,
     /// The language.
     pub language: SampleLanguage,
@@ -504,7 +505,8 @@ pub struct Sample {
 /// A sample in a listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SampleSummary {
-    /// `<cs|vb>/<project>/<relative path>`.
+    /// `<cs|vb>/<project>/<relative path>` for an API sample, `programs/<project>/<relative
+    /// path>` for a sample program.
     pub id: String,
     /// The language.
     pub language: SampleLanguage,
@@ -1826,7 +1828,8 @@ impl Index {
         Ok(Some(items))
     }
 
-    /// One sample source file by id (`<cs|vb>/<project>/<path>`, case-insensitive).
+    /// One sample source file by id (`<cs|vb>/<project>/<path>` or `programs/<project>/<path>`,
+    /// case-insensitive).
     ///
     /// # Errors
     ///
@@ -1952,7 +1955,7 @@ fn help_param(name: &str, description: &Option<String>) -> ParamInfo {
 }
 
 fn sample_language(tag: &str) -> SampleLanguage {
-    if tag == "vb" { SampleLanguage::VisualBasic } else { SampleLanguage::CSharp }
+    SampleLanguage::from_tag(tag).unwrap_or(SampleLanguage::CSharp)
 }
 
 struct HelpOnlyDoc {

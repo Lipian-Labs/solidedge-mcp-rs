@@ -92,14 +92,21 @@ async fn initialize_announces_the_server_and_its_instructions() {
 }
 
 #[tokio::test]
-async fn tools_list_has_five_read_only_tools_with_schemas() {
+async fn tools_list_has_six_read_only_tools_with_schemas() {
     let client = connect(scratch("srv-list").join("none.db")).await;
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort_unstable();
     assert_eq!(
         names,
-        ["se_api_enum", "se_api_guide", "se_api_member", "se_api_search", "se_api_type"]
+        [
+            "se_api_enum",
+            "se_api_guide",
+            "se_api_member",
+            "se_api_search",
+            "se_api_type",
+            "se_sdk_status"
+        ]
     );
     for tool in &tools {
         assert!(tool.description.as_deref().is_some_and(|d| d.len() > 40), "{}", tool.name);
@@ -316,7 +323,7 @@ async fn a_signatures_only_index_says_help_is_missing() {
         json!({"type": "Gizmo", "member": "Turn", "library": "GizmoLib"}),
     )
     .await;
-    assert!(text.ends_with("(This index has signatures only: descriptions are the type library's one-liners; remarks, examples and guides need the optional SDK help, added with `solidedge-mcp index build --sdk <folder>`.)\n"), "{text}");
+    assert!(text.ends_with("(This index has signatures only: descriptions are the type library's one-liners; remarks, examples and guides need the optional Solid Edge SDK: set it up with `solidedge-mcp sdk install <downloaded archive>...` (se_sdk_status says what is missing), then run `solidedge-mcp index build`.)\n"), "{text}");
     assert_eq!(text.matches("signatures only").count(), 1);
     client.cancel().await.unwrap();
 }
@@ -443,7 +450,7 @@ fn serve_writes_only_protocol_frames_to_stdout() {
             .unwrap_or_else(|| panic!("no response {id}: {collected}"))
     };
     assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "solidedge-mcp");
-    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 6);
     let enum_text = by_id(3)["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(
         enum_text,

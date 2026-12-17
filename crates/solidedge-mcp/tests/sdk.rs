@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The SDK on the command line, run in process with an injected environment, help decompiler and
+//! writability probe: `sdk status` for a full, partial and missing SDK; `index build` finding the
+//! SDK by itself (compiled help, extracted help, samples only, a failed decompile, the per-user
+//! folder, an explicit path that does not exist); `sdk install` placing, skipping, replacing,
+//! refusing and falling back to the per-user folder. Every SDK file is invented and written at
+//! test time; expected text is written by hand.
+
+mod common;
+
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use se_index::sdk::{SdkError, decompile_help_with};
+use solidedge_mcp::cli::{Hooks, run_with};
+use solidedge_mcp::output::Console;
+use solidedge_mcp::paths::FixedEnv;
+
+use common::{
+    fixture_decompiler, fixture_help_into, programs_archive, scratch, sdk_archive, sdk_home,
+    sources,
+};
+
+/// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
+#[cfg(test)]
+mod support {
+    use super::*;
+
+    pub(crate) struct Ran {
+        pub(crate) code: u8,
+        pub(crate) out: String,
+        pub(crate) err: String,
+    }
+
+    /// Run a command line in process with exactly the variables `vars`.
+    pub(crate) fn run_in(args: &[&str], vars: &[(&str, &Path)], hooks: Hooks<'_>) -> Ran {
+        let owned: Vec<(String, String)> =
+            vars.iter().map(|(k, v)| ((*k).to_owned(), v.display().to_string())).collect();
+        let pairs: Vec<(&str, &str)> =
+            owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let env = FixedEnv(&pairs);
+        let mut console = Console::new(Vec::new(), Vec::new());
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let code = run_with(args, &env, &mut console, hooks);
+        let (out, err) = console.into_parts();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().replace("\r\n", "\n");
+        Ran { code, out: text(out), err: text(err) }
+    }
+
+    pub(crate) fn hooks() -> Hooks<'static> {
+        Hooks { decompile: &fixture_decompiler, writable: None }
+    }
+
+    pub(crate) fn s(path: &Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    /// A test folder with an installation root (no SDK yet) and a per-user data folder.
+    pub(crate) struct Place {
+        pub(crate) dir: PathBuf,
+        pub(crate) root: PathBuf,
+        pub(crate) data: PathBuf,
+    }
+
+    impl Place {
+        pub(crate) fn new(name: &str) -> Self {
+            let dir = scratch(name);
+            let root = dir.join("install");
+            let data = dir.join("data");
+            fs::create_dir_all(root.join("Program")).unwrap();
+            fs::create_dir_all(&data).unwrap();
+            Self { dir, root, data }
+        }
+
+        pub(crate) fn sdk(&self) -> PathBuf {
+            self.root.join("SDK")
+        }
+
+        pub(crate) fn user_sdk(&self) -> PathBuf {
+            self.data.join("solidedge-mcp-rs").join("SDK")
+        }
+
+        /// `SE_MCP_INSTALL` and the data folder.
+        pub(crate) fn vars(&self) -> Vec<(&'static str, &Path)> {
+            vec![("SE_MCP_INSTALL", self.root.as_path()), ("LOCALAPPDATA", self.data.as_path())]
+        }
+    }
+
+    pub(crate) const HELP_MISSING: &str = "Missing the SDK help file, which adds the reference \
+        pages, programming guides and table of contents; it belongs at ";
+    pub(crate) const API_MISSING: &str = "Missing the API samples, which add short C# and Visual \
+        Basic samples showing the API in use; it belongs at ";
+    pub(crate) const ADVANCED_MISSING: &str = "Missing the advanced SDK material, which completes \
+        the SDK copy with its advanced material; it belongs at ";
+    pub(crate) const PROGRAMS_MISSING: &str = "Missing the sample programs, which add complete \
+        C#, Visual Basic and C++ sample projects from the separate sample-programs download; it \
+        belongs at ";
+}
+
+use support::*;
+
+#[test]
+fn status_of_a_full_sdk() {
+    let p = Place::new("sdk-status-full");
+    sdk_home(&p.sdk(), true, true, true, true);
+    let ran = run_in(&["sdk", "status", "--install", s(&p.root)], &p.vars()[1..], hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let home = p.sdk();
+    let expected = format!(
+        "SDK home: {h} (the installation's SDK folder)\n\
+         Found the SDK help file: {h}\\sesdk.chm\n\
+         Found the API samples: {h}\\API_Samples\n\
+         Found the advanced SDK material: {h}\\Advanced\n\
+         Found the sample programs: {h}\\Sample_Programs\n\
+         Next step: run `solidedge-mcp index build` to index it (the first build decompiles the \
+         help file, about a minute).\n",
+        h = home.display()
+    );
+    assert_eq!(ran.out, expected);
+    assert!(ran.err.is_empty(), "{}", ran.err);
+}
+
+#[test]
+fn status_of_a_partial_sdk_says_where_each_missing_part_goes() {
+    let p = Place::new("sdk-status-partial");
+    sdk_home(&p.sdk(), false, true, false, false);
+    let ran = run_in(&["sdk", "status"], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let h = p.sdk().display().to_string();
+    let expected = format!(
+        "SDK home: {h} (the installation's SDK folder)\n\
+         Found the API samples: {h}\\API_Samples\n\
+         {HELP_MISSING}{h}\\sesdk.chm.\n\
+         {ADVANCED_MISSING}{h}\\Advanced.\n\
+         {PROGRAMS_MISSING}{h}\\Sample_Programs.\n\
+         Next step: add the missing parts with `solidedge-mcp sdk install <archive or folder>...` \
+         (the SDK download or the sample-programs download), then run `solidedge-mcp index \
+         build`. What is there is already indexed by `solidedge-mcp index build`.\n"
+    );
+    assert_eq!(ran.out, expected);
+}
+
+#[test]
+fn status_without_any_sdk_lists_the_places_tried_and_exits_0() {
+    let p = Place::new("sdk-status-none");
+    let ran = run_in(&["sdk", "status"], &p.vars(), hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let r = p.root.display().to_string();
+    let expected = format!(
+        "No SDK home found. The SDK is optional: without it every lookup works from the type \
+         libraries, without remarks, examples, guides and samples.\n\
+         Looked in: {r}\\SDK, {u}\n\
+         {HELP_MISSING}{r}\\SDK\\sesdk.chm.\n\
+         {API_MISSING}{r}\\SDK\\API_Samples.\n\
+         {ADVANCED_MISSING}{r}\\SDK\\Advanced.\n\
+         {PROGRAMS_MISSING}{r}\\SDK\\Sample_Programs.\n\
+         Next step: download the Solid Edge SDK and the sample programs from Siemens (a login is \
+         needed; this tool never downloads them), then run `solidedge-mcp sdk install <archive \
+         or folder>...` with the downloaded archives, or extract them into the layout above by \
+         hand. Then run `solidedge-mcp index build`.\n",
+        u = p.user_sdk().display()
+    );
+    assert_eq!(ran.out, expected);
+
+    // An explicit path that does not exist is an error, not a report of the fallback.
+    let typo = p.dir.join("typo");
+    let mut vars = p.vars();
+    vars.push(("SE_MCP_SDK", typo.as_path()));
+    let ran = run_in(&["sdk", "status"], &vars, hooks());
+    assert_eq!(ran.code, 1);
+    assert!(ran.out.is_empty(), "{}", ran.out);
+    assert!(
+        ran.err
+            .contains(&format!("the SDK path {} (from SE_MCP_SDK) does not exist", typo.display())),
+        "{}",
+        ran.err
+    );
+}
+
+#[test]
+fn build_finds_the_sdk_under_the_installation_and_decompiles_once() {
+    let p = Place::new("sdk-build-compiled");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), true, true, true, true);
+    let index = p.dir.join("index.db");
+    let calls = Cell::new(0u32);
+    let counting = |chm: &Path, cache: &Path| -> Result<PathBuf, SdkError> {
+        decompile_help_with(chm, cache, |_, out| {
+            calls.set(calls.get() + 1);
+            fixture_help_into(out);
+            Ok(())
+        })
+    };
+    let hooks = Hooks { decompile: &counting, writable: None };
+    let args = ["index", "build", "--idl", s(&src.idl), "--index", s(&index)];
+    let ran = run_in(&args, &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    let h = p.sdk().display().to_string();
+    assert!(out.contains(&format!("SDK home: {h} (the installation's SDK folder)\n")), "{out}");
+    assert!(
+        out.contains(
+            "SDK parts used: sesdk.chm (decompiled into the help cache), API_Samples, \
+             Sample_Programs\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("SDK parts found but not indexed: Advanced\n"), "{out}");
+    assert!(!out.contains("Missing "), "{out}");
+    assert!(out.contains("Help pages read: 10 (skipped 0)\n"), "{out}");
+    assert!(out.contains("Table of contents entries: 6\n"), "{out}");
+    assert!(out.contains("Samples: 2 files (left out 4)\n"), "{out}");
+    assert!(
+        out.contains("Sample programs: 3 files: C# 1, C++ 1, Visual Basic 6 1 (left out 0)\n"),
+        "{out}"
+    );
+    assert!(ran.err.contains("the first run takes about a minute"), "{}", ran.err);
+    assert_eq!(calls.get(), 1);
+    // The cache is in the per-user data folder, next to where the default index lives.
+    let cache = p.data.join("solidedge-mcp-rs").join("help-cache");
+    let cached: Vec<String> = fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| !n.ends_with(".lock"))
+        .collect();
+    assert_eq!(cached.len(), 1, "{cached:?}");
+    assert!(cached[0].starts_with("help-"), "{cached:?}");
+
+    // Again: the cache answers, the decompiler does not run.
+    let ran = run_in(&args, &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.err.contains("using the decompiled help from the cache"), "{}", ran.err);
+    assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+    assert_eq!(calls.get(), 1);
+
+    let ran = run_in(&["index", "stats", "--index", s(&index)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(out.contains("help_source: compiled\n"), "{out}");
+    assert!(out.contains("sdk_parts: sesdk.chm, API_Samples, Sample_Programs\n"), "{out}");
+    assert!(out.contains("sdk_missing: \n"), "{out}");
+    assert!(out.contains(&format!("sdk_home: {h}\n")), "{out}");
+    assert!(out.contains("  samples              5\n"), "{out}");
+    assert!(!out.contains("Missing "), "{out}");
+}
+
+#[test]
+fn a_failed_decompile_still_builds_and_says_why() {
+    let p = Place::new("sdk-build-decompile-fails");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), true, true, false, false);
+    let index = p.dir.join("index.db");
+    let unsupported = |_: &Path, _: &Path| -> Result<PathBuf, SdkError> {
+        Err(SdkError::Unsupported { what: "decompiling the help file with hh.exe" })
+    };
+    let hooks = Hooks { decompile: &unsupported, writable: None };
+    let ran =
+        run_in(&["index", "build", "--idl", s(&src.idl), "--index", s(&index)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(
+        out.contains(
+            "Help pages were not added: decompiling the help file with hh.exe needs Windows. \
+             Decompiling the help file needs Windows; on this system point --sdk at an already \
+             extracted help folder instead.\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("SDK parts used: API_Samples\n"), "{out}");
+    assert!(out.contains("SDK parts found but not indexed: sesdk.chm\n"), "{out}");
+    assert!(out.contains("Help pages read: 0 (skipped 0)\n"), "{out}");
+    assert!(out.contains("Samples: 2 files (left out 4)\n"), "{out}");
+    assert!(index.is_file());
+    let ran = run_in(&["index", "stats", "--index", s(&index)], &p.vars(), hooks);
+    assert!(ran.out.contains("help_failure: Help pages were not added: "), "{}", ran.out);
+
+    // A help file that changed meanwhile: the advice is to run again. With extracted help next
+    // to it, that is used instead.
+    fs::create_dir_all(p.sdk().join("chm_extract")).unwrap();
+    fixture_help_into(&p.sdk().join("chm_extract"));
+    let changed = |chm: &Path, _: &Path| -> Result<PathBuf, SdkError> {
+        Err(SdkError::SourceChanged { path: chm.to_path_buf() })
+    };
+    let hooks = Hooks { decompile: &changed, writable: None };
+    let ran =
+        run_in(&["index", "build", "--idl", s(&src.idl), "--index", s(&index)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(
+        out.contains(
+            "The help file changed while it was read; run `solidedge-mcp index build` again.\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("SDK parts used: chm_extract (extracted help pages), API_Samples\n"),
+        "{out}"
+    );
+    assert!(out.contains("Help pages read: 10 (skipped 0)\n"), "{out}");
+    assert!(ran.err.contains("using the extracted help folder instead"), "{}", ran.err);
+}
+
+#[test]
+fn sample_programs_alone_are_indexed() {
+    let p = Place::new("sdk-build-programs-only");
+    let src = sources(&p.dir);
+    sdk_home(&p.sdk(), false, false, false, true);
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.err.is_empty(), "{}", ran.err);
+    let out = &ran.out;
+    let h = p.sdk().display().to_string();
+    assert!(out.contains("SDK parts used: Sample_Programs\n"), "{out}");
+    assert!(out.contains(&format!("{HELP_MISSING}{h}\\sesdk.chm.\n")), "{out}");
+    assert!(out.contains(&format!("{API_MISSING}{h}\\API_Samples.\n")), "{out}");
+    assert!(out.contains("Help pages read: 0 (skipped 0)\n"), "{out}");
+    assert!(out.contains("Samples: 0 files (left out 0)\n"), "{out}");
+    assert!(
+        out.contains("Sample programs: 3 files: C# 1, C++ 1, Visual Basic 6 1 (left out 0)\n"),
+        "{out}"
+    );
+    assert!(!out.contains("No help was added"), "{out}");
+}
+
+#[test]
+fn the_per_user_folder_is_looked_at_after_the_installation() {
+    let p = Place::new("sdk-build-user");
+    let src = sources(&p.dir);
+    sdk_home(&p.user_sdk(), false, true, false, false);
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let u = p.user_sdk().display().to_string();
+    assert!(ran.out.contains(&format!("SDK home: {u} (the per-user SDK folder)\n")), "{}", ran.out);
+    assert!(ran.out.contains(&format!("{HELP_MISSING}{u}\\sesdk.chm.\n")), "{}", ran.out);
+
+    // An explicit path beats both; one that does not exist fails before anything is written.
+    let typo = p.dir.join("no-such-sdk");
+    let ran = run_in(
+        &[
+            "index",
+            "build",
+            "--idl",
+            s(&src.idl),
+            "--index",
+            s(&p.dir.join("other.db")),
+            "--sdk",
+            s(&typo),
+        ],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 1);
+    assert!(ran.out.is_empty());
+    assert!(
+        ran.err.contains(&format!("the SDK path {} (from --sdk) does not exist", typo.display())),
+        "{}",
+        ran.err
+    );
+    assert!(!p.dir.join("other.db").exists());
+}
+
+#[test]
+fn install_places_skips_replaces_and_refuses() {
+    let p = Place::new("sdk-install");
+    let downloads = p.dir.join("downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let sdk_zip = sdk_archive(&downloads.join("one.zip"));
+    let programs_zip = programs_archive(&downloads.join("two.zip"));
+    let writable = |_: &Path| true;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&writable) };
+    let args = ["sdk", "install", s(&sdk_zip), s(&programs_zip), "--install", s(&p.root)];
+    let vars = &p.vars()[1..];
+    let ran = run_in(&args, vars, hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let h = p.sdk().display().to_string();
+    let expected = format!(
+        "SDK home: {h} (the installation's SDK folder, created now)\n\
+         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed Readme.txt\n  \
+         placed sesdk.chm\n\
+         {b}: the sample-programs archive\n  placed Sample_Programs\n\
+         Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
+         the help file, about a minute).\n",
+        a = sdk_zip.display(),
+        b = programs_zip.display()
+    );
+    assert_eq!(ran.out, expected);
+    assert!(ran.err.contains("checking and unpacking 2 source(s) into"), "{}", ran.err);
+    assert_eq!(fs::read(p.sdk().join("sesdk.chm")).unwrap(), common::fake_chm());
+    assert!(p.sdk().join("Sample_Programs").join("Gamma").join("main.cpp").is_file());
+
+    // The status now finds every part.
+    let ran = run_in(&["sdk", "status", "--install", s(&p.root)], vars, hooks);
+    assert!(ran.out.contains("Found the sample programs: "), "{}", ran.out);
+    assert!(!ran.out.contains("Missing "), "{}", ran.out);
+
+    // Again: everything is there and kept.
+    let ran = run_in(&args, vars, hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.contains(
+            "  skipped sesdk.chm: already in the SDK home (use --replace to replace it)\n"
+        ),
+        "{}",
+        ran.out
+    );
+    assert!(
+        ran.out.ends_with("Nothing new was placed; the SDK home already had every part.\n"),
+        "{}",
+        ran.out
+    );
+
+    // With --replace the parts are replaced.
+    let mut replace = args.to_vec();
+    replace.push("--replace");
+    let ran = run_in(&replace, vars, hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains("  replaced sesdk.chm\n"), "{}", ran.out);
+    assert!(ran.out.contains("  replaced Sample_Programs\n"), "{}", ran.out);
+
+    // Something that is not an SDK download fails the command; the good source still counts.
+    let note = downloads.join("note.txt");
+    fs::write(&note, "invented note").unwrap();
+    let ran = run_in(
+        &["sdk", "install", s(&note), s(&sdk_zip), "--install", s(&p.root), "--replace"],
+        vars,
+        hooks,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.out.contains(&format!("{}: not recognised\n  failed: ", note.display())),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("is not a Solid Edge SDK source"), "{}", ran.out);
+    assert!(ran.out.contains("1 of 2 sources failed;"), "{}", ran.out);
+}
+
+#[test]
+fn install_falls_back_to_the_per_user_folder_and_says_why() {
+    let p = Place::new("sdk-install-fallback");
+    let zip = sdk_archive(&p.dir.join("one.zip"));
+    let not_writable = |_: &Path| false;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&not_writable) };
+    let ran = run_in(&["sdk", "install", s(&zip)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let u = p.user_sdk().display().to_string();
+    assert!(
+        ran.out.starts_with(&format!(
+            "SDK home: {u} (the per-user SDK folder)\n\
+             The per-user SDK folder is used because {r} is not writable (an installation under \
+             Program Files needs administrator rights). `index build` finds the SDK there too. To \
+             use the conventional <Solid Edge install>\\SDK instead, run `solidedge-mcp sdk \
+             install` from an elevated (administrator) prompt.\n",
+            r = p.root.display()
+        )),
+        "{}",
+        ran.out
+    );
+    assert!(p.user_sdk().join("sesdk.chm").is_file());
+    assert!(!p.sdk().exists());
+
+    // `index build` then finds it there.
+    let src = sources(&p.dir);
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains(&format!("SDK home: {u} (the per-user SDK folder)\n")), "{}", ran.out);
+    assert!(ran.out.contains("Samples: 1 files (left out 0)\n"), "{}", ran.out);
+
+    // A home named with --sdk is used as is.
+    let named = p.dir.join("my sdk");
+    let ran = run_in(&["sdk", "install", s(&zip), "--sdk", s(&named)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.starts_with(&format!("SDK home: {} (named by --sdk)\n", named.display())),
+        "{}",
+        ran.out
+    );
+    assert!(named.join("API_Samples").is_dir());
+}

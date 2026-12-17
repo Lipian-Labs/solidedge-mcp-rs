@@ -1031,3 +1031,100 @@ fn signatures_only_index_answers_every_query() {
     assert!(index.list_samples(None).unwrap().is_empty());
     assert!(index.type_by_name("Phantom", None).unwrap().is_empty());
 }
+
+#[test]
+fn sample_programs_are_stored_next_to_the_api_samples() {
+    use se_index::help::{ProgramFile, ProgramLanguage};
+    let dir = scratch("sample-programs");
+    let path = dir.join("index.sqlite");
+    let mut builder = IndexBuilder::create(&path).unwrap();
+    for library in &libraries() {
+        builder.add_library(library).unwrap();
+    }
+    for sample in read_samples(&fixtures().join("help").join("samples")).unwrap().files {
+        builder.add_sample(&sample).unwrap();
+    }
+    let program = |language, project: &str, path: &str, source: &str| ProgramFile {
+        language,
+        project: project.to_owned(),
+        relative_path: path.to_owned(),
+        source: source.to_owned(),
+    };
+    // The same project name as an API sample: kept apart by the id.
+    builder
+        .add_sample_program(&program(
+            ProgramLanguage::CSharp,
+            "Fixture.Spinner",
+            "Main.cs",
+            "class Main {}\n",
+        ))
+        .unwrap();
+    builder
+        .add_sample_program(&program(ProgramLanguage::Cpp, "Gamma", "src/main.cpp", "int x;\n"))
+        .unwrap();
+    builder
+        .add_sample_program(&program(
+            ProgramLanguage::VisualBasic6,
+            "Beta",
+            "Folding.bas",
+            "Sub Fold()\nEnd Sub\n",
+        ))
+        .unwrap();
+    builder.finish().unwrap();
+    let index = Index::open(&path).unwrap();
+
+    let listed: Vec<(String, SampleLanguage)> =
+        index.list_samples(None).unwrap().into_iter().map(|s| (s.id, s.language)).collect();
+    assert_eq!(
+        listed,
+        [
+            ("cs/Fixture.Spinner/Fixture.Spinner/Program.cs".to_owned(), SampleLanguage::CSharp),
+            ("programs/Beta/Folding.bas".to_owned(), SampleLanguage::VisualBasic6),
+            ("programs/Fixture.Spinner/Main.cs".to_owned(), SampleLanguage::CSharp),
+            ("programs/Gamma/src/main.cpp".to_owned(), SampleLanguage::Cpp),
+            (
+                "vb/Fixture.Spinner/Fixture.Spinner/Module1.vb".to_owned(),
+                SampleLanguage::VisualBasic
+            ),
+        ]
+    );
+    assert_eq!(index.list_samples(Some("fixture.spinner")).unwrap().len(), 3);
+    let gamma = index.sample("PROGRAMS/gamma/src/main.cpp").unwrap().unwrap();
+    assert_eq!(gamma.language, SampleLanguage::Cpp);
+    assert_eq!((gamma.project.as_str(), gamma.path.as_str()), ("Gamma", "src/main.cpp"));
+
+    // Searchable as samples, labelled as sample programs.
+    let filters = SearchFilters { library: None, kinds: vec![HitKind::Sample] };
+    let hits = index.search("Folding", &filters, 10, 0).unwrap();
+    let first = &hits.hits[0];
+    assert_eq!(first.qualified_name, "programs/Beta/Folding.bas");
+    assert_eq!(first.summary.as_deref(), Some("Visual Basic 6 sample program, project Beta"));
+    let hits = index.search("Spinner", &filters, 10, 0).unwrap();
+    let summaries: Vec<&str> = hits.hits.iter().filter_map(|h| h.summary.as_deref()).collect();
+    assert!(summaries.contains(&"C# sample, project Fixture.Spinner"), "{summaries:?}");
+    assert!(summaries.contains(&"C# sample program, project Fixture.Spinner"), "{summaries:?}");
+}
+
+#[test]
+fn language_tags_round_trip() {
+    for language in [
+        SampleLanguage::CSharp,
+        SampleLanguage::VisualBasic,
+        SampleLanguage::Cpp,
+        SampleLanguage::VisualBasic6,
+    ] {
+        assert_eq!(SampleLanguage::from_tag(language.tag()), Some(language));
+    }
+    let tags: Vec<&str> = [
+        SampleLanguage::CSharp,
+        SampleLanguage::VisualBasic,
+        SampleLanguage::Cpp,
+        SampleLanguage::VisualBasic6,
+    ]
+    .iter()
+    .map(|l| l.tag())
+    .collect();
+    assert_eq!(tags, ["cs", "vb", "cpp", "vb6"]);
+    assert_eq!(SampleLanguage::from_tag("java"), None);
+    assert_eq!(SCHEMA_VERSION, 2);
+}

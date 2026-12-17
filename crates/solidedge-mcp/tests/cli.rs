@@ -16,14 +16,27 @@ mod support {
     use super::*;
 
     /// Run the binary with `args` and a clean environment for the variables it reads.
+    /// The per-user data folder is a scratch folder, so no real per-user SDK or help cache is
+    /// seen or written.
     pub(crate) fn run(args: &[&str]) -> Output {
+        let data = scratch_data();
         Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
             .args(args)
             .env_remove("SE_MCP_INDEX")
             .env_remove("SE_MCP_INSTALL")
             .env_remove("SE_MCP_SDK")
+            .env_remove("SE_MCP_HELP_CACHE")
+            .env_remove("SE_MCP_MODE")
+            .env("LOCALAPPDATA", &data)
+            .env("XDG_DATA_HOME", &data)
             .output()
             .unwrap()
+    }
+
+    pub(crate) fn scratch_data() -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-cli-data");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     pub(crate) fn text(bytes: &[u8]) -> String {
@@ -64,6 +77,24 @@ fn build_with_help_then_stats() {
     assert!(stdout.contains("Table of contents entries: 6\n"), "{stdout}");
     // Two sources; two AssemblyInfo files, a designer file and a loose file are left out.
     assert!(stdout.contains("Samples: 2 files (left out 4)\n"), "{stdout}");
+    // The SDK: the folder named, the parts used, the parts missing and where they belong.
+    assert!(
+        stdout.contains(&format!("SDK home: {} (named by --sdk)\n", src.sdk.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("SDK parts used: chm_extract (extracted help pages), API_Samples\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "Missing the sample programs, which add complete C#, Visual Basic and C++ sample \
+             projects from the separate sample-programs download; it belongs at {}\\SDK\\Sample_Programs.\n",
+            dir.display()
+        )),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Sample programs:"), "{stdout}");
     assert!(!stdout.contains("No help was added"), "{stdout}");
     assert!(!stdout.contains("reading "), "progress leaked to stdout: {stdout}");
     assert!(stderr.contains("reading gizmo.idl"), "{stderr}");
@@ -74,7 +105,11 @@ fn build_with_help_then_stats() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
-    assert!(stdout.contains("Schema version: 1\n"), "{stdout}");
+    assert!(stdout.contains("Schema version: 2\n"), "{stdout}");
+    assert!(stdout.contains("help_source: extracted\n"), "{stdout}");
+    assert!(stdout.contains("sdk_parts: chm_extract, API_Samples\n"), "{stdout}");
+    assert!(stdout.contains("sdk_missing: Advanced, Sample_Programs\n"), "{stdout}");
+    assert!(stdout.contains("\nMissing the advanced SDK material, which "), "{stdout}");
     assert!(stdout.contains("source_kind: idl\n"), "{stdout}");
     assert!(stdout.contains(&format!("tool_version: {}\n", env!("CARGO_PKG_VERSION"))), "{stdout}");
     assert!(stdout.contains("built_at: 20"), "{stdout}");
@@ -100,6 +135,24 @@ fn build_without_help_says_what_is_missing_and_quiet_is_quiet() {
         ),
         "{stdout}"
     );
+    // With --idl the registry is not asked; only the per-user SDK folder was looked at.
+    let user_sdk = scratch_data().join("solidedge-mcp-rs").join("SDK");
+    assert!(
+        stdout.contains(&format!(
+            "No SDK found (looked in: {}).
+",
+            user_sdk.display()
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Missing the SDK help file, which adds the reference pages, programming guides and \
+             table of contents; it belongs at <Solid Edge install>\\SDK\\sesdk.chm.\n"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains("solidedge-mcp sdk install <downloaded archive>"), "{stdout}");
 
     let out = run(&["index", "stats", "--index", s(&index)]);
     assert_eq!(out.status.code(), Some(0));
@@ -152,7 +205,11 @@ fn bad_sources_fail_with_code_1() {
     let out =
         run(&["index", "build", "--idl", s(&src.idl), "--sdk", s(&missing), "--index", s(&index)]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("help folder"), "{}", text(&out.stderr));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains(&format!("the SDK path {} (from --sdk) does not exist", missing.display())),
+        "{stderr}"
+    );
     assert!(!index.exists());
 }
 
@@ -174,6 +231,10 @@ fn usage_errors_exit_2_on_stderr_only() {
         &["index", "build", "--idl"][..],
         &["index", "stats", "--sdk", "x"][..],
         &["serve", "--quiet"][..],
+        &["sdk"][..],
+        &["sdk", "install"][..],
+        &["sdk", "status", "extra"][..],
+        &["sdk", "status", "--replace"][..],
     ] {
         let out = run(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");

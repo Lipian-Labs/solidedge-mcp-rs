@@ -1,5 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The MCP server: five read-only lookup tools over the local index, on the official `rmcp` SDK.
+//! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
+//! `se_sdk_status` (read-only) and `se_sdk_install` (writes the SDK home; `engineer` and `full`
+//! mode only).
+//!
+//! # Permission mode
+//!
+//! In `readonly` mode (the default, [`crate::mode`]) `se_sdk_install` is removed from the tool
+//! router, so it is neither listed nor callable (a call is "tool not found"). rmcp 3.15's
+//! `ToolRouter::remove_route` does this; `disable_route` would too, but keeps a marker.
+//!
+//! # Blocking work
+//!
+//! rmcp calls a synchronous `#[tool]` function inline on the runtime thread (its
+//! `SyncMethodAdapter` evaluates the function before returning a ready future), and this server
+//! runs a single-threaded runtime, so a long synchronous call would stall every other message.
+//! The lookups take milliseconds and stay synchronous; `se_sdk_install`, which unpacks archives
+//! for several seconds, is async and runs the install on tokio's blocking pool
+//! (`spawn_blocking`).
 //!
 //! # Opening the index
 //!
@@ -18,7 +35,7 @@
 //! explaining how to build it; bad input (an over-long name, nothing to look up) and unreadable
 //! indexes give `isError` results; the server keeps running in every case.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -33,7 +50,10 @@ use se_index::db::{
     DbError, HitKind, Index, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, SearchFilters,
 };
 
+use crate::mode::Mode;
+use crate::paths;
 use crate::render::{self, MAX_RESULT_CHARS, MemberGroup};
+use crate::sdk::{self, Audience, InstallTarget, SdkView};
 
 /// The server name announced in `initialize`.
 pub const SERVER_NAME: &str = "solidedge-mcp";
@@ -41,7 +61,7 @@ pub const SERVER_NAME: &str = "solidedge-mcp";
 /// The instructions announced in `initialize`.
 pub const INSTRUCTIONS: &str = "\
 Look up the Siemens Solid Edge automation (COM) API from a local index built from the user's own \
-installation. All tools are read-only and answer from that index only.
+installation. The se_api_* tools are read-only and answer from that index only.
 How to use them together:
 1. se_api_search first: find types, members, enums, enum values, guide topics and samples by \
 name or words (e.g. \"widget spin\").
@@ -50,7 +70,18 @@ parameters, return type and (when the SDK help was added) remarks and examples, 
 for an enumeration's values or to find which constant has a given name or number.
 3. se_api_guide for how-to topics from the programmer's guide and the sample programs.
 Names are case-insensitive. When a name exists in several libraries, the tool lists them: call \
-again with `library`. Long results are paged: follow the `offset` the result gives.";
+again with `library`. Long results are paged: follow the `offset` the result gives.
+4. se_sdk_status says where the optional Solid Edge SDK is and what is missing (remarks, examples, \
+guides and samples come from it). se_sdk_install (only when the server runs with \
+SE_MCP_MODE=engineer or full) sets it up from archives or folders the user downloaded and names \
+by absolute path; the user then runs `solidedge-mcp index build`.";
+
+/// The most sources one `se_sdk_install` call takes.
+pub const MAX_INSTALL_SOURCES: usize = 16;
+/// The longest source path `se_sdk_install` takes, in bytes.
+pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
+/// The name of the install tool, removed from the router in `readonly` mode.
+pub const INSTALL_TOOL: &str = "se_sdk_install";
 
 /// The longest `value` accepted by `se_api_enum`.
 const MAX_VALUE_BYTES: usize = MAX_NAME_BYTES;
@@ -199,6 +230,45 @@ pub struct GuideArgs {
     pub offset: Option<u32>,
 }
 
+/// Input of `se_sdk_status`: none.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct SdkStatusArgs {}
+
+/// Input of `se_sdk_install`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct SdkInstallArgs {
+    /// Absolute paths the user gave: the downloaded SDK archive and/or sample-programs archive,
+    /// extracted folders of them, or the SDK help file. Only these paths are read.
+    #[schemars(length(min = 1, max = 16))]
+    pub sources: Vec<String>,
+    /// Replace parts already in the SDK home (default: keep them and report them as skipped).
+    pub replace: Option<bool>,
+}
+
+/// Where the SDK tools look and install, resolved when the server starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SdkSettings {
+    /// `SE_MCP_SDK`, when set: looked at first, and the home `se_sdk_install` installs into.
+    pub explicit: Option<PathBuf>,
+    /// The installation root (`SE_MCP_INSTALL` or the registry), when known.
+    pub install_root: Option<PathBuf>,
+    /// The per-user SDK home, when the data folder is known.
+    pub user_home: Option<PathBuf>,
+}
+
+/// How the server is set up.
+#[derive(Debug, Clone)]
+pub struct ServerOptions {
+    /// The index file.
+    pub index: PathBuf,
+    /// The command that builds it, quoted when it is missing.
+    pub build_command: String,
+    /// The permission mode.
+    pub mode: Mode,
+    /// Where the SDK is.
+    pub sdk: SdkSettings,
+}
+
 /// The index file's version, to tell when it was rebuilt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stamp {
@@ -214,6 +284,7 @@ type Answer = Result<String, String>;
 pub struct SolidEdgeServer {
     index: PathBuf,
     build_command: String,
+    sdk: Arc<SdkSettings>,
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
     tool_router: ToolRouter<Self>,
 }
@@ -248,11 +319,33 @@ fn given(text: Option<&String>) -> Option<&str> {
 
 #[tool_router]
 impl SolidEdgeServer {
-    /// A server answering from the index at `index`; `build_command` is the command that builds
-    /// it, quoted to the model when the index is missing.
+    /// A `readonly` server answering from the index at `index`, with no SDK location configured;
+    /// `build_command` is the command that builds it, quoted to the model when the index is
+    /// missing.
     #[must_use]
     pub fn new(index: PathBuf, build_command: String) -> Self {
-        Self { index, build_command, help_cache: Arc::default(), tool_router: Self::tool_router() }
+        Self::with_options(ServerOptions {
+            index,
+            build_command,
+            mode: Mode::ReadOnly,
+            sdk: SdkSettings::default(),
+        })
+    }
+
+    /// A server set up by `options`. In `readonly` mode `se_sdk_install` is not listed.
+    #[must_use]
+    pub fn with_options(options: ServerOptions) -> Self {
+        let mut tool_router = Self::tool_router();
+        if !options.mode.allows_writes() {
+            tool_router.remove_route(INSTALL_TOOL);
+        }
+        Self {
+            index: options.index,
+            build_command: options.build_command,
+            sdk: Arc::new(options.sdk),
+            help_cache: Arc::default(),
+            tool_router,
+        }
     }
 
     /// Open the index and run `f`; the missing-index message when there is none.
@@ -588,6 +681,121 @@ impl SolidEdgeServer {
             "Use `offset` to read on.",
         )
     }
+
+    /// Where the optional Solid Edge SDK is (its home folder), which of its parts are there
+    /// (help file, API samples, advanced material, sample programs) and the next step. The SDK
+    /// adds remarks, examples, guides and samples to the index.
+    #[tool(annotations(
+        title = "Show the Solid Edge SDK status",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub fn se_sdk_status(&self, Parameters(_args): Parameters<SdkStatusArgs>) -> CallToolResult {
+        let settings = &self.sdk;
+        let location = se_index::sdk::SdkHome::locate(
+            settings.explicit.as_deref(),
+            settings.install_root.as_deref(),
+            settings.user_home.as_deref(),
+        );
+        if let se_index::sdk::SdkLocation::ExplicitMissing { path } = &location {
+            return error_result(format!(
+                "SE_MCP_SDK names {}, which does not exist. Fix or unset SE_MCP_SDK in the MCP \
+                 client's configuration.",
+                path.display()
+            ));
+        }
+        let view = SdkView::new(location, settings.install_root.clone());
+        let mut text = sdk::status_lines(&view, paths::SDK_ENV, Audience::Tool).join("\n");
+        text.push('\n');
+        text_result(text, "")
+    }
+
+    /// Set the optional Solid Edge SDK up from downloads the user names: the SDK archive, the
+    /// sample-programs archive, folders extracted from them, or the help file, by absolute path.
+    /// Each is checked by its structure and unpacked into the SDK home; parts already there are
+    /// kept unless `replace` is true. Only reads the given paths, only writes below the SDK
+    /// home, never downloads. Afterwards the user runs `solidedge-mcp index build`.
+    #[tool(annotations(
+        title = "Set up the Solid Edge SDK",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_sdk_install(
+        &self,
+        Parameters(args): Parameters<SdkInstallArgs>,
+    ) -> CallToolResult {
+        let sources = match check_sources(&args.sources) {
+            Ok(sources) => sources,
+            Err(message) => return error_result(message),
+        };
+        let settings = Arc::clone(&self.sdk);
+        let replace = args.replace.unwrap_or(false);
+        let work =
+            tokio::task::spawn_blocking(move || install_for_tool(&settings, &sources, replace));
+        match work.await {
+            Ok(Ok(outcome)) => {
+                let mut text = outcome.lines.join("\n");
+                text.push('\n');
+                if outcome.ok { text_result(text, "") } else { error_result(text) }
+            }
+            Ok(Err(message)) => error_result(message),
+            Err(err) => error_result(format!("The SDK setup stopped unexpectedly: {err}")),
+        }
+    }
+}
+
+/// Check the sources of `se_sdk_install`: one to [`MAX_INSTALL_SOURCES`], each an absolute path
+/// of at most [`MAX_SOURCE_PATH_BYTES`].
+fn check_sources(sources: &[String]) -> Result<Vec<PathBuf>, String> {
+    if sources.is_empty() {
+        return Err(
+            "Give `sources`: the absolute paths of the downloaded archives or folders.".to_owned()
+        );
+    }
+    if sources.len() > MAX_INSTALL_SOURCES {
+        return Err(format!(
+            "{} sources given; at most {MAX_INSTALL_SOURCES} per call.",
+            sources.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(sources.len());
+    for source in sources {
+        check("sources", source, MAX_SOURCE_PATH_BYTES)?;
+        let path = Path::new(source.trim());
+        if !path.is_absolute() {
+            return Err(format!(
+                "\"{source}\" is not an absolute path; give the full path of the download."
+            ));
+        }
+        out.push(path.to_path_buf());
+    }
+    Ok(out)
+}
+
+/// Pick the home and install (runs on the blocking pool).
+fn install_for_tool(
+    settings: &SdkSettings,
+    sources: &[PathBuf],
+    replace: bool,
+) -> Result<sdk::InstallOutcome, String> {
+    let target = match (&settings.explicit, &settings.user_home) {
+        (Some(path), _) => {
+            InstallTarget::Explicit { home: sdk::explicit_home(path), label: paths::SDK_ENV }
+        }
+        (None, Some(user_home)) => {
+            InstallTarget::Chosen(sdk::choose(settings.install_root.as_deref(), user_home, None))
+        }
+        (None, None) => {
+            return Err("No folder is known for the SDK: neither SE_MCP_SDK nor the per-user \
+                        data folder (LOCALAPPDATA) is set for the server."
+                .to_owned());
+        }
+    };
+    Ok(sdk::install(sources, &target, replace, "`replace: true`"))
 }
 
 /// A number as `se_api_enum` accepts it: decimal, `0x` / `&H` hexadecimal, optionally negative.
@@ -626,13 +834,13 @@ impl ServerHandler for SolidEdgeServer {
 /// # Errors
 ///
 /// A message when the runtime cannot start or the protocol start-up fails.
-pub fn serve_stdio(index: PathBuf, build_command: String) -> Result<(), String> {
+pub fn serve_stdio(options: ServerOptions) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(async move {
-        let server = SolidEdgeServer::new(index, build_command);
+        let server = SolidEdgeServer::with_options(options);
         let running = server
             .serve(rmcp::transport::stdio())
             .await

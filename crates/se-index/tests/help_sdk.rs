@@ -13,8 +13,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use se_index::help::{
-    ApiDoc, HelpPage, PageKind, PageOutcome, SampleLanguage, list_pages, read_page, read_samples,
-    read_toc,
+    ApiDoc, HelpPage, PageKind, PageOutcome, list_pages, read_page, read_samples, read_toc,
 };
 
 fn sdk_root() -> PathBuf {
@@ -180,10 +179,7 @@ fn extracts_the_whole_sdk() {
     let mut by_language: BTreeMap<String, usize> = BTreeMap::new();
     let mut projects: BTreeMap<String, HashSet<&str>> = BTreeMap::new();
     for f in &samples.files {
-        let language = match f.language {
-            SampleLanguage::CSharp => "C#",
-            SampleLanguage::VisualBasic => "Visual Basic",
-        };
+        let language = f.language.label();
         *by_language.entry(language.to_owned()).or_default() += 1;
         projects.entry(language.to_owned()).or_default().insert(&f.project);
     }

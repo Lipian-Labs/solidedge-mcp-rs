@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The command line: `index build`, `index stats` and `serve`.
+//! The command line: `index build`, `index stats`, `sdk status`, `sdk install` and `serve`.
 //!
-//! The parser is written by hand: three commands and six options do not need an argument-parsing
-//! crate, and keeping it here keeps every byte of console output under [`crate::output`].
-//! Usage errors exit with code 2, runtime failures with 1.
+//! The parser is written by hand: five commands and eight options do not need an
+//! argument-parsing crate, and keeping it here keeps every byte of console output under
+//! [`crate::output`]. Usage errors exit with code 2, runtime failures with 1.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use se_index::db::{DbError, Index};
+use se_index::sdk::{SdkHome, SdkLocation, decompile_help};
 
-use crate::index_build::{self, BuildPlan, SignatureSource};
+use crate::index_build::{self, BuildPlan, Decompiler, FoundSdk, SdkPlan, SignatureSource};
+use crate::mode::Mode;
 use crate::output::Console;
 use crate::paths::{self, Env, Origin};
+use crate::sdk::{self, Audience, InstallTarget, SdkView};
 
 /// Exit code: success.
 pub const EXIT_OK: u8 = 0;
@@ -31,28 +34,43 @@ pub const USAGE: &str = "\
 solidedge-mcp: MCP server (stdio) for the Solid Edge automation API
 
 Usage:
-  solidedge-mcp index build [--install <folder>] [--sdk <folder>] [--index <file>] [--quiet]
-  solidedge-mcp index build --idl <folder> [--sdk <folder>] [--index <file>] [--quiet]
+  solidedge-mcp index build [--install <folder>] [--sdk <path>] [--index <file>] [--quiet]
+  solidedge-mcp index build --idl <folder> [--sdk <path>] [--index <file>] [--quiet]
   solidedge-mcp index stats [--index <file>]
+  solidedge-mcp sdk status [--sdk <path>] [--install <folder>]
+  solidedge-mcp sdk install <archive or folder>... [--sdk <home>] [--install <folder>] [--replace]
   solidedge-mcp serve [--index <file>]
   solidedge-mcp --help | --version
 
 Commands:
   index build   Build the API index from the type libraries of the Solid Edge installation
-                (Windows), optionally enriched with an extracted SDK help folder.
+                (Windows), with what the optional SDK holds: help pages (its help file is
+                decompiled once, about a minute, then cached), samples and sample programs.
   index stats   Show what the index holds.
+  sdk status    Show where the SDK is, which of its parts are there, and the next step.
+  sdk install   Check the SDK downloads (archives, extracted folders or the help file) and
+                unpack them into the SDK home. Never downloads anything.
   serve         Run the MCP server on stdin/stdout (started by an MCP client).
 
 Options:
   --install <folder>  The Solid Edge installation or its Program folder
                       (default: SE_MCP_INSTALL, else the registry).
-  --sdk <folder>      An extracted help folder (.html pages and the .hhc contents file, or a
-                      folder whose chm_extract child holds them); API_Samples/Samples next to it
-                      is read too (default: SE_MCP_SDK, else none).
+  --sdk <path>        The SDK: its home, a folder holding an SDK folder, the help file, or an
+                      extracted help folder (default: SE_MCP_SDK, else <installation>\\SDK, else
+                      the per-user SDK folder, else none). A path that does not exist is an
+                      error. For sdk install: the home to install into (default: SE_MCP_SDK,
+                      else <installation>\\SDK when writable, else the per-user SDK folder).
   --idl <folder>      Developer option: read signatures from the *.idl files in a folder instead
-                      of the type libraries. Works on every platform.
+                      of the type libraries. Works on every platform. The SDK lookup then uses
+                      SE_MCP_INSTALL but not the registry.
   --index <file>      The index file (default: SE_MCP_INDEX, else the per-user data folder).
+  --replace           sdk install: replace parts already in the SDK home.
   --quiet, -q         No progress on stderr.
+
+Environment:
+  SE_MCP_HELP_CACHE   Where decompiled help is cached (default: next to the default index).
+  SE_MCP_MODE         serve: readonly (default), engineer or full; engineer and full add the
+                      se_sdk_install tool. Any other value means readonly.
 ";
 
 /// What the command line asks for.
@@ -69,6 +87,15 @@ pub enum Command {
         /// `--index`.
         index: Option<PathBuf>,
     },
+    /// `sdk status`.
+    SdkStatus {
+        /// `--sdk`.
+        sdk: Option<PathBuf>,
+        /// `--install`.
+        install: Option<PathBuf>,
+    },
+    /// `sdk install`.
+    SdkInstall(InstallArgs),
     /// `serve`.
     Serve {
         /// `--index`.
@@ -91,6 +118,44 @@ pub struct BuildArgs {
     pub quiet: bool,
 }
 
+/// The arguments of `sdk install`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InstallArgs {
+    /// The archives, folders or help file to set up, in order.
+    pub sources: Vec<PathBuf>,
+    /// `--sdk`: the home to install into.
+    pub sdk: Option<PathBuf>,
+    /// `--install`.
+    pub install: Option<PathBuf>,
+    /// `--replace`.
+    pub replace: bool,
+}
+
+/// What the commands use that tests replace: the help decompiler and the writability probe of
+/// `sdk install`.
+#[derive(Clone, Copy)]
+pub struct Hooks<'a> {
+    /// Decompiles the SDK help file for `index build` ([`decompile_help`] for real).
+    pub decompile: Decompiler<'a>,
+    /// Replaces the probe that tells whether the installation folder is writable; `None` probes
+    /// for real.
+    pub writable: Option<&'a dyn Fn(&Path) -> bool>,
+}
+
+impl fmt::Debug for Hooks<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hooks").field("writable", &self.writable.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl Hooks<'static> {
+    /// The real decompiler and probe.
+    #[must_use]
+    pub fn real() -> Self {
+        Self { decompile: &decompile_help, writable: None }
+    }
+}
+
 /// A command line that cannot be understood.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageError(pub String);
@@ -107,26 +172,32 @@ fn usage(message: impl Into<String>) -> UsageError {
     UsageError(message.into())
 }
 
-/// One option value, or a flag.
+/// One argument: an option with its inline value, or a positional value.
+enum Arg {
+    Option(String, Option<OsString>),
+    Positional(OsString),
+}
+
+/// The arguments after the command.
 struct Options {
     args: std::vec::IntoIter<OsString>,
 }
 
 impl Options {
-    /// The next `(name, inline value)` pair, `None` at the end.
-    fn next(&mut self) -> Option<Result<(String, Option<OsString>), UsageError>> {
+    /// The next argument, `None` at the end.
+    fn next(&mut self) -> Option<Result<Arg, UsageError>> {
         let arg = self.args.next()?;
         let Some(text) = arg.to_str() else {
-            return Some(Err(usage(format!("unexpected argument {}", arg.display()))));
+            return Some(Ok(Arg::Positional(arg)));
         };
-        if !text.starts_with('-') {
-            return Some(Err(usage(format!("unexpected argument '{text}'"))));
+        if !text.starts_with('-') || text == "-" {
+            return Some(Ok(Arg::Positional(arg)));
         }
         Some(Ok(match text.split_once('=') {
             Some((name, value)) if name.starts_with("--") => {
-                (name.to_owned(), Some(OsString::from(value)))
+                Arg::Option(name.to_owned(), Some(OsString::from(value)))
             }
-            _ => (text.to_owned(), None),
+            _ => Arg::Option(text.to_owned(), None),
         }))
     }
 
@@ -151,12 +222,21 @@ fn set_once(slot: &mut Option<PathBuf>, name: &str, value: PathBuf) -> Result<()
     Ok(())
 }
 
+fn set_flag(slot: &mut bool, name: &str) -> Result<(), UsageError> {
+    if *slot {
+        return Err(usage(format!("{name} given twice")));
+    }
+    *slot = true;
+    Ok(())
+}
+
 /// Parse the arguments after the program name.
 ///
 /// # Errors
 ///
 /// [`UsageError`] for a missing or unknown command, an unknown option, a missing value, an
-/// option given twice, or `--idl` together with `--install`.
+/// option given twice, `--idl` together with `--install`, an unexpected argument, or
+/// `sdk install` without a source.
 pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
@@ -173,31 +253,48 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             Some(other) => return Err(usage(format!("unknown index command '{other}'"))),
             None => return Err(usage("missing index command: build or stats")),
         },
+        "sdk" => match args.next().as_deref().and_then(OsStr::to_str) {
+            Some("status") => "status",
+            Some("install") => "install",
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some(other) => return Err(usage(format!("unknown sdk command '{other}'"))),
+            None => return Err(usage("missing sdk command: status or install")),
+        },
         "serve" => "serve",
         other => return Err(usage(format!("unknown command '{other}'"))),
     };
     let mut options = Options { args: args.collect::<Vec<_>>().into_iter() };
     let mut build = BuildArgs::default();
+    let mut install = InstallArgs::default();
     while let Some(next) = options.next() {
-        let (name, inline) = next?;
+        let (name, inline) = match next? {
+            Arg::Positional(value) if command == "install" => {
+                install.sources.push(PathBuf::from(value));
+                continue;
+            }
+            Arg::Positional(value) => {
+                return Err(usage(format!("unexpected argument '{}'", value.display())));
+            }
+            Arg::Option(name, inline) => (name, inline),
+        };
         let takes_value = matches!(name.as_str(), "--index" | "--install" | "--sdk" | "--idl");
         if !takes_value && inline.is_some() {
             return Err(usage(format!("{name} takes no value")));
         }
         match (command, name.as_str()) {
             (_, "-h" | "--help") => return Ok(Command::Help),
-            (_, "--index") => set_once(&mut build.index, &name, options.value(&name, inline)?)?,
-            ("build", "--install") => {
+            ("build" | "stats" | "serve", "--index") => {
+                set_once(&mut build.index, &name, options.value(&name, inline)?)?;
+            }
+            ("build" | "status" | "install", "--install") => {
                 set_once(&mut build.install, &name, options.value(&name, inline)?)?;
             }
-            ("build", "--sdk") => set_once(&mut build.sdk, &name, options.value(&name, inline)?)?,
-            ("build", "--idl") => set_once(&mut build.idl, &name, options.value(&name, inline)?)?,
-            ("build", "--quiet" | "-q") => {
-                if build.quiet {
-                    return Err(usage(format!("{name} given twice")));
-                }
-                build.quiet = true;
+            ("build" | "status" | "install", "--sdk") => {
+                set_once(&mut build.sdk, &name, options.value(&name, inline)?)?;
             }
+            ("build", "--idl") => set_once(&mut build.idl, &name, options.value(&name, inline)?)?,
+            ("build", "--quiet" | "-q") => set_flag(&mut build.quiet, &name)?,
+            ("install", "--replace") => set_flag(&mut install.replace, &name)?,
             _ => return Err(usage(format!("unknown option '{name}' for {command}"))),
         }
     }
@@ -209,15 +306,37 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             Ok(Command::Build(build))
         }
         "stats" => Ok(Command::Stats { index: build.index }),
+        "status" => Ok(Command::SdkStatus { sdk: build.sdk, install: build.install }),
+        "install" => {
+            if install.sources.is_empty() {
+                return Err(usage(
+                    "sdk install needs at least one downloaded archive, extracted folder or help \
+                     file",
+                ));
+            }
+            install.sdk = build.sdk;
+            install.install = build.install;
+            Ok(Command::SdkInstall(install))
+        }
         _ => Ok(Command::Serve { index: build.index }),
     }
 }
 
-/// Parse and run one command line. Returns the exit code.
+/// Parse and run one command line with the real [`Hooks`]. Returns the exit code.
 pub fn run<O: Write, E: Write>(
     args: Vec<OsString>,
     env: &dyn Env,
     console: &mut Console<O, E>,
+) -> u8 {
+    run_with(args, env, console, Hooks::real())
+}
+
+/// [`run`] with the decompiler and the writability probe injected.
+pub fn run_with<O: Write, E: Write>(
+    args: Vec<OsString>,
+    env: &dyn Env,
+    console: &mut Console<O, E>,
+    hooks: Hooks<'_>,
 ) -> u8 {
     let command = match parse(args) {
         Ok(command) => command,
@@ -236,8 +355,12 @@ pub fn run<O: Write, E: Write>(
             console.out(&format!("{PROGRAM} {}", env!("CARGO_PKG_VERSION")));
             EXIT_OK
         }
-        Command::Build(args) => run_build(&args, env, console),
+        Command::Build(args) => run_build(&args, env, console, hooks.decompile),
         Command::Stats { index } => run_stats(index, env, console),
+        Command::SdkStatus { sdk, install } => {
+            run_sdk_status(sdk.as_deref(), install.as_deref(), env, console)
+        }
+        Command::SdkInstall(args) => run_sdk_install(&args, env, console, hooks.writable),
         Command::Serve { index } => run_serve(index, env, console),
     };
     console.flush();
@@ -263,6 +386,7 @@ fn run_build<O: Write, E: Write>(
     args: &BuildArgs,
     env: &dyn Env,
     console: &mut Console<O, E>,
+    decompile: Decompiler<'_>,
 ) -> u8 {
     let plan = match plan_build(args, env) {
         Ok(plan) => plan,
@@ -274,7 +398,7 @@ fn run_build<O: Write, E: Write>(
             console.err(line);
         }
     };
-    let result = index_build::build(&plan, &mut progress);
+    let result = index_build::build_with(&plan, &mut progress, decompile);
     match result {
         Ok(summary) => {
             for line in index_build::report_lines(&summary) {
@@ -290,26 +414,102 @@ fn run_build<O: Write, E: Write>(
     }
 }
 
+/// How an explicit SDK path was named, for messages.
+fn explicit_label(flag: Option<&Path>) -> &'static str {
+    if flag.is_some() { "--sdk" } else { paths::SDK_ENV }
+}
+
 /// Resolve every source of a build; a message for the user on failure.
 fn plan_build(args: &BuildArgs, env: &dyn Env) -> Result<BuildPlan, String> {
     let (index, _) = paths::index_path(args.index.as_deref(), env).map_err(|e| e.to_string())?;
-    let signatures = match &args.idl {
-        Some(dir) => SignatureSource::Idl { dir: dir.clone() },
+    let (signatures, install_root) = match &args.idl {
+        Some(dir) => {
+            (SignatureSource::Idl { dir: dir.clone() }, paths::sdk_install_root(None, env, false))
+        }
         None => {
-            let program = match paths::named_install(args.install.as_deref(), env) {
-                Some((path, _)) => paths::program_dir(&path).map_err(|e| e.to_string())?,
+            let (program, root) = match paths::named_install(args.install.as_deref(), env) {
+                Some((path, _)) => (
+                    paths::program_dir(&path).map_err(|e| e.to_string())?,
+                    Some(paths::install_root(&path)),
+                ),
                 None => {
-                    registry_install().ok_or_else(|| paths::PathError::NoInstall.to_string())?
+                    let program = registry_install()
+                        .ok_or_else(|| paths::PathError::NoInstall.to_string())?;
+                    let root = program.parent().map(Path::to_path_buf);
+                    (program, root)
                 }
             };
-            SignatureSource::TypeLibraries { program }
+            (SignatureSource::TypeLibraries { program }, root)
         }
     };
-    let help = match paths::named_sdk(args.sdk.as_deref(), env) {
-        Some((path, _)) => Some(paths::find_help(&path).map_err(|e| e.to_string())?),
-        None => None,
+    let location = paths::locate_sdk(args.sdk.as_deref(), env, install_root.as_deref())
+        .map_err(|e| e.to_string())?;
+    let found = match location {
+        SdkLocation::Found { home, source } => {
+            FoundSdk::Home { status: SdkHome::inspect(&home), source }
+        }
+        SdkLocation::NotFound { tried } => FoundSdk::None { tried },
+        SdkLocation::ExplicitMissing { path } => {
+            return Err(paths::PathError::SdkNotFound { path, origin: Origin::Flag }.to_string());
+        }
     };
-    Ok(BuildPlan { index, signatures, help })
+    let sdk = SdkPlan {
+        found,
+        help_cache: paths::help_cache_dir(env).ok(),
+        install_root,
+        explicit_label: explicit_label(args.sdk.as_deref()),
+    };
+    Ok(BuildPlan { index, signatures, sdk })
+}
+
+fn run_sdk_status<O: Write, E: Write>(
+    sdk_flag: Option<&Path>,
+    install: Option<&Path>,
+    env: &dyn Env,
+    console: &mut Console<O, E>,
+) -> u8 {
+    let root = paths::sdk_install_root(install, env, true);
+    let location = match paths::locate_sdk(sdk_flag, env, root.as_deref()) {
+        Ok(location) => location,
+        Err(err) => return fail(console, &err.to_string()),
+    };
+    let view = SdkView::new(location, root);
+    for line in sdk::status_lines(&view, explicit_label(sdk_flag), Audience::Cli) {
+        console.out(&line);
+    }
+    EXIT_OK
+}
+
+fn run_sdk_install<O: Write, E: Write>(
+    args: &InstallArgs,
+    env: &dyn Env,
+    console: &mut Console<O, E>,
+    writable: Option<&dyn Fn(&Path) -> bool>,
+) -> u8 {
+    let target = match paths::named_sdk(args.sdk.as_deref(), env) {
+        Some((path, _)) => InstallTarget::Explicit {
+            home: sdk::explicit_home(&path),
+            label: explicit_label(args.sdk.as_deref()),
+        },
+        None => {
+            let fallback = match paths::user_sdk_home(env) {
+                Ok(path) => path,
+                Err(err) => return fail(console, &err.to_string()),
+            };
+            let root = paths::sdk_install_root(args.install.as_deref(), env, true);
+            InstallTarget::Chosen(sdk::choose(root.as_deref(), &fallback, writable))
+        }
+    };
+    console.err(&format!(
+        "checking and unpacking {} source(s) into {}",
+        args.sources.len(),
+        target.home().display()
+    ));
+    let outcome = sdk::install(&args.sources, &target, args.replace, "--replace");
+    for line in &outcome.lines {
+        console.out(line);
+    }
+    if outcome.ok { EXIT_OK } else { EXIT_FAILURE }
 }
 
 /// The installation the registry knows (Windows only).
@@ -366,7 +566,23 @@ fn run_serve<O: Write, E: Write>(
         Ok(found) => found,
         Err(err) => return fail(console, &err.to_string()),
     };
-    match crate::server::serve_stdio(path.clone(), build_command(&path, origin)) {
+    let (mode, warning) = Mode::from_env(env);
+    if let Some(warning) = warning {
+        console.err(&format!("{PROGRAM}: {warning}"));
+    }
+    let root = paths::sdk_install_root(None, env, true);
+    let sdk = crate::server::SdkSettings {
+        explicit: paths::named_sdk(None, env).map(|(path, _)| path),
+        install_root: root,
+        user_home: paths::user_sdk_home(env).ok(),
+    };
+    let options = crate::server::ServerOptions {
+        index: path.clone(),
+        build_command: build_command(&path, origin),
+        mode,
+        sdk,
+    };
+    match crate::server::serve_stdio(options) {
         Ok(()) => EXIT_OK,
         Err(err) => fail(console, &err),
     }

@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use se_index::db::SAMPLE_PROGRAMS_PREFIX;
 use se_index::db::{
     Access, ClassInterface, CodeSample, Direction, EnumInfo, EnumValueHit, EnumValueInfo, HitKind,
     MemberDetail, MemberKind, MemberSummary, ParamInfo, Sample, SampleSummary, SearchHit,
@@ -390,8 +391,9 @@ pub fn type_info(
 
 /// The one line said when the whole index has no help.
 pub const NO_HELP_LINE: &str = "(This index has signatures only: descriptions are the type \
-    library's one-liners; remarks, examples and guides need the optional SDK help, added with \
-    `solidedge-mcp index build --sdk <folder>`.)";
+    library's one-liners; remarks, examples and guides need the optional Solid Edge SDK: set it \
+    up with `solidedge-mcp sdk install <downloaded archive>...` (se_sdk_status says what is \
+    missing), then run `solidedge-mcp index build`.)";
 
 fn direction_label(d: Direction) -> &'static str {
     match d {
@@ -679,6 +681,8 @@ fn language_tag(language: SampleLanguage) -> &'static str {
     match language {
         SampleLanguage::CSharp => "csharp",
         SampleLanguage::VisualBasic => "vbnet",
+        SampleLanguage::Cpp => "cpp",
+        SampleLanguage::VisualBasic6 => "vb",
     }
 }
 
@@ -721,20 +725,46 @@ pub fn sample_list(heading: &str, files: &[SampleSummary], offset: usize, limit:
     out
 }
 
-/// The sample projects, one line each with their file count.
+/// The sample projects, one line each with their file count: the API samples per project and
+/// language, then the sample programs per project with their languages.
 #[must_use]
 pub fn sample_projects(files: &[SampleSummary]) -> String {
-    let mut projects: Vec<(String, usize)> = Vec::new();
-    for f in files {
-        let label = format!("{} ({})", f.project, language_tag(f.language));
-        match projects.last_mut() {
-            Some((last, n)) if *last == label => *n = n.saturating_add(1),
-            _ => projects.push((label, 1)),
+    let (programs, api): (Vec<&SampleSummary>, Vec<&SampleSummary>) =
+        files.iter().partition(|f| f.id.starts_with(SAMPLE_PROGRAMS_PREFIX));
+    let mut out = String::new();
+    if !api.is_empty() {
+        let mut projects: Vec<(String, usize)> = Vec::new();
+        for f in &api {
+            let label = format!("{} ({})", f.project, language_tag(f.language));
+            match projects.last_mut() {
+                Some((last, n)) if *last == label => *n = n.saturating_add(1),
+                _ => projects.push((label, 1)),
+            }
+        }
+        let _ = writeln!(out, "Sample projects ({}):", projects.len());
+        for (label, n) in &projects {
+            let _ = writeln!(out, "- {label}: {n} files");
         }
     }
-    let mut out = format!("Sample projects ({}):\n", projects.len());
-    for (label, n) in &projects {
-        let _ = writeln!(out, "- {label}: {n} files");
+    if !programs.is_empty() {
+        // Ids are ordered by project, so a project's files are consecutive.
+        let mut projects: Vec<(&str, Vec<&'static str>, usize)> = Vec::new();
+        for f in &programs {
+            let tag = language_tag(f.language);
+            match projects.last_mut() {
+                Some((project, tags, n)) if project.eq_ignore_ascii_case(&f.project) => {
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                    *n = n.saturating_add(1);
+                }
+                _ => projects.push((f.project.as_str(), vec![tag], 1)),
+            }
+        }
+        let _ = writeln!(out, "Sample programs ({} projects):", projects.len());
+        for (project, tags, n) in &projects {
+            let _ = writeln!(out, "- {project} ({}): {n} files", tags.join(", "));
+        }
     }
     out.push_str("List a project's files with `sample` set to the project name.\n");
     out
@@ -754,8 +784,9 @@ pub fn missing_index(build_command: &str) -> String {
 pub const NO_GUIDE: &str = "Guides and samples are not in this index: they come from the \
     optional Solid Edge SDK, which this index was built without. Signatures and one-line \
     descriptions work (se_api_search, se_api_type, se_api_member, se_api_enum). To add guides, \
-    remarks, examples and samples, extract the SDK help and rebuild with \
-    `solidedge-mcp index build --sdk <folder>`.";
+    remarks, examples and samples, set the SDK up with `solidedge-mcp sdk install <downloaded \
+    archive>...` (se_sdk_status says what is missing; se_sdk_install does it in engineer mode), \
+    then run `solidedge-mcp index build`.";
 
 #[cfg(test)]
 mod tests {
@@ -1145,6 +1176,27 @@ mod tests {
         assert_eq!(
             sample_projects(&files),
             "Sample projects (2):\n- Fixture.Spinner (csharp): 1 files\n- Fixture.Spinner (vbnet): 1 files\n\
+             List a project's files with `sample` set to the project name.\n"
+        );
+        let mut with_programs = files.clone();
+        for (path, language) in [
+            ("Alpha/a.cpp", SampleLanguage::Cpp),
+            ("Alpha/b.h", SampleLanguage::Cpp),
+            ("Alpha/c.cs", SampleLanguage::CSharp),
+            ("Beta/m.bas", SampleLanguage::VisualBasic6),
+        ] {
+            with_programs.push(SampleSummary {
+                id: format!("programs/{path}"),
+                language,
+                project: path.split('/').next().unwrap().to_owned(),
+                path: path.split('/').nth(1).unwrap().to_owned(),
+                lines: 1,
+            });
+        }
+        assert_eq!(
+            sample_projects(&with_programs),
+            "Sample projects (2):\n- Fixture.Spinner (csharp): 1 files\n- Fixture.Spinner (vbnet): 1 files\n\
+             Sample programs (2 projects):\n- Alpha (cpp, csharp): 3 files\n- Beta (vb): 1 files\n\
              List a project's files with `sample` set to the project name.\n"
         );
         let s = Sample {
