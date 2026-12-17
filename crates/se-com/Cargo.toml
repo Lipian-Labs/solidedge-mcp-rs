@@ -23,12 +23,13 @@ se-index = { path = "../se-index" }
 # signature needs `Win32_Security`), its message loop and the dialog probe's window queries
 # (`Win32_UI_WindowsAndMessaging`, and `Win32_UI_Input_KeyboardAndMouse` for `IsWindowEnabled`),
 # and its message filter (`IMessageFilter` lives under `Win32_Media_Audio`, its `HTASK` under
-# `Win32_Media`).
+# `Win32_Media`); `GetDriveTypeW` for `volume` (`Win32_Storage_FileSystem`).
 windows = { version = "0.101.0", features = [
   "Win32_Foundation",
   "Win32_Media",
   "Win32_Media_Audio",
   "Win32_Security",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_System_Registry",
