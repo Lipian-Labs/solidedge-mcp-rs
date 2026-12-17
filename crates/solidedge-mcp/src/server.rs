@@ -3,7 +3,8 @@
 //! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
 //! mode only), and nine read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
 //! `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
-//! and `se_features`.
+//! and `se_features`. `se_links` (read-only) reads the links between files on disk through
+//! Design Manager; `se_links_repoint` changes them (`full` mode only).
 //!
 //! # Permission mode
 //!
@@ -94,7 +95,11 @@ its bill of materials (one row per file, quantities multiplied down the levels);
 active document unless `document` names another, and change nothing.
 8. se_selection shows what is selected in a document, and se_features the feature list of a part \
 or sheet metal document in tree order with its flags; both read the active document unless \
-`document` names another, and change nothing.";
+`document` names another, and change nothing.
+9. se_links shows the links between Solid Edge files on disk (file by absolute path, `folder` to \
+mark links that lead outside it), read through Design Manager without opening anything in Solid \
+Edge; it changes nothing. se_links_repoint (only with SE_MCP_MODE=full) points links at other \
+files; it is a dry run unless `apply` is true.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -113,6 +118,10 @@ pub const MODELING_TOOLS: [&str; 8] = [
     "se_view",
     "se_variable_set",
 ];
+
+/// The tool that changes links between files on disk, removed from the router unless the mode
+/// is `full`.
+pub const LINKS_REPOINT_TOOL: &str = "se_links_repoint";
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
 /// maximum.
@@ -489,6 +498,7 @@ impl SolidEdgeServer {
             for name in MODELING_TOOLS {
                 tool_router.remove_route(name);
             }
+            tool_router.remove_route(LINKS_REPOINT_TOOL);
         }
         Self {
             index: options.index,
@@ -1541,6 +1551,49 @@ impl SolidEdgeServer {
             })
             .await;
         live_result(answer)
+    }
+
+    /// The links between Solid Edge files on disk, read through Design Manager without opening
+    /// anything in Solid Edge: `file` (the absolute path of an .asm, .par, .psm, .dft or .pwd
+    /// file), `depth` levels (default 1, at most 10), at most `limit` files (default 500, at
+    /// most 2000). Each link with its status (found, NOT FOUND, status N), links that lead
+    /// outside `folder` when it is given, files already shown marked "(shown above)", totals.
+    /// Watch for the trap: in a copied assembly, a link that still leads to the original's
+    /// folder opens the ORIGINAL file. Changes nothing.
+    #[tool(annotations(
+        title = "Show the links between Solid Edge files",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_links(
+        &self,
+        Parameters(args): Parameters<live::links::LinksArgs>,
+    ) -> CallToolResult {
+        live_result(self.run_live(move |b| live::links::answer(b, &args)).await)
+    }
+
+    /// Point direct links of `file` at other files, through Design Manager: `changes` (1 to
+    /// 200) of `from` (the link as se_links shows it: full path, or unique file name) and `to`
+    /// (an existing file with the same extension). `file` and every `to` must lie inside
+    /// `folder` (absolute, not a drive root, not on a network drive); `file` must be writable
+    /// and not open anywhere. Everything is checked before the first write; without `apply:
+    /// true` it is a dry run that writes nothing. A change is written into the file at once
+    /// and cannot be undone by Solid Edge; each is re-read, and the answer gives the changes
+    /// that point the links back. `full` mode only.
+    #[tool(annotations(
+        title = "Repoint links between Solid Edge files",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_links_repoint(
+        &self,
+        Parameters(args): Parameters<live::links::RepointArgs>,
+    ) -> CallToolResult {
+        live_result(self.run_live(move |b| live::links::repoint_answer(b, &args)).await)
     }
 }
 

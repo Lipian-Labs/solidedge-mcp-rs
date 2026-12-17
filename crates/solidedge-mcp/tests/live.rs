@@ -372,6 +372,7 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
             "se_document",
             "se_documents",
             "se_features",
+            "se_links",
             "se_occurrences",
             "se_properties",
             "se_selection",
@@ -383,6 +384,7 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         }
         if mode == Mode::Full {
             expected.extend(MODELING_TOOLS);
+            expected.push("se_links_repoint");
         }
         expected.sort_unstable();
         assert_eq!(names, expected, "{mode:?}");
@@ -396,6 +398,7 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
             "se_bom",
             "se_selection",
             "se_features",
+            "se_links",
         ] {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             assert!(tool.description.as_deref().is_some_and(|d| d.len() > 40), "{name}");
@@ -830,7 +833,7 @@ async fn a_slow_backend_call_does_not_stall_the_server() {
         .unwrap()
         .unwrap();
     // The server answers other requests meanwhile.
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 15);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 16);
     let search = ok(&client, "se_api_search", json!({"query": "Widget"})).await;
     assert!(search.contains("has not been built yet"), "{search}");
     // Another live call waits for its turn (live calls run one at a time) ...
@@ -951,7 +954,7 @@ fn serve_warns_about_a_bad_timeout_and_lists_every_read_only_tool() {
     let output = child.wait_with_output().unwrap();
     let line = collected.lines().find(|l| l.contains("\"id\":2")).unwrap();
     let frame: Value = serde_json::from_str(line).unwrap();
-    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 15);
+    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 16);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr

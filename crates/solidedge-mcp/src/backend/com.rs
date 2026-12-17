@@ -44,6 +44,9 @@
 //! The members `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
 //! and `se_features` read are listed in the `properties`, `variables`, `occurrences`,
 //! `selection` and `features` submodules.
+//!
+//! `se_links` and `se_links_repoint` do not use this session: they reach Design Manager through
+//! a session of their own per call (the `links` submodule).
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -399,6 +402,14 @@ impl Backend for ComBackend {
 
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
+    }
+
+    fn links(&self, request: &LinksRequest) -> Result<LinkTree, BackendError> {
+        links::read_links(self.timeout, request)
+    }
+
+    fn links_repoint(&self, spec: &RepointSpec) -> Result<RepointDone, BackendError> {
+        links::repoint(self.timeout, spec)
     }
 }
 
@@ -935,6 +946,7 @@ mod tests;
 
 mod document;
 mod features;
+mod links;
 mod modeling;
 mod occurrences;
 mod properties;
@@ -951,3 +963,4 @@ use super::{
     DocumentRead, DocumentRef, FeatureList, Page, PropertySetList, Selection, SetLookup,
     VariableQuery, VariableTable,
 };
+use super::{LinkTree, LinksRequest, RepointDone, RepointSpec};

@@ -30,6 +30,7 @@ pub mod constraints;
 mod document_ref;
 pub mod features;
 pub mod formula;
+pub mod links;
 pub mod modeling;
 pub mod occurrences;
 pub mod properties;
@@ -41,6 +42,7 @@ pub use document_ref::DocumentRef;
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
+pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
     NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
@@ -627,6 +629,32 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::sketch`]; [`ErrorKind::Failed`] also when the view or the fit is refused
     /// or the saved file is missing, too large or not a PNG file.
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError>;
+
+    /// The links between Solid Edge files on disk below `request.file`, read through Design
+    /// Manager without opening anything in Solid Edge: depth first, at most `request.depth`
+    /// levels, `request.max_files` files and `request.max_time`, each file walked once.
+    /// Changes nothing on disk. The default answers that this backend cannot read links.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`]; [`ErrorKind::Unsupported`] when Design Manager is not installed.
+    fn links(&self, _request: &LinksRequest) -> Result<LinkTree, BackendError> {
+        Err(BackendError::Unsupported { what: "reading links between files".to_owned() })
+    }
+
+    /// Repoint the direct links of `spec.file` as `spec.changes` say, through Design Manager,
+    /// after matching them to the file's links; with `spec.apply` false only the plan. Each
+    /// change is written into the file at once (there is no undo) and re-read; the first that
+    /// fails stops the rest. The paths of `spec` were checked before. The default answers that
+    /// this backend cannot change links.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::links`]. A refusal of the changes, or a change that failed partway, is not
+    /// an error: it is in [`RepointDone::outcome`].
+    fn links_repoint(&self, _spec: &RepointSpec) -> Result<RepointDone, BackendError> {
+        Err(BackendError::Unsupported { what: "changing links between files".to_owned() })
+    }
 }
 
 #[cfg(test)]
