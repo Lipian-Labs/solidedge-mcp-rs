@@ -19,8 +19,10 @@
 //! running is [`AutomationError::NotRunning`]. The attach step sits behind the [`Connector`] trait
 //! so tests can hand the worker another root object. When a call reports that the server is gone
 //! (the `HRESULT`s listed under errors), every handle is dropped, the session is marked
-//! disconnected, the call fails with [`AutomationError::Disconnected`], and the next request that
-//! needs the root attaches again under a new epoch.
+//! disconnected, the call fails with [`AutomationError::Disconnected`], and only
+//! [`Session::attach`] or the next request on [`Target::Root`] attaches again, under a new epoch.
+//! [`Session::status`] never attaches, and a request on a handle from before the disconnect is
+//! [`AutomationError::StaleHandle`] without attaching: callers get their child handles again.
 //!
 //! # Calls
 //!
