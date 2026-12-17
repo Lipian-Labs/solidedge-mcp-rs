@@ -61,7 +61,7 @@ use super::connect::{ActiveObject, Connector};
 use super::error::{Access, AutomationError, StartCause};
 use super::filter::{CallScope, FilterRegistration, MessageFilter, RetryPolicy};
 use super::handles::{DEFAULT_MAX_HANDLES, HandleTable};
-use super::invoke::{self, MAX_ARGUMENTS};
+use super::invoke::{self, MAX_ARGUMENTS, RootProbe};
 use super::value::{Handle, Value};
 use super::variant::{self, Budget, Raw};
 use super::window::{self, DialogState, MainWindow};
@@ -153,6 +153,14 @@ pub enum Target {
 impl From<Handle> for Target {
     fn from(handle: Handle) -> Self {
         Self::Object(handle)
+    }
+}
+
+/// The handle a request addresses, `None` for the root.
+fn handle_of(target: Target) -> Option<Handle> {
+    match target {
+        Target::Root => None,
+        Target::Object(handle) => Some(handle),
     }
 }
 
@@ -366,12 +374,60 @@ impl Worker {
         self.state.set_window(MainWindow::NotAttached);
     }
 
-    /// Notes a disconnect in `result` before passing it on.
-    fn watch<T>(&mut self, result: Result<T, AutomationError>) -> Result<T, AutomationError> {
-        if matches!(result, Err(AutomationError::Disconnected { .. })) {
-            self.disconnect();
+    /// Notes a disconnect in `result` before passing it on: a full disconnect when the request
+    /// was on the root, otherwise the rule of [`Worker::object_gone`], releasing `gone` when the
+    /// root still answers.
+    fn watch<T>(
+        &mut self,
+        target: Target,
+        gone: Option<Handle>,
+        result: Result<T, AutomationError>,
+    ) -> Result<T, AutomationError> {
+        match result {
+            Err(AutomationError::Disconnected { member, hresult }) => match target {
+                Target::Root => {
+                    self.disconnect();
+                    Err(AutomationError::Disconnected { member, hresult })
+                }
+                Target::Object(_) => Err(self.object_gone(gone, member, hresult)),
+            },
+            other => other,
         }
-        result
+    }
+
+    /// A server-gone `HRESULT` from a request on an object handle: it may mean only that one
+    /// object went away. Probes the root once ([`invoke::probe_root`]), inside this request (its
+    /// deadline and the message filter's call scope apply). When the root answers, or refuses as
+    /// busy, releases `gone` (when given) and keeps everything else: [`AutomationError::ObjectGone`].
+    /// When the root is gone, fails any other way, or there is none: a full disconnect, with the
+    /// original error.
+    ///
+    /// A busy refusal counts as alive: only a running server's message filter refuses, so the
+    /// server is there. Treating it as a disconnect would drop every live handle on a merely busy
+    /// server; treating it as `ObjectGone` releases only the handle that already reported its
+    /// object gone, and a handle never names another object (epochs and generations), so no
+    /// handle can end up pointing at a wrong object either way. If the server did die, the next
+    /// call on the root or on another handle finds out and disconnects fully.
+    fn object_gone(
+        &mut self,
+        gone: Option<Handle>,
+        member: String,
+        hresult: i32,
+    ) -> AutomationError {
+        let probe = self.root.as_ref().map(invoke::probe_root);
+        match probe {
+            Some(RootProbe::Alive | RootProbe::Busy) => {
+                if let Some(handle) = gone {
+                    // Stale from here on; released while the caller still waits with its timeout.
+                    drop(self.table.remove(handle));
+                }
+                AutomationError::ObjectGone { member, hresult }
+            }
+            Some(RootProbe::Gone | RootProbe::Failed) | None => {
+                self.disconnect();
+                AutomationError::Disconnected { member, hresult }
+            }
+        }
     }
 
     fn member(
@@ -402,15 +458,19 @@ impl Worker {
         let sent = args.len().saturating_add(usize::from(value.is_some()));
         let outcome = invoke::dispid(&disp, name, access, sent)
             .and_then(|id| invoke::invoke(&disp, id, name, access, built, value));
-        let result = self.watch(outcome)?;
+        drop(disp);
+        // On a handle, the handle itself reported its object gone.
+        let result = self.watch(target, handle_of(target), outcome)?;
         let raw = variant::from_variant(
             result.get(),
             &mut Budget::new(),
             &format!("the result of {name}"),
         );
         drop(result);
-        // A disconnect can show up while converting (an `IUnknown` asked for `IDispatch`).
-        let raw = self.watch(raw)?;
+        // A disconnect can show up while converting (an `IUnknown` asked for `IDispatch`). Then
+        // the object that went away is one the call returned, which has no handle yet: on a
+        // handle target the target answered, so it stays live.
+        let raw = self.watch(target, None, raw)?;
         // Check the room before claiming: a result that does not fit is released here, while the
         // caller still waits with its timeout (a `Release` may stall in the server).
         let objects = variant::object_count(&raw);
@@ -879,7 +939,8 @@ impl Session {
         self.submit("type_name", move |worker, _| {
             let disp = worker.target(target)?;
             let name = invoke::type_name(&disp);
-            worker.watch(name)
+            drop(disp);
+            worker.watch(target, handle_of(target), name)
         })
     }
 

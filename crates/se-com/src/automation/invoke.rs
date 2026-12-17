@@ -77,6 +77,40 @@ pub(crate) fn is_server_busy(hr: HRESULT) -> bool {
     hr == RPC_E_CALL_REJECTED || hr == RPC_E_SERVERCALL_RETRYLATER
 }
 
+/// What the root object answered to [`probe_root`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RootProbe {
+    /// It answered: the server lives.
+    Alive,
+    /// It refused the probe as busy ([`is_server_busy`]): the server lives (only a running
+    /// server's message filter refuses), but it would not say more within the request's budget.
+    Busy,
+    /// It failed with a server-gone `HRESULT` ([`is_disconnect`]): the server is gone.
+    Gone,
+    /// It failed any other way.
+    Failed,
+}
+
+/// Asks the root object whether it is still there, with `IDispatch::GetTypeInfoCount`.
+///
+/// Why this call: it exists on every `IDispatch`, so it needs no knowledge of the server's
+/// members; it only returns a count and changes nothing; and on a proxy it is not answered
+/// locally (unlike `AddRef`, `Release` and a repeated `QueryInterface`, which the proxy caches) but
+/// goes to the server as a real call, through the server's message filter. The tests
+/// `the_root_probe_crosses_the_apartment` (a refusing server counts the probe) and
+/// `the_root_probe_fails_on_a_disconnected_root` (a cut-off root fails it with a server-gone
+/// code) show both. It runs on the worker inside the request, so the worker's message filter
+/// retries a busy refusal only within the request's own retry budget.
+pub(crate) fn probe_root(root: &IDispatch) -> RootProbe {
+    // SAFETY: `root` is a live interface owned by the caller; the call only returns a count.
+    match unsafe { root.GetTypeInfoCount() } {
+        Ok(_) => RootProbe::Alive,
+        Err(e) if is_disconnect(e.code()) => RootProbe::Gone,
+        Err(e) if is_server_busy(e.code()) => RootProbe::Busy,
+        Err(_) => RootProbe::Failed,
+    }
+}
+
 /// Cuts a name for an error message.
 fn shown(name: &str) -> String {
     name.chars().take(MAX_NAME_LEN).collect()

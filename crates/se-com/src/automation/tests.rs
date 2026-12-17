@@ -19,14 +19,15 @@
 
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_TYPEMISMATCH,
-    DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_CALL_REJECTED, RPC_E_DISCONNECTED,
+    CO_E_OBJNOTCONNECTED, DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND,
+    DISP_E_TYPEMISMATCH, DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_CALL_REJECTED,
+    RPC_E_DISCONNECTED, RPC_E_SERVERCALL_RETRYLATER,
 };
 use windows::Win32::Media::Audio::{IMessageFilter, IMessageFilter_Impl};
 use windows::Win32::Media::HTASK;
@@ -98,6 +99,17 @@ struct Counters {
     connects: AtomicUsize,
     id_calls: AtomicUsize,
     next_id: AtomicI64,
+    /// How many times a root probe answered `GetTypeInfoCount`: the worker's root probe.
+    root_probes: AtomicUsize,
+    /// The whole server is gone (`Disconnect` sets it, the next connect clears it): every probe
+    /// fails `GetTypeInfoCount` with `RPC_E_DISCONNECTED`.
+    server_gone: AtomicBool,
+    /// When not 0, the `HRESULT` a root probe's `GetTypeInfoCount` fails with.
+    root_answer: AtomicI32,
+    /// When set, the children's `GetTypeInfoCount` fails with `RPC_E_DISCONNECTED`.
+    children_gone: AtomicBool,
+    /// When not 0, the `HRESULT` `Vanish` fails with; `RPC_E_DISCONNECTED` otherwise.
+    vanish_code: AtomicI32,
 }
 
 impl Counters {
@@ -123,7 +135,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 14] = [
+const MEMBERS: [(&str, i32); 15] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -138,6 +150,7 @@ const MEMBERS: [(&str, i32); 14] = [
     ("Hook", 12),
     ("MismatchNoArg", 13),
     ("hWnd", 14),
+    ("Vanish", 15),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -155,6 +168,8 @@ struct Probe {
     hook: Option<Hook>,
     /// What `hWnd` returns; without it the member is not found.
     hwnd: Option<isize>,
+    /// Made by the session's connector: the root object.
+    root: bool,
 }
 
 impl Probe {
@@ -171,7 +186,21 @@ impl Probe {
     ) -> IDispatch {
         counters.created.fetch_add(1, Ordering::SeqCst);
         let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
-        Probe { id, counters: Arc::clone(counters), gate, slow_release, hook, hwnd }.into()
+        let counters = Arc::clone(counters);
+        Probe { id, counters, gate, slow_release, hook, hwnd, root: false }.into()
+    }
+
+    /// A root object, as the session's connector makes it.
+    fn root(
+        counters: &Arc<Counters>,
+        gate: Option<Arc<Gate>>,
+        hook: Option<Hook>,
+        hwnd: Option<isize>,
+    ) -> IDispatch {
+        counters.created.fetch_add(1, Ordering::SeqCst);
+        let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
+        let counters = Arc::clone(counters);
+        Probe { id, counters, gate, slow_release: None, hook, hwnd, root: true }.into()
     }
 }
 
@@ -209,6 +238,20 @@ unsafe extern "system" fn deferred_fill(info: *mut EXCEPINFO) -> HRESULT {
 
 impl IDispatch_Impl for Probe_Impl {
     fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        let counters = &self.counters;
+        if self.root {
+            counters.root_probes.fetch_add(1, Ordering::SeqCst);
+        }
+        if counters.server_gone.load(Ordering::SeqCst) {
+            return Err(RPC_E_DISCONNECTED.into());
+        }
+        let answer = counters.root_answer.load(Ordering::SeqCst);
+        if self.root && answer != 0 {
+            return Err(HRESULT(answer).into());
+        }
+        if !self.root && counters.children_gone.load(Ordering::SeqCst) {
+            return Err(RPC_E_DISCONNECTED.into());
+        }
         Ok(0)
     }
 
@@ -258,14 +301,25 @@ impl IDispatch_Impl for Probe_Impl {
                 self.counters.id_calls.fetch_add(1, Ordering::SeqCst);
                 set(plain_variant(&Value::Int(self.id)));
             }
-            2 if want_get => set(object_variant(Probe::dispatch(&self.counters, None))),
+            // Children carry the parent's hook, so a conversion can fail on a handle target.
+            2 if want_get => set(object_variant(Probe::build(
+                &self.counters,
+                None,
+                None,
+                self.hook.clone(),
+                None,
+            ))),
             3 => {
                 let gate = self.gate.as_ref().unwrap();
                 gate.entered.lock().unwrap().send(()).unwrap();
                 let _ = gate.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
                 set(object_variant(Probe::dispatch(&self.counters, None)));
             }
-            4 => return Err(RPC_E_DISCONNECTED.into()),
+            // The whole server goes: the root probe fails too, until the next connect.
+            4 => {
+                self.counters.server_gone.store(true, Ordering::SeqCst);
+                return Err(RPC_E_DISCONNECTED.into());
+            }
             5 if flags == DISPATCH_METHOD => {
                 if params.cArgs == 0 {
                     return Err(DISP_E_BADPARAMCOUNT.into());
@@ -340,6 +394,12 @@ impl IDispatch_Impl for Probe_Impl {
                 Some(hwnd) => set(plain_variant(&Value::Int(hwnd as i64))),
                 None => return Err(DISP_E_MEMBERNOTFOUND.into()),
             },
+            // Only this object goes; the server (and its root) stays.
+            15 => {
+                let code = self.counters.vanish_code.load(Ordering::SeqCst);
+                let code = if code == 0 { RPC_E_DISCONNECTED } else { HRESULT(code) };
+                return Err(code.into());
+            }
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
         Ok(())
@@ -377,7 +437,8 @@ fn probe_session_full(
     Session::start(
         move || {
             counters.connects.fetch_add(1, Ordering::SeqCst);
-            Ok(Probe::build(&counters, gate.clone(), None, hook.clone(), hwnd))
+            counters.server_gone.store(false, Ordering::SeqCst);
+            Ok(Probe::root(&counters, gate.clone(), hook.clone(), hwnd))
         },
         options,
     )
@@ -1665,4 +1726,441 @@ fn a_root_without_a_usable_window_leaves_the_state_unknown() {
             "{raw}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// One object gone while the server lives (issue #39)
+
+/// A child that reports a server-gone `HRESULT` while the root still answers: only that handle
+/// goes, with `ObjectGone`; the root, the other handles and the epoch stay. Every code of the
+/// disconnect list takes this path.
+#[test]
+fn a_child_that_went_away_is_object_gone_and_the_rest_stays() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let b = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    assert_eq!(counters.live(), 3);
+    assert_eq!(session.status().unwrap().live_handles, 2);
+    let err = session.call(a.into(), "Vanish", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Vanish" && *hresult == RPC_E_DISCONNECTED.0),
+        "{err:?}"
+    );
+    assert_eq!(err.hresult(), Some(RPC_E_DISCONNECTED.0));
+    assert!(!err.is_unresponsive());
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1, "one probe of the root");
+    assert_eq!(counters.live(), 2, "root and b; a was released");
+    assert!(matches!(
+        session.get(a.into(), "Id", &[]),
+        Err(AutomationError::StaleHandle { handle }) if handle == a
+    ));
+    assert!(session.get(b.into(), "Id", &[]).is_ok());
+    assert!(session.get(Target::Root, "Id", &[]).is_ok());
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!(after.epoch, before.epoch);
+    assert_eq!(after.live_handles, 1);
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 1, "no reattach");
+    // Every server-gone code of the list, on a fresh child each time.
+    for hr in invoke::DISCONNECT_HRESULTS {
+        counters.vanish_code.store(hr.0, Ordering::SeqCst);
+        let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+        let err = session.get(child.into(), "Vanish", &[]).unwrap_err();
+        assert!(
+            matches!(err, AutomationError::ObjectGone { hresult, .. } if hresult == hr.0),
+            "{hr:?}: {err:?}"
+        );
+        assert!(session.get(child.into(), "Id", &[]).is_err());
+    }
+    assert_eq!(counters.live(), 2);
+    assert_eq!(session.status().unwrap(), after);
+}
+
+/// The root probe fails with a server-gone code: a full disconnect, as before.
+#[test]
+fn a_child_gone_with_a_dead_root_disconnects_fully() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let b = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    counters.root_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    let err = session.call(a.into(), "Vanish", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::Disconnected { member, hresult } if member == "Vanish" && *hresult == RPC_E_DISCONNECTED.0),
+        "{err:?}"
+    );
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.live(), 0, "root and both children released");
+    let status = session.status().unwrap();
+    assert!(!status.connected);
+    assert_eq!(status.live_handles, 0);
+    for h in [a, b] {
+        assert!(matches!(
+            session.get(h.into(), "Id", &[]),
+            Err(AutomationError::StaleHandle { .. })
+        ));
+    }
+    counters.root_answer.store(0, Ordering::SeqCst);
+    let again = session.attach().unwrap();
+    assert!(again.connected);
+    assert_ne!(again.epoch, before.epoch);
+    assert_eq!(again.live_handles, 0);
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 2);
+}
+
+/// The root probe fails some other way: a full disconnect too, keeping the original error (the
+/// child's member and `HRESULT`), not the probe's.
+#[test]
+fn a_root_probe_that_fails_otherwise_disconnects_with_the_original_cause() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    counters.root_answer.store(E_FAIL.0, Ordering::SeqCst);
+    counters.vanish_code.store(CO_E_OBJNOTCONNECTED.0, Ordering::SeqCst);
+    let err = session.call(a.into(), "Vanish", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::Disconnected { member, hresult } if member == "Vanish" && *hresult == CO_E_OBJNOTCONNECTED.0),
+        "{err:?}"
+    );
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.live(), 0);
+    assert_eq!(session.status().unwrap().live_handles, 0);
+    assert!(!session.status().unwrap().connected);
+}
+
+/// The root refuses the probe as busy: the server is there, so `ObjectGone`, and no live handle
+/// is dropped.
+#[test]
+fn a_busy_root_probe_is_object_gone() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let b = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    for (busy, gone) in [(RPC_E_CALL_REJECTED, a), (RPC_E_SERVERCALL_RETRYLATER, b)] {
+        counters.root_answer.store(busy.0, Ordering::SeqCst);
+        let err = session.call(gone.into(), "Vanish", &[]).unwrap_err();
+        assert!(
+            matches!(err, AutomationError::ObjectGone { hresult, .. } if hresult == RPC_E_DISCONNECTED.0),
+            "{busy:?}: {err:?}"
+        );
+    }
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 2);
+    assert_eq!(counters.live(), 1, "only the root");
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 0));
+    counters.root_answer.store(0, Ordering::SeqCst);
+    assert!(session.get(Target::Root, "Id", &[]).is_ok());
+}
+
+/// A server-gone code from a call on the root is a full disconnect without any probe.
+#[test]
+fn a_disconnect_on_the_root_makes_no_probe() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.call(Target::Root, "Vanish", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 0, "no probe");
+    assert_eq!(counters.live(), 0);
+    let status = session.status().unwrap();
+    assert!(!status.connected);
+    assert_eq!(status.live_handles, 0);
+    // The same through type information: the root's own failure, no probe.
+    counters.root_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    session.attach().unwrap();
+    let probes = counters.root_probes.load(Ordering::SeqCst);
+    let err = session.type_name(Target::Root).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    // `type_name` itself asked once; nothing more.
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), probes + 1);
+    assert_ne!(session.status().unwrap().epoch, before.epoch);
+    assert!(!session.status().unwrap().connected);
+}
+
+/// `type_name` on a child whose object went away follows the same rule.
+#[test]
+fn type_name_on_a_gone_child_is_object_gone() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let b = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    counters.children_gone.store(true, Ordering::SeqCst);
+    let err = session.type_name(a.into()).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, .. } if member == "type information"),
+        "{err:?}"
+    );
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.live(), 2, "root and b");
+    assert!(session.get(b.into(), "Id", &[]).is_ok());
+    assert_eq!(session.status().unwrap().live_handles, 1);
+}
+
+/// A hook that, on each call, takes the next far session, cuts its root off and returns a bare
+/// `IUnknown` proxy to it, so converting the result (asking for `IDispatch`) fails with a
+/// server-gone code. Each far root can be cut off once only: the global interface table hands out
+/// no proxy to an object already cut off.
+fn cut_off_unknown(fars: Vec<(Session, u32)>) -> Hook {
+    let fars = Mutex::new(fars);
+    Arc::new(move || {
+        let (far, cookie) = fars.lock().unwrap().remove(0);
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` receives an AddRef'd `IUnknown` proxy, owned below by `from_raw`.
+        unsafe { global_table().GetInterfaceFromGlobal(cookie, &IUnknown::IID, &raw mut raw) }
+            .unwrap();
+        // SAFETY: `raw` is the non-null interface the call just returned, owned from here on.
+        let proxy = unsafe { IUnknown::from_raw(raw) };
+        far.submit("disconnect", move |worker, _| {
+            let root = worker.target(Target::Root)?;
+            // SAFETY: called on the object's own apartment thread; cuts every proxy off.
+            unsafe { CoDisconnectObject(&root, None) }.map_err(git_error)?;
+            // SAFETY: revokes the entry registered by the test; the table releases it.
+            unsafe { global_table().RevokeInterfaceFromGlobal(cookie) }.map_err(git_error)
+        })
+        .unwrap();
+        let mut v = VARIANT::default();
+        let header = header_mut(&mut v);
+        header.vt = VT_UNKNOWN;
+        header.Anonymous.punkVal = ManuallyDrop::new(Some(proxy));
+        v
+    })
+}
+
+/// A disconnect noticed while converting the result of a call on a handle: the root answers,
+/// so `ObjectGone`; the object that went away never got a handle, and the target, which
+/// answered the call, stays live. With a dead root it is a full disconnect.
+#[test]
+fn a_disconnect_during_conversion_on_a_handle_is_object_gone() {
+    let fars: Vec<(Session, u32)> = (0..2)
+        .map(|_| {
+            let far = dictionary();
+            let cookie = share_root_as(&far, IUnknown::IID);
+            (far, cookie)
+        })
+        .collect();
+    let counters = Arc::new(Counters::default());
+    let hook = cut_off_unknown(fars);
+    let session = probe_session_with(&counters, None, Some(hook), options());
+    let before = session.attach().unwrap();
+    let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let other = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.get(child.into(), "Hook", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "the result of Hook" && invoke::is_disconnect(HRESULT(*hresult))),
+        "{err:?}"
+    );
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1);
+    assert_eq!(counters.live(), 3, "root and both children");
+    assert!(session.get(child.into(), "Id", &[]).is_ok(), "the target stays live");
+    assert!(session.get(other.into(), "Id", &[]).is_ok());
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 2));
+    // With the root gone as well: a full disconnect.
+    counters.root_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    let err = session.get(child.into(), "Hook", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 2);
+    assert_eq!(counters.live(), 0);
+    assert_eq!(session.status().unwrap().live_handles, 0);
+}
+
+/// Registers `object` in the global interface table as `IDispatch`.
+fn share(object: &IDispatch) -> Result<u32, AutomationError> {
+    // SAFETY: `object` is live on the calling (its own) apartment's thread; the table AddRefs it.
+    unsafe { global_table().RegisterInterfaceInGlobal(object, &IDispatch::IID) }.map_err(git_error)
+}
+
+/// Adds the object `make` gives, on `far`'s worker, to `far`'s root dictionary under `key`, and
+/// shares it in the global interface table; returns the cookie.
+fn far_add(
+    far: &Session,
+    key: &str,
+    make: impl FnOnce() -> Result<IDispatch, AutomationError> + Send + 'static,
+) -> u32 {
+    let key = key.to_owned();
+    far.submit("add", move |worker, _| {
+        let root = worker.target(Target::Root)?;
+        let object = make()?;
+        let cookie = share(&object)?;
+        let args = vec![owned(plain_variant(&s(&key))), owned(object_variant(object))];
+        let id = invoke::dispid(&root, "Add", Access::Call, 2)?;
+        invoke::invoke(&root, id, "Add", Access::Call, args, None)?;
+        Ok(cookie)
+    })
+    .unwrap()
+}
+
+/// Cuts every proxy to the object shared under `cookie` off; runs on `owner`, the session whose
+/// worker is the object's apartment.
+fn cut_off(owner: &Session, cookie: u32) {
+    owner
+        .submit("cut off", move |_, _| {
+            // On its own apartment the table hands out the object itself, not a proxy.
+            let object = proxy(cookie)?;
+            // SAFETY: called on the object's own apartment thread; cuts every proxy off.
+            unsafe { CoDisconnectObject(&object, None) }.map_err(git_error)
+        })
+        .unwrap();
+}
+
+/// Revokes `cookies` from the global interface table, on `owner`'s worker.
+fn revoke_all(owner: &Session, cookies: Vec<u32>) {
+    owner
+        .submit("revoke", move |_, _| {
+            for cookie in cookies {
+                // SAFETY: revokes an entry this test registered; the table releases it.
+                unsafe { global_table().RevokeInterfaceFromGlobal(cookie) }.map_err(git_error)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The evidence with real proxies: a far session's root dictionary holds two more dictionaries;
+/// the near session reaches all three through proxies. Cutting one child off with
+/// `CoDisconnectObject` while the root stays: `ObjectGone`, that handle stale, the other works,
+/// same epoch, one handle fewer. Cutting the root and the other child off too: a full
+/// disconnect, and the next attach starts a new epoch.
+#[test]
+fn cutting_one_object_off_is_object_gone_and_cutting_the_root_off_disconnects() {
+    let far = dictionary();
+    let root_cookie = share_root(&far);
+    let b_cookie = far_add(&far, "b", || create("Scripting.Dictionary"));
+    let c_cookie = far_add(&far, "c", || create("Scripting.Dictionary"));
+    let connects = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&connects);
+    // The first attach gets the proxy; later ones a fresh in-process dictionary.
+    let connector = move || {
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            proxy(root_cookie)
+        } else {
+            create("Scripting.Dictionary")
+        }
+    };
+    let near = Session::start(connector, options()).unwrap();
+    let before = near.attach().unwrap();
+    let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+    let c = handle(near.get(Target::Root, "Item", &[s("c")]).unwrap());
+    near.call(b.into(), "Add", &[s("k"), Value::Int(1)]).unwrap();
+    assert_eq!(near.get(b.into(), "Count", &[]).unwrap(), Value::Int(1));
+    assert_eq!(near.get(c.into(), "Count", &[]).unwrap(), Value::Int(0));
+    assert_eq!(near.status().unwrap().live_handles, 2);
+
+    cut_off(&far, b_cookie);
+    let err = near.get(b.into(), "Count", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && invoke::is_disconnect(HRESULT(*hresult))),
+        "{err:?}"
+    );
+    assert!(matches!(near.get(b.into(), "Count", &[]), Err(AutomationError::StaleHandle { .. })));
+    assert_eq!(near.get(c.into(), "Count", &[]).unwrap(), Value::Int(0));
+    assert_eq!(near.get(Target::Root, "Count", &[]).unwrap(), Value::Int(2));
+    let after = near.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+    assert_eq!(connects.load(Ordering::SeqCst), 1, "no reattach");
+
+    cut_off(&far, root_cookie);
+    cut_off(&far, c_cookie);
+    let err = near.get(c.into(), "Count", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Disconnected { .. }), "{err:?}");
+    let gone = near.status().unwrap();
+    assert!(!gone.connected);
+    assert_eq!(gone.live_handles, 0);
+    assert!(matches!(near.get(c.into(), "Count", &[]), Err(AutomationError::StaleHandle { .. })));
+    let again = near.attach().unwrap();
+    assert!(again.connected);
+    assert_ne!(again.epoch, before.epoch);
+    assert_eq!(again.live_handles, 0);
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+    drop(near);
+    revoke_all(&far, vec![root_cookie, b_cookie, c_cookie]);
+}
+
+/// The root probe is a real round trip: a server that refuses calls counts it, and the worker's
+/// filter retries it like any call.
+#[test]
+fn the_root_probe_crosses_the_apartment() {
+    let server = busy_server();
+    let near = near(&server, Duration::from_secs(30));
+    let probe = |near: &Session| {
+        near.submit("probe", |worker, _| Ok(invoke::probe_root(&worker.target(Target::Root)?)))
+            .unwrap()
+    };
+    server.rejections.arm(1, LATER);
+    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+    assert_eq!(server.rejections.count(), 1, "refused once, retried, answered");
+    // Refused for good: busy, within the request's budget.
+    let short = near.with_timeout(Duration::from_millis(1500));
+    server.rejections.arm(-1, LATER);
+    let started = Instant::now();
+    assert_eq!(probe(&short), invoke::RootProbe::Busy);
+    assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+    assert!(server.rejections.count() >= 2, "{}", server.rejections.count());
+    server.rejections.disarm();
+    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+}
+
+/// On a cut-off root the probe fails with a server-gone code.
+#[test]
+fn the_root_probe_fails_on_a_disconnected_root() {
+    let far = dictionary();
+    let cookie = share_root(&far);
+    let near = Session::start(move || proxy(cookie), options()).unwrap();
+    near.attach().unwrap();
+    let probe = |near: &Session| {
+        near.submit("probe", |worker, _| Ok(invoke::probe_root(&worker.target(Target::Root)?)))
+            .unwrap()
+    };
+    assert_eq!(probe(&near), invoke::RootProbe::Alive);
+    cut_off(&far, cookie);
+    assert_eq!(probe(&near), invoke::RootProbe::Gone);
+    drop(near);
+    revoke(&far, cookie);
+}
+
+/// The probe runs inside the caller's request: a root that keeps refusing as busy makes the
+/// probe give up inside the caller's timeout, and the answer is `ObjectGone` (the server is
+/// there), keeping the other handles.
+#[test]
+fn a_root_that_stays_busy_during_the_probe_is_object_gone_inside_the_timeout() {
+    let server = busy_server();
+    // The child lives in another apartment than the root, so only the root refuses.
+    let other = dictionary();
+    let b_cookie = share_root(&other);
+    let b_in_far = far_add(&server.far, "b", move || proxy(b_cookie));
+    let c_cookie = far_add(&server.far, "c", || create("Scripting.Dictionary"));
+    let timeout = Duration::from_millis(1500);
+    let near = near(&server, timeout);
+    let before = near.status().unwrap();
+    let b = handle(near.get(Target::Root, "Item", &[s("b")]).unwrap());
+    let c = handle(near.get(Target::Root, "Item", &[s("c")]).unwrap());
+    assert_eq!(near.get(b.into(), "Count", &[]).unwrap(), Value::Int(0));
+    cut_off(&other, b_cookie);
+    server.rejections.arm(-1, LATER);
+    let started = Instant::now();
+    let err = near.get(b.into(), "Count", &[]).unwrap_err();
+    let took = started.elapsed();
+    server.rejections.disarm();
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Count" && invoke::is_disconnect(HRESULT(*hresult))),
+        "{err:?}"
+    );
+    assert!(took < timeout, "{took:?}");
+    assert!(server.rejections.count() >= 1, "the probe reached the busy root");
+    let after = near.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+    assert_eq!(near.get(c.into(), "Count", &[]).unwrap(), Value::Int(0));
+    drop(near);
+    revoke_all(&server.far, vec![b_in_far, c_cookie]);
+    revoke(&other, b_cookie);
 }
