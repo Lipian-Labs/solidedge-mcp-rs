@@ -219,6 +219,13 @@ fn explicit_path_forms() {
     let half = base.join("half");
     put(&half, "toc.hhc", "<ul></ul>");
     assert!(!SdkHome::inspect(&half).has(SdkPart::ExtractedHelp));
+    // Pages without a contents file are extracted help (the index then has no contents).
+    let no_toc = base.join("no-toc");
+    put(&no_toc, "FixtureLib~Widget.html", "<html></html>");
+    assert_eq!(
+        SdkHome::inspect(&no_toc),
+        status(&no_toc, &[(SdkPart::ExtractedHelp, no_toc.clone())])
+    );
 }
 
 #[test]
@@ -257,10 +264,10 @@ fn lookup_order() {
     let install = base.join("install");
     let fallback = base.join("fallback");
     fs::create_dir_all(&explicit).unwrap();
-    fs::create_dir_all(install.join("SDK")).unwrap();
-    fs::create_dir_all(&fallback).unwrap();
+    home_with(&install.join("SDK"), &[SdkPart::ApiSamples]);
+    home_with(&fallback, &[SdkPart::HelpFile]);
 
-    // Explicit wins.
+    // Explicit wins, even when empty.
     assert_eq!(
         SdkHome::locate(Some(&explicit), Some(&install), Some(&fallback)),
         SdkLocation::Found { home: explicit.clone(), source: SdkSource::Explicit }
@@ -271,26 +278,69 @@ fn lookup_order() {
         SdkHome::locate(Some(&gone), Some(&install), Some(&fallback)),
         SdkLocation::ExplicitMissing { path: gone.clone() }
     );
-    // Then the install root's SDK folder.
     let found = SdkHome::locate(None, Some(&install), Some(&fallback));
-    assert_eq!(
-        found,
-        SdkLocation::Found { home: install.join("SDK"), source: SdkSource::InstallRoot }
-    );
     assert_eq!(found.home(), Some(install.join("SDK").as_path()));
-    // Then the fallback when the install root has no SDK folder.
-    let bare = base.join("bare-install");
-    fs::create_dir_all(&bare).unwrap();
-    assert_eq!(
-        SdkHome::locate(None, Some(&bare), Some(&fallback)),
-        SdkLocation::Found { home: fallback.clone(), source: SdkSource::UserFallback }
-    );
-    // Nothing.
-    let no_fallback = base.join("no-fallback");
-    let none = SdkHome::locate(None, Some(&bare), Some(&no_fallback));
-    assert_eq!(none, SdkLocation::NotFound { tried: vec![bare.join("SDK"), no_fallback.clone()] });
-    assert_eq!(none.home(), None);
     assert_eq!(SdkHome::locate(None, None, None), SdkLocation::NotFound { tried: vec![] });
+}
+
+/// The state of a candidate home in [`lookup_combinations`].
+#[derive(Clone, Copy, Debug)]
+enum Candidate {
+    /// The folder does not exist.
+    Absent,
+    /// The folder exists with only a readme (what Solid Edge creates under its installation).
+    Empty,
+    /// The folder holds a part.
+    Parts,
+}
+
+#[test]
+fn lookup_combinations() {
+    use Candidate::{Absent, Empty, Parts};
+    let base = scratch("lookup-combinations");
+    // (installation SDK, per-user SDK) -> which one is found, and whether the per-user one is
+    // reported as ignored.
+    let cases = [
+        (Absent, Absent, None, false),
+        (Absent, Empty, None, false),
+        (Absent, Parts, Some(SdkSource::UserFallback), false),
+        (Empty, Absent, None, false),
+        (Empty, Empty, None, false),
+        (Empty, Parts, Some(SdkSource::UserFallback), false),
+        (Parts, Absent, Some(SdkSource::InstallRoot), false),
+        (Parts, Empty, Some(SdkSource::InstallRoot), false),
+        (Parts, Parts, Some(SdkSource::InstallRoot), true),
+    ];
+    for (i, (install_state, user_state, expected, ignored)) in cases.into_iter().enumerate() {
+        let case = base.join(format!("case-{i}"));
+        let install = case.join("install");
+        let user = case.join("user");
+        fs::create_dir_all(&install).unwrap();
+        for (state, home, part) in [
+            (install_state, install.join("SDK"), SdkPart::ApiSamples),
+            (user_state, user.clone(), SdkPart::SamplePrograms),
+        ] {
+            match state {
+                Absent => {}
+                Empty => put(&home, "Readme.txt", "x"),
+                Parts => home_with(&home, &[part]),
+            }
+        }
+        let got = SdkHome::locate(None, Some(&install), Some(&user));
+        let want = match expected {
+            Some(SdkSource::InstallRoot) => {
+                SdkLocation::Found { home: install.join("SDK"), source: SdkSource::InstallRoot }
+            }
+            Some(source) => SdkLocation::Found { home: user.clone(), source },
+            None => SdkLocation::NotFound { tried: vec![install.join("SDK"), user.clone()] },
+        };
+        assert_eq!(got, want, "case {i}: {install_state:?} / {user_state:?}");
+        assert_eq!(
+            SdkHome::ignored_fallback(&got, Some(&user)),
+            ignored.then(|| user.clone()),
+            "case {i}"
+        );
+    }
 }
 
 #[test]

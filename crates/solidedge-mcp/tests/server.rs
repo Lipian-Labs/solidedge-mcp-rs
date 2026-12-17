@@ -767,3 +767,24 @@ async fn every_listed_sample_id_can_be_opened() {
     assert!(text.contains("class Fits {}"), "{text}");
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn sdk_status_uses_the_same_lookup_rule() {
+    let dir = scratch("srv-status-rule");
+    let install = dir.join("install");
+    let user = dir.join("user").join("SDK");
+    common::put(&install.join("SDK"), "Readme.txt", b"invented readme");
+    common::sdk_home(&user, false, true, false, false);
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        user_home: Some(user.clone()),
+    };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    assert!(
+        text.starts_with(&format!("SDK home: {} (the per-user SDK folder)\n", user.display())),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
+}

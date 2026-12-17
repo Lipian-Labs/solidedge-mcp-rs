@@ -708,7 +708,8 @@ impl SolidEdgeServer {
                 path.display()
             ));
         }
-        let view = SdkView::new(location, settings.install_root.clone());
+        let view =
+            SdkView::new(location, settings.install_root.clone(), settings.user_home.as_deref());
         let mut text = sdk::status_lines(&view, paths::SDK_ENV, Audience::Tool).join("\n");
         text.push('\n');
         text_result(text, "")

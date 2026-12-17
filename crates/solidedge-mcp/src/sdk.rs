@@ -25,14 +25,22 @@ pub struct SdkView {
     pub status: Option<SdkStatus>,
     /// The installation root, when known.
     pub install_root: Option<PathBuf>,
+    /// A per-user SDK that also holds parts but is ignored because the installation's won.
+    pub ignored: Option<PathBuf>,
 }
 
 impl SdkView {
-    /// Inspect the home `location` found, if any.
+    /// Inspect the home `location` found, if any; `user_home` is the per-user SDK folder the
+    /// lookup was given, to tell when it holds parts but lost to the installation's.
     #[must_use]
-    pub fn new(location: SdkLocation, install_root: Option<PathBuf>) -> Self {
+    pub fn new(
+        location: SdkLocation,
+        install_root: Option<PathBuf>,
+        user_home: Option<&Path>,
+    ) -> Self {
         let status = location.home().map(SdkHome::inspect);
-        Self { location, status, install_root }
+        let ignored = SdkHome::ignored_fallback(&location, user_home);
+        Self { location, status, install_root, ignored }
     }
 }
 
@@ -134,6 +142,14 @@ pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) ->
                 }
             }
             lines.extend(missing_lines(status));
+            if let Some(ignored) = &view.ignored {
+                lines.push(format!(
+                    "A per-user SDK at {} also holds parts; it is ignored because the \
+                     installation's SDK folder comes first. Move its parts into the installation's \
+                     SDK folder, or remove it.",
+                    ignored.display()
+                ));
+            }
             let has_help = status.has(SdkPart::HelpFile) || status.has(SdkPart::ExtractedHelp);
             if is_complete(status) {
                 lines.push(format!(

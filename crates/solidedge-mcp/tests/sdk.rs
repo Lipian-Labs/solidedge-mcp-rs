@@ -557,3 +557,83 @@ fn console_output_is_ascii() {
         assert!(ran.err.is_ascii(), "{args:?}: {}", ran.err);
     }
 }
+
+#[test]
+fn an_extracted_help_folder_without_contents_is_indexed() {
+    let p = Place::new("sdk-pages-only");
+    let src = sources(&p.dir);
+    let pages = p.dir.join("pages");
+    fs::create_dir_all(&pages).unwrap();
+    fixture_help_into(&pages);
+    fs::remove_file(pages.join("toc.hhc")).unwrap();
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "--sdk", s(&pages), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.contains("SDK parts used: chm_extract (extracted help pages)\n"),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+    assert!(ran.out.contains("Table of contents: none found (no .hhc file)\n"), "{}", ran.out);
+}
+
+#[test]
+fn the_per_user_sdk_is_found_after_the_readme_only_installation_folder() {
+    let p = Place::new("sdk-readme-only");
+    // What Solid Edge creates: an SDK folder holding only a readme, not writable.
+    fs::create_dir_all(p.sdk()).unwrap();
+    fs::write(p.sdk().join("Readme.txt"), "invented readme").unwrap();
+    let zip = common::sdk_archive(&p.dir.join("one.zip"));
+    let not_writable = |_: &Path| false;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&not_writable) };
+    let ran = run_in(&["sdk", "install", s(&zip)], &p.vars(), hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let u = p.user_sdk().display().to_string();
+    assert!(
+        ran.out.starts_with(&format!("SDK home: {u} (the per-user SDK folder)\n")),
+        "{}",
+        ran.out
+    );
+
+    // The documented next steps, with no override, find the per-user SDK.
+    let ran = run_in(&["sdk", "status"], &p.vars(), hooks);
+    assert!(
+        ran.out.starts_with(&format!("SDK home: {u} (the per-user SDK folder)\n")),
+        "{}",
+        ran.out
+    );
+    let src = sources(&p.dir);
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains(&format!("SDK home: {u} (the per-user SDK folder)\n")), "{}", ran.out);
+
+    // Once the installation's folder holds a part, it wins and the status says the per-user SDK
+    // is ignored.
+    fs::create_dir_all(p.sdk().join("Advanced")).unwrap();
+    let ran = run_in(&["sdk", "status"], &p.vars(), hooks);
+    let h = p.sdk().display().to_string();
+    assert!(
+        ran.out.starts_with(&format!("SDK home: {h} (the installation's SDK folder)\n")),
+        "{}",
+        ran.out
+    );
+    assert!(
+        ran.out.contains(&format!(
+            "A per-user SDK at {u} also holds parts; it is ignored because the installation's \
+             SDK folder comes first. Move its parts into the installation's SDK folder, or \
+             remove it.\n"
+        )),
+        "{}",
+        ran.out
+    );
+}

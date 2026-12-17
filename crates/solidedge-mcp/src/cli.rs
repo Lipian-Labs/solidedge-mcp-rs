@@ -473,7 +473,7 @@ fn run_sdk_status<O: Write, E: Write>(
         Ok(location) => location,
         Err(err) => return fail(console, &err.to_string()),
     };
-    let view = SdkView::new(location, root);
+    let view = SdkView::new(location, root, paths::user_sdk_home(env).ok().as_deref());
     for line in sdk::status_lines(&view, explicit_label(sdk_flag), Audience::Cli) {
         console.out(&line);
     }

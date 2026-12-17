@@ -81,7 +81,7 @@ pub enum SdkPart {
     Advanced,
     /// The `Sample_Programs` folder (the separate sample-programs archive, extracted).
     SamplePrograms,
-    /// A folder already holding decompiled help pages and a contents (`.hhc`) file.
+    /// A folder already holding decompiled help pages (a contents `.hhc` file is optional).
     ExtractedHelp,
 }
 
@@ -251,10 +251,14 @@ pub fn sample_roots(status: &SdkStatus) -> Vec<SampleRoot> {
 
 impl SdkHome {
     /// Pick the SDK home: `explicit` when given (even when it does not exist, which is reported as
-    /// [`SdkLocation::ExplicitMissing`]), else `<install_root>\SDK` when that folder exists, else
-    /// `user_fallback` when it exists, else [`SdkLocation::NotFound`].
+    /// [`SdkLocation::ExplicitMissing`]), else `<install_root>\SDK` when it holds at least one
+    /// recognised part, else `user_fallback` when it holds at least one, else
+    /// [`SdkLocation::NotFound`] with the candidates looked at.
     ///
-    /// Only existence is checked here; [`SdkHome::inspect`] says which parts are there.
+    /// An existing but empty candidate is passed over: Solid Edge creates `<install root>\SDK`
+    /// holding only a readme, and when `install_sources` could not write there the SDK went to
+    /// the per-user folder instead. When both candidates hold parts, the installation's wins (see
+    /// [`SdkHome::ignored_fallback`]).
     #[must_use]
     pub fn locate(
         explicit: Option<&Path>,
@@ -269,15 +273,14 @@ impl SdkHome {
             };
         }
         let mut tried = Vec::new();
-        if let Some(root) = install_root {
-            let home = child(root, SDK_DIR, Kind::Dir).unwrap_or_else(|| root.join(SDK_DIR));
-            if home.is_dir() {
+        if let Some(home) = install_root.map(install_sdk) {
+            if holds_a_part(&home) {
                 return SdkLocation::Found { home, source: SdkSource::InstallRoot };
             }
             tried.push(home);
         }
         if let Some(fallback) = user_fallback {
-            if fallback.is_dir() {
+            if holds_a_part(fallback) {
                 return SdkLocation::Found {
                     home: fallback.to_path_buf(),
                     source: SdkSource::UserFallback,
@@ -286,6 +289,22 @@ impl SdkHome {
             tried.push(fallback.to_path_buf());
         }
         SdkLocation::NotFound { tried }
+    }
+
+    /// The per-user folder [`SdkHome::locate`] passed over because the installation's SDK folder
+    /// won: `Some(user_fallback)` when `location` came from the installation and `user_fallback`
+    /// also holds at least one recognised part.
+    #[must_use]
+    pub fn ignored_fallback(
+        location: &SdkLocation,
+        user_fallback: Option<&Path>,
+    ) -> Option<PathBuf> {
+        match location {
+            SdkLocation::Found { source: SdkSource::InstallRoot, .. } => {
+                user_fallback.filter(|f| holds_a_part(f)).map(Path::to_path_buf)
+            }
+            _ => None,
+        }
     }
 
     /// Report which parts are at `path`. Accepted forms: the SDK home itself, a folder holding an
@@ -333,6 +352,16 @@ impl SdkHome {
     }
 }
 
+/// `<root>\SDK`, with the name as it is on disk when it exists.
+fn install_sdk(root: &Path) -> PathBuf {
+    child(root, SDK_DIR, Kind::Dir).unwrap_or_else(|| root.join(SDK_DIR))
+}
+
+/// Whether `path` is a folder in which [`SdkHome::inspect`] finds at least one part.
+fn holds_a_part(path: &Path) -> bool {
+    path.is_dir() && SdkHome::inspect(path).parts.iter().any(|p| p.path.is_some())
+}
+
 /// The folder `path` is in; `.` for a bare file name, whose parent is empty.
 fn parent_or_dot(path: &Path) -> PathBuf {
     match path.parent() {
@@ -349,28 +378,17 @@ fn holds_any_part(dir: &Path) -> bool {
             .any(|name| child(dir, name, Kind::Dir).is_some())
 }
 
-/// Whether `dir` holds a contents (`.hhc`) file and at least one help page directly.
+/// Whether `dir` directly holds at least one help page; a contents (`.hhc`) file is optional, as
+/// [`crate::help`] treats it (without one the index has no table of contents). Freshly decompiled
+/// output is checked more strictly, in the decompiler.
 pub(crate) fn is_extracted_help(dir: &Path) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         return false;
     };
-    let (mut contents, mut page) = (false, false);
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if has_extension(&name, "hhc") {
-            contents = true;
-        } else if classify_file_name(&name).is_some() {
-            page = true;
-        }
-        if contents && page {
-            return true;
-        }
-    }
-    false
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|t| t.is_file())
+            && classify_file_name(&entry.file_name().to_string_lossy()).is_some()
+    })
 }
 
 /// Whether `name` ends in `.ext`, ignoring ASCII case.

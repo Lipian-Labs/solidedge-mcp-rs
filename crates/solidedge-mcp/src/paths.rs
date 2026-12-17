@@ -8,9 +8,9 @@
 //! - Index: `--index <path>` > `SE_MCP_INDEX` > the per-user default ([`default_index_path`]).
 //! - Installation: `--install <path>` > `SE_MCP_INSTALL` > the registry (Windows only, through
 //!   [`Env::registry_install_root`]). An installation root or its `Program` folder is accepted.
-//! - SDK: `--sdk <path>` > `SE_MCP_SDK` > `<install root>\SDK` > the per-user SDK folder
-//!   ([`user_sdk_home`]) > none ([`locate_sdk`]). An explicit path that does not exist is an
-//!   error for the caller, never a silent fallback.
+//! - SDK: `--sdk <path>` > `SE_MCP_SDK` > `<install root>\SDK` when it holds a part > the
+//!   per-user SDK folder ([`user_sdk_home`]) when it holds a part > none ([`locate_sdk`]). An
+//!   explicit path that does not exist is an error for the caller, never a silent fallback.
 //! - Help cache: `SE_MCP_HELP_CACHE` > `help-cache` in the per-user data folder
 //!   ([`help_cache_dir`]), next to the default index.
 //!
@@ -265,7 +265,9 @@ pub fn install_root(path: &Path) -> PathBuf {
     }
     let is_program = path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Program"));
     match path.parent() {
-        Some(parent) if is_program && !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        // A bare `Program`: the installation is the current folder.
+        Some(parent) if is_program && parent.as_os_str().is_empty() => PathBuf::from("."),
+        Some(parent) if is_program => parent.to_path_buf(),
         _ => path.to_path_buf(),
     }
 }
@@ -411,6 +413,10 @@ mod tests {
         fs::create_dir_all(&program).unwrap();
         assert_eq!(install_root(&root), root);
         assert_eq!(install_root(&program), root);
+        // A bare `Program` (relative to the current folder) means the current folder.
+        assert_eq!(install_root(Path::new("Program")), PathBuf::from("."));
+        assert_eq!(install_root(Path::new("./Program")), PathBuf::from("."));
+        assert_eq!(install_root(Path::new("program")), PathBuf::from("."));
         // A folder that is neither is taken as the root.
         let other = root.join("Elsewhere");
         assert_eq!(install_root(&other), other);
@@ -444,8 +450,13 @@ mod tests {
             locate_sdk(None, &env, Some(&install)).unwrap(),
             SdkLocation::NotFound { tried: vec![install.join("SDK"), user.clone()] }
         );
-        // The per-user folder once it exists.
+        // An existing but empty per-user folder is passed over; it counts once it holds a part.
         fs::create_dir_all(&user).unwrap();
+        assert!(matches!(
+            locate_sdk(None, &env, Some(&install)).unwrap(),
+            SdkLocation::NotFound { .. }
+        ));
+        fs::create_dir_all(user.join("API_Samples")).unwrap();
         assert_eq!(
             locate_sdk(None, &env, Some(&install)).unwrap(),
             SdkLocation::Found {
@@ -453,8 +464,12 @@ mod tests {
                 source: se_index::sdk::SdkSource::UserFallback
             }
         );
-        // The installation's SDK folder beats it.
+        // The installation's SDK folder beats it once it holds a part; a readme alone (what Solid
+        // Edge creates) does not count.
         fs::create_dir_all(install.join("SDK")).unwrap();
+        fs::write(install.join("SDK").join("Readme.txt"), "x").unwrap();
+        assert_eq!(locate_sdk(None, &env, Some(&install)).unwrap().home(), Some(user.as_path()));
+        fs::create_dir_all(install.join("SDK").join("Advanced")).unwrap();
         assert_eq!(
             locate_sdk(None, &env, Some(&install)).unwrap(),
             SdkLocation::Found {
