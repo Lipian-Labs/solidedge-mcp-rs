@@ -18,7 +18,7 @@
 //! `ModelingModeType` in the index is a method or has a required parameter. Nothing is put,
 //! saved or activated.
 
-use se_com::automation::Target;
+use se_com::automation::{Handle, Target};
 
 use super::document::checked_document;
 use super::properties::{count, item, text};
@@ -62,17 +62,9 @@ pub(super) fn read_features<A: Automation>(
     for position in start..end {
         let info = match item(reader, features, position, "EdgebarFeatures.Item")? {
             Some(feature) => {
-                let t = Target::from(feature);
-                let name = text(reader, t, "Name", "Feature.Name")?;
-                let type_number = reader.integer(t, "Type", "Feature.Type")?;
-                let status =
-                    reader.integer(t, "Status", "Feature.Status")?.map(FeatureStatus::from_raw);
-                let suppressed = reader.boolean(t, "Suppress", "Feature.Suppress")?;
-                let mode = reader
-                    .integer(t, "ModelingModeType", "Feature.ModelingModeType")?
-                    .map(ModelingMode::from_raw);
+                let info = feature_info(reader, feature, position)?;
                 reader.release(feature);
-                FeatureInfo { position, read: true, name, type_number, status, suppressed, mode }
+                info
             }
             None => {
                 list.unreadable = list.unreadable.saturating_add(1);
@@ -83,4 +75,21 @@ pub(super) fn read_features<A: Automation>(
     }
     reader.release(features);
     Ok(DocumentRead::Read { document, data: list })
+}
+
+/// One feature's fields (the caller releases `feature`).
+pub(super) fn feature_info<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    feature: Handle,
+    position: usize,
+) -> Result<FeatureInfo, BackendError> {
+    let t = Target::from(feature);
+    let name = text(reader, t, "Name", "Feature.Name")?;
+    let type_number = reader.integer(t, "Type", "Feature.Type")?;
+    let status = reader.integer(t, "Status", "Feature.Status")?.map(FeatureStatus::from_raw);
+    let suppressed = reader.boolean(t, "Suppress", "Feature.Suppress")?;
+    let mode = reader
+        .integer(t, "ModelingModeType", "Feature.ModelingModeType")?
+        .map(ModelingMode::from_raw);
+    Ok(FeatureInfo { position, read: true, name, type_number, status, suppressed, mode })
 }

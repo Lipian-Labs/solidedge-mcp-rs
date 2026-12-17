@@ -113,8 +113,13 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_bom` | The bill of materials of an assembly: one row per distinct file with its total quantity (each top-level occurrence's quantity multiplied down its subtree, not yet confirmed on a real assembly), top level or all levels; reference-only and not-in-reports occurrences left out and counted (read-only) |
 | `se_selection` | What is selected in a document (the active one, or one by name or full path): how many objects, and per object its type in words (or the raw number) and its name; paged with `offset` (read-only; never changes the selection) |
 | `se_features` | The feature list of a part or sheet metal document in tree order: each feature's name, type in words (or the raw number) and flags (suppressed, failed, warning, rolled back, synchronous); paged with `offset` (read-only) |
+| `se_part_new` | Creates a new part document (ordered modeling) and returns its id, `doc-1`, ...; only documents created this way can be changed by the modeling tools; never saved or closed by the server; `dry_run` checks only. `full` mode only |
+| `se_sketch` | Draws a closed profile of lines, arcs and circles on base plane 1, 2 or 3 of such a document, in inches or millimetres, with an optional axis of revolution; adds relations and driving dimensions derived from the geometry and says which were refused and whether Solid Edge finds the sketch fully defined; `dry_run` lists what would be added. `full` mode only |
+| `se_extrude` | Extrudes a sketch into a finite protrusion and re-reads the feature list: the new feature's status (a failed one is an error), the body volume and its number of shells; `dry_run` checks only. `full` mode only |
+| `se_revolve` | Revolves a sketch with an axis by up to 360 degrees, with the same re-read as `se_extrude`; `dry_run` checks only. `full` mode only |
+| `se_view` | Shows a document created by `se_part_new` from a named view (iso, dimetric, trimetric, top, front, right), fits it and returns a PNG picture of the window with a short text; changes the window, never the model. `full` mode only |
 
-`se_status` and the tools after it read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000).
+`se_status` through `se_features` read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The five modeling tools, `se_part_new` to `se_view`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
 
 ## Building
 

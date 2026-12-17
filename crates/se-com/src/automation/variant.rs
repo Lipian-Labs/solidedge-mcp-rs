@@ -234,7 +234,40 @@ pub(crate) fn to_variant(
             OwnedVariant::with(VT_DISPATCH, |p| p.pdispVal = ManuallyDrop::new(Some(disp)))
         }
         Value::Array(items) => array_variant(items, budget, resolve, context)?,
+        Value::ObjectArray(handles) => object_array_variant(handles, budget, resolve, context)?,
     })
+}
+
+/// A zero-based `VT_ARRAY | VT_DISPATCH` of the objects behind `handles`.
+fn object_array_variant(
+    handles: &[Handle],
+    budget: &mut Budget,
+    resolve: &dyn Fn(Handle) -> Result<IDispatch, AutomationError>,
+    context: &str,
+) -> Result<OwnedVariant, AutomationError> {
+    budget.elements(handles.len())?;
+    let count = u32::try_from(handles.len())
+        .map_err(|_| too_large("an array", handles.len(), MAX_ARRAY_ELEMENTS))?;
+    // SAFETY: creates a new one-dimensional array of interface pointers, all null; ownership
+    // passes to the variant below at once, so every exit path destroys it (and releases every
+    // element put into it) through `VariantClear`.
+    let psa = unsafe { SafeArrayCreateVector(VT_DISPATCH, 0, count) };
+    if psa.is_null() {
+        return Err(com(context, E_OUTOFMEMORY.into()));
+    }
+    let array = OwnedVariant::with(VARENUM(VT_ARRAY.0 | VT_DISPATCH.0), |p| p.parray = psa);
+    for (index, handle) in handles.iter().enumerate() {
+        let disp = resolve(*handle)?;
+        let index = i32::try_from(index)
+            .map_err(|_| too_large("an array", handles.len(), MAX_ARRAY_ELEMENTS))?;
+        // SAFETY: `psa` is the live one-dimensional `VT_DISPATCH` array created above (owned by
+        // `array`) and `index` is within its bounds. For an interface array
+        // `SafeArrayPutElement` takes the interface pointer itself and `AddRef`s it, so the
+        // array holds its own reference and `disp` releases ours when dropped.
+        unsafe { SafeArrayPutElement(psa, &raw const index, disp.as_raw().cast_const()) }
+            .map_err(|e| com(context, e))?;
+    }
+    Ok(array)
 }
 
 fn decimal_variant(d: &Decimal, context: &str) -> Result<OwnedVariant, AutomationError> {
@@ -277,7 +310,7 @@ fn array_variant(
     context: &str,
 ) -> Result<OwnedVariant, AutomationError> {
     budget.elements(items.len())?;
-    if items.iter().any(|item| matches!(item, Value::Array(_))) {
+    if items.iter().any(|item| matches!(item, Value::Array(_) | Value::ObjectArray(_))) {
         return Err(unsupported(
             VT_ARRAY.0 | VT_VARIANT.0,
             &format!("{context}: an array inside an array"),
