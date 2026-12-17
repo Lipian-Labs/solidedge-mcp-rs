@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The SDK wiring against the real Solid Edge installation on this machine: a full `index build`
+//! that finds `<install root>\SDK` by itself, decompiles the help file into a scratch help cache
+//! and indexes the samples and sample programs; a second build on the warm cache; every tool once
+//! (the install tool into a scratch home); and `sdk install` of the two real downloads into a
+//! scratch home. Ignored by default: Solid Edge and its SDK are Siemens-owned and never part of
+//! the repository. Nothing is written into the installation; only counts, sizes and timings are
+//! printed, never names or text from the SDK.
+//!
+//! ```sh
+//! SE_MCP_INSTALL=<install root> SE_MCP_SDK_ARCHIVES=<folder with the two downloads> \
+//! cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture
+//! ```
+#![cfg(windows)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+use se_index::db::{HitKind, Index, SearchFilters};
+use se_index::sdk::{SdkHome, SdkSource};
+use serde_json::{Value, json};
+use solidedge_mcp::cli::{Hooks, run_with};
+use solidedge_mcp::index_build::{
+    self, BuildPlan, BuildSummary, FoundSdk, SdkPlan, SignatureSource, human_size,
+};
+use solidedge_mcp::mode::Mode;
+use solidedge_mcp::output::Console;
+use solidedge_mcp::paths::{self, FixedEnv};
+use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
+
+/// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
+#[cfg(test)]
+mod support {
+    use super::*;
+
+    pub(crate) fn env_dir(name: &str) -> PathBuf {
+        let path = std::env::var_os(name)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| panic!("set {name}; see the comment at the top of this file"));
+        assert!(path.is_dir(), "{name} is not a folder: {}", path.display());
+        path
+    }
+
+    /// The two downloaded archives (all zips in the folder).
+    pub(crate) fn archives() -> Vec<PathBuf> {
+        let mut zips: Vec<PathBuf> = fs::read_dir(env_dir("SE_MCP_SDK_ARCHIVES"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
+            .filter(|p| {
+                matches!(
+                    se_index::sdk::identify_source(p),
+                    se_index::sdk::SourceKind::SdkArchive
+                        | se_index::sdk::SourceKind::SampleProgramsArchive
+                )
+            })
+            .collect();
+        zips.sort();
+        assert_eq!(zips.len(), 2, "expected the SDK and the sample-programs downloads");
+        zips
+    }
+
+    pub(crate) fn build(root: &Path, dir: &Path) -> BuildSummary {
+        let sdk_dir = root.join("SDK");
+        let plan = BuildPlan {
+            index: dir.join("index.db"),
+            signatures: SignatureSource::TypeLibraries {
+                program: paths::program_dir(root).unwrap(),
+            },
+            sdk: SdkPlan {
+                found: FoundSdk::Home {
+                    status: SdkHome::inspect(&sdk_dir),
+                    source: SdkSource::InstallRoot,
+                },
+                help_cache: Some(dir.join("help cache")),
+                install_root: Some(root.to_path_buf()),
+                explicit_label: "--sdk",
+            },
+        };
+        index_build::build(&plan, &mut |_| {}).unwrap()
+    }
+
+    pub(crate) fn print_summary(summary: &BuildSummary) {
+        let help = summary.help.as_ref().unwrap();
+        println!(
+            "  libraries {}, help pages read {} (skipped {}), contents entries {:?}",
+            summary.libraries.len(),
+            help.pages,
+            help.pages_skipped.len(),
+            help.toc_entries
+        );
+        println!(
+            "  samples {} (left out {}), sample programs {} {:?} (left out {})",
+            help.samples,
+            help.samples_skipped,
+            help.program_files(),
+            help.programs,
+            help.programs_skipped
+        );
+        println!(
+            "  SDK parts used {:?}, found but unused {:?}, missing {:?}, help source {:?}, \
+             failure {}",
+            summary.sdk.used,
+            summary.sdk.unused,
+            summary.sdk.missing,
+            summary.sdk.help_source,
+            summary.sdk.help_failure.is_some()
+        );
+        println!("  help pages matched / unmatched by kind:");
+        for (kind, m) in &summary.report.pages {
+            let all = m.matched.saturating_add(m.unmatched);
+            let share = if all == 0 { 0.0 } else { m.matched as f64 * 100.0 / all as f64 };
+            println!("    {kind:?}: {} / {} ({share:.1}% matched)", m.matched, m.unmatched);
+        }
+        println!("  rows:");
+        for (table, n) in &summary.report.rows {
+            println!("    {table:<20} {n}");
+        }
+        println!(
+            "  index size: {} ({} bytes), builder {:.2?}, whole build {:.2?}",
+            human_size(summary.index_bytes),
+            summary.index_bytes,
+            summary.report.duration,
+            summary.elapsed
+        );
+    }
+}
+
+use support::*;
+
+#[tokio::test]
+#[ignore = "needs Solid Edge with its SDK in <install root>\\SDK (SE_MCP_INSTALL) and the two \
+            downloads (SE_MCP_SDK_ARCHIVES)"]
+async fn real_build_with_the_sdk_then_every_tool() {
+    let root = env_dir("SE_MCP_INSTALL");
+    let dir = common::scratch("sdk-real-build");
+
+    let started = Instant::now();
+    let first = build(&root, &dir);
+    println!("first build (cold help cache): {:.2?}", started.elapsed());
+    print_summary(&first);
+    let started = Instant::now();
+    let second = build(&root, &dir);
+    println!("second build (warm help cache): {:.2?}", started.elapsed());
+    print_summary(&second);
+    assert!(first.sdk.help_failure.is_none(), "{:?}", first.sdk.help_failure);
+    assert!(first.help.as_ref().unwrap().pages > 0);
+    assert!(first.help.as_ref().unwrap().program_files() > 0);
+    assert!(second.elapsed < first.elapsed);
+
+    let index_path = dir.join("index.db");
+    let index = Index::open(&index_path).unwrap();
+    let mut by_language: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for s in index.list_samples(None).unwrap() {
+        let entry = by_language.entry(s.language.label().to_owned()).or_default();
+        if s.id.starts_with(se_index::db::SAMPLE_PROGRAMS_PREFIX) {
+            entry.1 += 1;
+        } else {
+            entry.0 += 1;
+        }
+    }
+    println!("samples by language (API samples, sample programs): {by_language:?}");
+
+    // A member that has a help page with remarks or examples, picked at run time.
+    let members = index
+        .search("Add", &SearchFilters { library: None, kinds: vec![HitKind::Member] }, 50, 0)
+        .unwrap();
+    let mut documented = None;
+    for hit in &members.hits {
+        let Some((type_name, member)) = hit.qualified_name.split_once('.') else { continue };
+        let found = index.member(type_name, member, hit.library.as_deref()).unwrap();
+        if found.first().is_some_and(|m| m.remarks.is_some() || !m.examples.is_empty()) {
+            documented = Some((type_name.to_owned(), member.to_owned(), hit.library.clone()));
+            break;
+        }
+    }
+    let (type_name, member, library) = documented.expect("no documented member among the hits");
+    drop(index);
+
+    let home = dir.join("installed").join("SDK");
+    let (client_io, server_io) = tokio::io::duplex(1 << 22);
+    let server = SolidEdgeServer::with_options(ServerOptions {
+        index: index_path,
+        build_command: "solidedge-mcp index build".to_owned(),
+        mode: Mode::Engineer,
+        sdk: SdkSettings { explicit: None, install_root: None, user_home: Some(home.clone()) },
+    });
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    let client = ().serve(client_io).await.unwrap();
+    println!("tools listed: {}", client.list_all_tools().await.unwrap().len());
+    let sources: Vec<String> = archives().iter().map(|p| p.display().to_string()).collect();
+    let calls: Vec<(&str, Value)> = vec![
+        ("se_api_search", json!({"query": member})),
+        ("se_api_type", json!({"name": type_name, "library": library})),
+        ("se_api_member", json!({"type": type_name, "member": member, "library": library})),
+        ("se_api_enum", json!({"value": "1", "limit": 20})),
+        ("se_api_guide", json!({})),
+        ("se_api_search", json!({"query": "sample", "kinds": ["sample"]})),
+        ("se_sdk_status", json!({})),
+        ("se_sdk_install", json!({"sources": sources})),
+        ("se_sdk_status", json!({})),
+    ];
+    for (tool, args) in calls {
+        let Value::Object(map) = args else { panic!("arguments must be an object") };
+        let started = Instant::now();
+        let result =
+            client.call_tool(CallToolRequestParams::new(tool).with_arguments(map)).await.unwrap();
+        let elapsed = started.elapsed();
+        let text: String =
+            result.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect();
+        println!(
+            "  {tool}: {elapsed:.2?}, {} chars, {} lines, error {:?}, has remarks {}, has \
+             examples {}",
+            text.chars().count(),
+            text.lines().count(),
+            result.is_error,
+            text.contains("Remarks:"),
+            text.contains("```")
+        );
+        assert_ne!(result.is_error, Some(true), "{tool}");
+        if tool == "se_api_member" {
+            assert!(text.contains("Remarks:") || text.contains("```"), "no help in the member");
+        }
+    }
+    client.cancel().await.unwrap();
+    let status = SdkHome::inspect(&home);
+    assert!(status.missing().is_empty(), "{:?}", status.missing());
+}
+
+#[test]
+#[ignore = "needs the two SDK downloads in a folder (SE_MCP_SDK_ARCHIVES)"]
+fn real_sdk_install_into_a_scratch_home() {
+    let dir = common::scratch("sdk-real-install");
+    let home = dir.join("SDK");
+    let mut args: Vec<OsString> = vec!["sdk".into(), "install".into()];
+    args.extend(archives().into_iter().map(OsString::from));
+    args.push("--sdk".into());
+    args.push(home.clone().into());
+    let data = dir.display().to_string();
+    let vars = [("LOCALAPPDATA", data.as_str())];
+    let env = FixedEnv(&vars);
+    let mut console = Console::new(Vec::new(), Vec::new());
+    let started = Instant::now();
+    let code = run_with(args, &env, &mut console, Hooks::real());
+    let elapsed = started.elapsed();
+    let (out, _) = console.into_parts();
+    let out = String::from_utf8(out).unwrap();
+    let placed = out.lines().filter(|l| l.starts_with("  placed ")).count();
+    println!("sdk install: exit {code}, {placed} parts placed, {elapsed:.2?}");
+    assert_eq!(code, 0);
+    let status = SdkHome::inspect(&home);
+    assert!(status.missing().is_empty(), "{:?}", status.missing());
+    fs::remove_dir_all(&dir).unwrap();
+}
