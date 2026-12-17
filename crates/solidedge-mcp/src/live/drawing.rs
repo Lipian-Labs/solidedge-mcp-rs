@@ -167,11 +167,9 @@ pub fn drawing_text(spec: &DrawingSpec, done: &DrawingDone) -> String {
 
 fn sheet_lines(out: &mut String, spec: &DrawingSpec, done: &DrawingDone) {
     let size = match done.sheet_size {
-        Some((w, h)) => format!(
-            "{w:.4} x {h:.4} m ({:.2} x {:.2} in)",
-            w * INCHES_PER_M,
-            h * INCHES_PER_M
-        ),
+        Some((w, h)) => {
+            format!("{w:.4} x {h:.4} m ({:.2} x {:.2} in)", w * INCHES_PER_M, h * INCHES_PER_M)
+        }
         None => {
             let (w, h) = spec.sheet.nominal();
             format!("size not read back; the nominal {w:.4} x {h:.4} m was used for the layout")

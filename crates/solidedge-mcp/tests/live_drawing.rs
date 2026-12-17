@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use solidedge_mcp::backend::drawing::DRAFT_LEFT_OPEN;
 use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
-    AppStatus, Background, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec,
+    AppStatus, Backend, BackendError, Background, Bom, BomOptions, CutDone, CutExtrudeSpec,
     CutRevolveSpec, DialogInfo, DimensionsDone, DocId, DocumentInfo, DocumentList, DocumentRead,
     DocumentRef, DrawingDone, DrawingSpec, ExtrudeSpec, FeatureDone, FeatureList, ListOptions,
     NewPart, OccurrenceOptions, OccurrenceTree, Page, Placement, PropertySetList, Registered,

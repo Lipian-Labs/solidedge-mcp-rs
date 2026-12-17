@@ -959,8 +959,9 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`AutomationError::ObjectPutRefused`] when `value` is or holds an object, which would need
-    /// `DISPATCH_PROPERTYPUTREF`; otherwise any [`AutomationError`].
+    /// [`AutomationError::ObjectPutRefused`] when `value` is an array holding objects; otherwise
+    /// any [`AutomationError`]. A single object is passed, also as `DISPATCH_PROPERTYPUT`: Solid
+    /// Edge takes its object properties that way and refuses `DISPATCH_PROPERTYPUTREF`.
     pub fn put(
         &self,
         target: Target,
@@ -975,7 +976,7 @@ impl Session {
                 limit: MAX_ARGUMENTS,
             });
         }
-        if value.holds_object() {
+        if value.holds_object() && !matches!(value, Value::Object(_)) {
             return Err(AutomationError::ObjectPutRefused { member: name.to_owned() });
         }
         self.member(target, name, Access::Put, args, Some(value)).map(|_| ())

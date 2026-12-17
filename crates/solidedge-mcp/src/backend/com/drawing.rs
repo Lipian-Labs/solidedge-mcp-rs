@@ -122,9 +122,9 @@ fn fill<A: Automation>(
 
 /// The object a member answered, or a failure naming it.
 fn obj(value: Value, what: &str) -> Result<Handle, BackendError> {
-    value.as_handle().ok_or_else(|| BackendError::Failed {
-        cause: format!("{what} answered no object"),
-    })
+    value
+        .as_handle()
+        .ok_or_else(|| BackendError::Failed { cause: format!("{what} answered no object") })
 }
 
 /// `error` with the note that the new draft is still open.

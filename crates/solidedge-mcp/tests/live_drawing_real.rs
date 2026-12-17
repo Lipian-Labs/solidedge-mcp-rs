@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use solidedge_mcp::backend::{
-    Background, Backend, BackendError, ComBackend, DrawingSpec, Element, ErrorKind, ExtrudeSpec,
+    Backend, BackendError, Background, ComBackend, DrawingSpec, Element, ErrorKind, ExtrudeSpec,
     Point, SheetSize, Side, SketchSpec, Units,
 };
 
@@ -114,7 +114,7 @@ fn a_block_gets_a_drawing_with_four_views_dimensions_a_picture_and_a_pdf() {
     println!("  picture {} x {} in {}", done.image.width, done.image.height, picture.display());
     println!("  PDF {}", pdf.display());
 
-    assert!(matches!(done.background, Background::Set(_) | Background::Refused { .. }));
+    assert!(!matches!(done.background, Background::Refused { .. }), "{:?}", done.background);
     assert_eq!(done.views.len(), 4);
     assert!(done.views.iter().all(|v| v.has_geometry), "{:?}", done.views);
     assert!(done.placement.fits && done.placement.iso_fits, "{:?}", done.placement);

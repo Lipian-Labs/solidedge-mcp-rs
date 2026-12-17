@@ -10,8 +10,9 @@
 //! goes at the lower left, the top view above it and the right view to its right (third
 //! angle), with a gap below and to the right of each view for its dimensions, which Solid Edge
 //! places there. The three views fit when they stay inside the sheet's border and clear of the
-//! title block at the lower right and the revision table at the upper right. They are tried low
-//! (left of the title block) and raised (above it), each with some room from the border first.
+//! title block at the lower right and the revision table at the upper right. Several places are
+//! tried at each scale: near the middle of the free space first, then closer to the edges, then
+//! raised above the title block.
 //! The isometric view goes in the space above the right view and right of the top view, at the
 //! same scale or the largest smaller one that fits there.
 
@@ -20,23 +21,27 @@
 pub const VIEW_MARGIN_M: f64 = 0.00635;
 /// The space kept free inside the sheet's edge, for the border.
 pub const BORDER_M: f64 = 0.02;
-/// The title block at the lower right: width and height (about 0.145 x 0.06 on ANSI B).
-pub const TITLE_BLOCK_M: (f64, f64) = (0.15, 0.065);
-/// The revision table at the upper right (about 0.13 x 0.02 on ANSI B).
-pub const REVISION_TABLE_M: (f64, f64) = (0.135, 0.025);
+/// The title block at the lower right: what it takes of the sheet's width and height, from the
+/// sheet's corner (measured on ANSI A 0.149 x 0.061 and ANSI B 0.159 x 0.061).
+pub const TITLE_BLOCK_M: (f64, f64) = (0.16, 0.063);
+/// The revision table at the upper right, from the sheet's corner (measured on ANSI A
+/// 0.134 x 0.029 and ANSI B 0.143 x 0.029).
+pub const REVISION_TABLE_M: (f64, f64) = (0.145, 0.03);
 /// The gap below and to the right of each view with dimensions (they stand up to about
 /// 0.035 m outside the view).
 pub const GAP_WITH_DIMENSIONS_M: f64 = 0.035;
+/// The room left of the front and top views with dimensions: some stand there too.
+pub const LEFT_GAP_WITH_DIMENSIONS_M: f64 = 0.025;
 /// The gap between views without dimensions.
 pub const GAP_PLAIN_M: f64 = 0.015;
 /// The space kept between the right view and the isometric view above it.
 pub const ISO_CLEARANCE_M: f64 = 0.01;
 /// A frame this much larger than the empty frame (metres, at scale 1) holds geometry.
 pub const GEOMETRY_TOLERANCE_M: f64 = 1e-6;
-/// The room from the border tried first, in steps of [`ROOM_STEP_M`] down to none.
-const ROOM_STEPS: u32 = 4;
-/// See [`ROOM_STEPS`].
-const ROOM_STEP_M: f64 = 0.01;
+/// The shares of the free width left of the views that are tried, best first.
+const SHARES_X: [f64; 4] = [0.35, 0.2, 0.1, 0.0];
+/// The shares of the free height below the views that are tried, best first.
+const SHARES_Y: [f64; 5] = [0.5, 0.35, 0.2, 0.1, 0.0];
 
 /// The distances from a view's origin to its frame, as `CropLeft`, `CropRight`, `CropTop` and
 /// `CropBottom` answer them (metres on the sheet).
@@ -126,20 +131,38 @@ impl Room {
 
     /// The title block and the revision table.
     fn obstacles(&self) -> [Rect; 2] {
-        let inside = self.inside();
         let title = Rect {
-            left: inside.right - TITLE_BLOCK_M.0,
-            bottom: inside.bottom,
-            right: inside.right,
-            top: inside.bottom + TITLE_BLOCK_M.1,
+            left: self.width - TITLE_BLOCK_M.0,
+            bottom: 0.0,
+            right: self.width,
+            top: TITLE_BLOCK_M.1,
         };
         let revision = Rect {
-            left: inside.right - REVISION_TABLE_M.0,
-            bottom: inside.top - REVISION_TABLE_M.1,
-            right: inside.right,
-            top: inside.top,
+            left: self.width - REVISION_TABLE_M.0,
+            bottom: self.height - REVISION_TABLE_M.1,
+            right: self.width,
+            top: self.height,
         };
         [title, revision]
+    }
+}
+
+/// The space kept around each view for its dimensions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Gaps {
+    /// Below and to the right.
+    after: f64,
+    /// To the left of the front and top views.
+    left: f64,
+}
+
+impl Gaps {
+    fn new(dimensions: bool) -> Self {
+        if dimensions {
+            Self { after: GAP_WITH_DIMENSIONS_M, left: LEFT_GAP_WITH_DIMENSIONS_M }
+        } else {
+            Self { after: GAP_PLAIN_M, left: 0.0 }
+        }
     }
 }
 
@@ -208,7 +231,7 @@ struct Block {
     front: (f64, f64),
     top: (f64, f64),
     right: (f64, f64),
-    /// The covered rectangles, each with its dimension gap below and to the right.
+    /// The covered rectangles, each with its room for dimensions.
     covers: [Rect; 3],
     /// The right edge of the front and top views' column and the top of the bottom row.
     column_right: f64,
@@ -216,24 +239,25 @@ struct Block {
 }
 
 /// The block with its lower left corner at `corner`.
-fn block(extents: &Extents, scale: f64, (corner, gap): ((f64, f64), f64)) -> Block {
+fn block(extents: &Extents, scale: f64, (corner, gaps): ((f64, f64), Gaps)) -> Block {
+    let gap = gaps.after;
     let (f, t, r) = (extents.front, extents.top, extents.right);
     let column = f.width.max(t.width) * scale;
     let row = f.height.max(r.height) * scale;
-    let (left, bottom) = (corner.0, corner.1 + gap);
+    let (left, bottom) = (corner.0 + gaps.left, corner.1 + gap);
     let front = (left + column / 2.0, bottom + row / 2.0);
     let top = (front.0, bottom + row + gap + t.height * scale / 2.0);
     let right = (left + column + gap + r.width * scale / 2.0, front.1);
-    let cover = |(x, y): (f64, f64), v: ViewBox| {
+    let cover = |(x, y): (f64, f64), v: ViewBox, before: f64| {
         let (half_w, half_h) = (v.width * scale / 2.0, v.height * scale / 2.0);
         Rect {
-            left: x - half_w,
+            left: x - half_w - before,
             bottom: y - half_h - gap,
             right: x + half_w + gap,
             top: y + half_h,
         }
     };
-    let covers = [cover(front, f), cover(top, t), cover(right, r)];
+    let covers = [cover(front, f, gaps.left), cover(top, t, gaps.left), cover(right, r, 0.0)];
     Block { front, top, right, covers, column_right: left + column, row_top: bottom + row }
 }
 
@@ -244,33 +268,41 @@ fn fits(room: &Room, block: &Block) -> bool {
     block.covers.iter().all(|c| c.within(&inside) && !obstacles.iter().any(|o| c.overlaps(o)))
 }
 
-/// The corners tried, best first: low then raised, each with the most room first.
-fn corners() -> impl Iterator<Item = (f64, f64)> {
-    [BORDER_M, BORDER_M + TITLE_BLOCK_M.1].into_iter().flat_map(|bottom| {
-        (0..=ROOM_STEPS).rev().map(move |step| {
-            let room = f64::from(step) * ROOM_STEP_M;
-            (BORDER_M + room, bottom + room)
-        })
-    })
+/// The lower left corners tried for the block, best first: shares of the free space (the
+/// isometric view's width is not free), each also raised above the title block.
+fn corners(room: &Room, extents: &Extents, (scale, gaps): (f64, Gaps)) -> Vec<(f64, f64)> {
+    let inside = room.inside();
+    let at_zero = block(extents, scale, ((0.0, 0.0), gaps));
+    let reach = |edge: fn(&Rect) -> f64| at_zero.covers.iter().map(edge).fold(0.0, f64::max);
+    let width = reach(|c| c.right) + extents.iso.width * scale;
+    let free_x = (inside.right - inside.left - width).max(0.0);
+    let free_y = (inside.top - inside.bottom - reach(|c| c.top)).max(0.0);
+    let low = SHARES_Y.iter().map(|share| inside.bottom + free_y * share);
+    low.chain([TITLE_BLOCK_M.1])
+        .flat_map(|y| SHARES_X.iter().map(move |share| (inside.left + free_x * share, y)))
+        .collect()
 }
 
 /// The first block that fits at `scale`.
-fn fitting(room: &Room, extents: &Extents, (scale, gap): (f64, f64)) -> Option<Block> {
-    corners().map(|c| block(extents, scale, (c, gap))).find(|b| fits(room, b))
+fn fitting(room: &Room, extents: &Extents, (scale, gaps): (f64, Gaps)) -> Option<Block> {
+    corners(room, extents, (scale, gaps))
+        .into_iter()
+        .map(|c| block(extents, scale, (c, gaps)))
+        .find(|b| fits(room, b))
 }
 
 /// The scale and origins of the four views. See the module notes.
 #[must_use]
 pub fn plan(room: &Room, extents: &Extents, request: &Request<'_>) -> Placement {
-    let gap = if request.dimensions { GAP_WITH_DIMENSIONS_M } else { GAP_PLAIN_M };
+    let gaps = Gaps::new(request.dimensions);
     let largest_first = || request.scales.iter().rev().copied();
-    let best = largest_first().find(|s| fitting(room, extents, (*s, gap)).is_some());
+    let best = largest_first().find(|s| fitting(room, extents, (*s, gaps)).is_some());
     let smallest = request.scales.first().copied().unwrap_or(1.0);
     let scale = request.scale.or(best).unwrap_or(smallest);
-    let found = fitting(room, extents, (scale, gap));
+    let found = fitting(room, extents, (scale, gaps));
     let fits = found.is_some();
-    let chosen = found.unwrap_or_else(|| block(extents, scale, ((BORDER_M, BORDER_M), gap)));
-    let space = iso_space(room, &chosen, gap);
+    let chosen = found.unwrap_or_else(|| block(extents, scale, ((BORDER_M, BORDER_M), gaps)));
+    let space = iso_space(room, &chosen, gaps.after);
     let (iso_scale, iso_fits) = iso_fit(extents.iso, &space, (request.scales, scale));
     let centre = ((space.left + space.right) / 2.0, (space.bottom + space.top) / 2.0);
     let (f, t, r) = (extents.front, extents.top, extents.right);
@@ -293,9 +325,9 @@ fn iso_space(room: &Room, chosen: &Block, gap: f64) -> Rect {
     let inside = room.inside();
     Rect {
         left: chosen.column_right + gap,
-        bottom: (chosen.row_top + ISO_CLEARANCE_M).max(inside.bottom + TITLE_BLOCK_M.1 + gap),
+        bottom: chosen.row_top.max(TITLE_BLOCK_M.1) + ISO_CLEARANCE_M,
         right: inside.right,
-        top: inside.top - REVISION_TABLE_M.1,
+        top: room.height - REVISION_TABLE_M.1 - ISO_CLEARANCE_M,
     }
 }
 

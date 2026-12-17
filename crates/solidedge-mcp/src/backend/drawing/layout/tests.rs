@@ -20,12 +20,7 @@ fn view(width: f64, height: f64) -> ViewBox {
 
 /// A block `x` wide, `y` deep and `z` high (metres), with an isometric view `iso` in size.
 fn block_part(x: f64, y: f64, z: f64, iso: (f64, f64)) -> Extents {
-    Extents {
-        front: view(x, z),
-        top: view(x, y),
-        right: view(y, z),
-        iso: view(iso.0, iso.1),
-    }
+    Extents { front: view(x, z), top: view(x, y), right: view(y, z), iso: view(iso.0, iso.1) }
 }
 
 /// The 4 x 1 x 2 in block of the measured example, with its isometric view's size.
@@ -83,7 +78,7 @@ fn the_flat_views_stay_inside_the_border_and_clear_of_the_corner_tables() {
     let r = room(SheetSize::AnsiB);
     let e = example();
     let at = plan(&r, &e, &ask(&ANSI_SCALES, None));
-    let b = fitting(&r, &e, (at.scale, GAP_WITH_DIMENSIONS_M)).unwrap();
+    let b = fitting(&r, &e, (at.scale, Gaps::new(true))).unwrap();
     let inside = r.inside();
     for cover in b.covers {
         assert!(cover.within(&inside), "{cover:?}");

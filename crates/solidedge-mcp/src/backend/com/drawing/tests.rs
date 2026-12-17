@@ -10,9 +10,9 @@ use std::path::PathBuf;
 
 use se_com::automation::{AutomationError, Handle, Target, Value};
 
-use self::fake::{Fake, refused, timeout};
 use super::drawing;
 use super::output::png_size;
+use crate::backend::com::modeling::tests::fake::{Fake, refused, timeout};
 use crate::backend::com::modeling::{Registry, part_new, run};
 use crate::backend::com::{Automation, Reader};
 use crate::backend::drawing::{
@@ -22,16 +22,15 @@ use crate::backend::modeling::DocId;
 use crate::backend::view::PNG_SIGNATURE;
 use crate::backend::{BackendError, DialogInfo, ErrorKind};
 
-#[allow(dead_code)]
-#[path = "../modeling/tests/fake.rs"]
-mod fake;
-
 /// Metres per inch.
 const IN: f64 = 0.0254;
 /// What every view's frame reaches beyond its geometry.
 const MARGIN: f64 = crate::backend::drawing::layout::VIEW_MARGIN_M;
 /// The size of the picture Solid Edge saves.
 const PICTURE: (u32, u32) = (2560, 944);
+
+/// A member that fails: its object, its name, the error, and the kind reported.
+type Failure = (&'static str, &'static str, fn() -> AutomationError, ErrorKind);
 
 /// The double, writing the picture and the PDF where Solid Edge would.
 struct Painter {
@@ -267,8 +266,8 @@ fn the_draft_cap_refuses_before_documents_add() {
 
 #[test]
 fn a_failure_after_the_draft_was_added_says_it_is_still_open() {
-    let cases: [(&str, &str, fn() -> AutomationError, ErrorKind); 2] = [
-        ("views", "AddByFold", refused, ErrorKind::Failed),
+    let cases: [Failure; 2] = [
+        ("views", "AddByFold(front,3,0.2,0.1)", refused, ErrorKind::Failed),
         ("window", "Fit", timeout, ErrorKind::Timeout),
     ];
     for (object, member, error, kind) in cases {
