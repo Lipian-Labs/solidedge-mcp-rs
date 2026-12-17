@@ -16,8 +16,8 @@ use super::link::{ITEM_ENUM, ITEM_ENUM_VALUE, ITEM_MEMBER, ITEM_SAMPLE, ITEM_TOP
 use super::signature::{FLAG_HIDDEN, FLAG_RESTRICTED, FLAG_VARARG};
 use super::text::{first_present, fts_query, key, one_line, present, query_terms, truncate_to};
 use super::{
-    MAX_LIST_LIMIT, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, MAX_SEARCH_LIMIT,
-    META_SCHEMA_VERSION, SCHEMA_VERSION,
+    MAX_LIST_LIMIT, MAX_NAME_BYTES, MAX_OFFSET, MAX_QUERY_BYTES, MAX_SAMPLE_ID_BYTES,
+    MAX_SEARCH_LIMIT, META_SCHEMA_VERSION, SCHEMA_VERSION,
 };
 use crate::help::SampleLanguage;
 
@@ -489,7 +489,8 @@ pub struct TocItem {
 /// A sample source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sample {
-    /// `<cs|vb>/<project>/<relative path>`.
+    /// `<cs|vb>/<project>/<relative path>` for an API sample, `programs/<project>/<relative
+    /// path>` for a sample program.
     pub id: String,
     /// The language.
     pub language: SampleLanguage,
@@ -504,7 +505,8 @@ pub struct Sample {
 /// A sample in a listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SampleSummary {
-    /// `<cs|vb>/<project>/<relative path>`.
+    /// `<cs|vb>/<project>/<relative path>` for an API sample, `programs/<project>/<relative
+    /// path>` for a sample program.
     pub id: String,
     /// The language.
     pub language: SampleLanguage,
@@ -512,7 +514,8 @@ pub struct SampleSummary {
     pub project: String,
     /// The path inside the project.
     pub path: String,
-    /// The number of lines.
+    /// The number of lines: a last line counts whether or not a line break ends it, and an empty
+    /// file has none.
     pub lines: u64,
 }
 
@@ -1826,14 +1829,15 @@ impl Index {
         Ok(Some(items))
     }
 
-    /// One sample source file by id (`<cs|vb>/<project>/<path>`, case-insensitive).
+    /// One sample source file by id (`<cs|vb>/<project>/<path>` or `programs/<project>/<path>`,
+    /// case-insensitive).
     ///
     /// # Errors
     ///
-    /// [`DbError::InputTooLong`] when `id` is over [`MAX_NAME_BYTES`]; [`DbError::Sqlite`] when
+    /// [`DbError::InputTooLong`] when `id` is over [`MAX_SAMPLE_ID_BYTES`]; [`DbError::Sqlite`] when
     /// the database cannot be read.
     pub fn sample(&self, id: &str) -> Result<Option<Sample>, DbError> {
-        check_len("sample id", id, MAX_NAME_BYTES)?;
+        check_len("sample id", id, MAX_SAMPLE_ID_BYTES)?;
         self.conn
             .prepare_cached(
                 "SELECT sample_id, language, project, path, source FROM samples WHERE sample_id = ?1",
@@ -1866,7 +1870,10 @@ impl Index {
         self.conn
             .prepare_cached(
                 "SELECT sample_id, language, project, path,
-                        length(source) - length(replace(source, char(10), '')) + 1
+                        CASE WHEN length(source) = 0 THEN 0
+                             ELSE length(source) - length(replace(source, char(10), ''))
+                                  + (substr(source, -1) <> char(10))
+                        END
                  FROM samples WHERE ?1 IS NULL OR project = ?1 ORDER BY sample_id",
             )
             .map_err(err("list samples"))?
@@ -1952,7 +1959,7 @@ fn help_param(name: &str, description: &Option<String>) -> ParamInfo {
 }
 
 fn sample_language(tag: &str) -> SampleLanguage {
-    if tag == "vb" { SampleLanguage::VisualBasic } else { SampleLanguage::CSharp }
+    SampleLanguage::from_tag(tag).unwrap_or(SampleLanguage::CSharp)
 }
 
 struct HelpOnlyDoc {

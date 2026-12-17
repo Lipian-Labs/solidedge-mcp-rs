@@ -4,17 +4,22 @@
 //! The binary is thin ([`cli::run`]); the modules are public so the integration tests can drive
 //! them directly.
 //!
-//! - [`cli`]: the command line (`index build`, `index stats`, `serve`) and exit codes.
-//! - [`index_build`]: building the index from type libraries or IDL files, plus optional help.
-//! - [`paths`]: where the index, the installation and the help folder are.
-//! - [`server`]: the MCP server and its five read-only lookup tools.
+//! - [`cli`]: the command line (`index build`, `index stats`, `sdk status`, `sdk install`,
+//!   `serve`) and exit codes.
+//! - [`index_build`]: building the index from type libraries or IDL files, plus the optional SDK.
+//! - [`mode`]: the permission mode (`SE_MCP_MODE`).
+//! - [`paths`]: where the index, the installation, the SDK and the help cache are.
+//! - [`sdk`]: the SDK's status and setup, worded for the command line and the tools.
+//! - [`server`]: the MCP server: five read-only lookup tools and two SDK tools.
 //! - [`render`]: typed query results to compact text for a model.
 //! - [`output`]: the only writer to stdout and stderr.
 #![forbid(unsafe_code)]
 
 pub mod cli;
 pub mod index_build;
+pub mod mode;
 pub mod output;
 pub mod paths;
 pub mod render;
+pub mod sdk;
 pub mod server;

@@ -3,9 +3,10 @@
 //! test, an extracted SDK help folder) and runs every tool once through the server. Ignored by
 //! default: Solid Edge and its SDK are Siemens-owned and never part of the repository.
 //!
-//! ```sh
+//! ```powershell
 //! cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
-//! SE_MCP_SDK=/path/to/sdk cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
+//! $env:SE_MCP_SDK = "<sdk folder>"
+//! cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture
 //! ```
 //!
 //! `SE_MCP_INSTALL` picks an installation, otherwise the registry is asked. The index goes to a
@@ -25,7 +26,9 @@ use se_index::db::{Index, UnmatchReason};
 use se_index::help::PageKind;
 use se_index::idl::{Library, TypeDef};
 use serde_json::{Value, json};
-use solidedge_mcp::index_build::{self, BuildPlan, BuildSummary, SignatureSource, human_size};
+use solidedge_mcp::index_build::{
+    self, BuildPlan, BuildSummary, SdkPlan, SignatureSource, human_size,
+};
 use solidedge_mcp::paths::{self, ProcessEnv};
 use solidedge_mcp::server::SolidEdgeServer;
 
@@ -47,14 +50,16 @@ mod support {
 
     pub(crate) fn build(name: &str, with_help: bool) -> BuildSummary {
         let dir = common::scratch(&format!("real-{name}-{}", profile()));
-        let help = with_help.then(|| {
+        let sdk = if with_help {
             let (sdk, _) = paths::named_sdk(None, &ProcessEnv).expect("set SE_MCP_SDK");
-            paths::find_help(&sdk).unwrap()
-        });
+            SdkPlan::at(&sdk, Some(dir.join("help cache")))
+        } else {
+            SdkPlan::none()
+        };
         let plan = BuildPlan {
             index: dir.join("index.db"),
             signatures: SignatureSource::TypeLibraries { program: program() },
-            help,
+            sdk,
         };
         let started = Instant::now();
         let summary = index_build::build(&plan, &mut |_| {}).unwrap();

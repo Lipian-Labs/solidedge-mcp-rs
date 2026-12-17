@@ -1000,7 +1000,13 @@ fn build_items(
     for (id, sample_id, language, project, path, source) in &rows {
         let file = path.rsplit('/').next().unwrap_or(path);
         let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-        let language = if language == "cs" { "C#" } else { "Visual Basic" };
+        let language =
+            crate::help::SampleLanguage::from_tag(language).map_or("unknown", |l| l.label());
+        let what = if sample_id.starts_with(super::SAMPLE_PROGRAMS_PREFIX) {
+            "sample program"
+        } else {
+            "sample"
+        };
         writer.add(&Item {
             kind: ITEM_SAMPLE,
             ref_id: *id,
@@ -1012,7 +1018,7 @@ fn build_items(
             name_keys: keys([stem, file]),
             qual_key: format!("{}.{}", key(project), key(stem)),
             signature: None,
-            summary: Some(format!("{language} sample, project {project}")),
+            summary: Some(format!("{language} {what}, project {project}")),
             fts_name: format!("{project} {path}"),
             fts_words: split_names(
                 project.split(|c: char| !c.is_alphanumeric()).chain(path.split(['/', '.'])),

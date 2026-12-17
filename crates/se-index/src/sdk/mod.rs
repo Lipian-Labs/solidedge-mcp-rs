@@ -19,7 +19,8 @@
 //!   an archive's central directory. [`install_sources`] unpacks or copies them into the home,
 //!   part by part, through a staging folder; [`choose_home`] picks a writable home.
 //! - [`decompile_help`] turns `sesdk.chm` into a cached folder of HTML pages and a contents file
-//!   (Windows only, through the system's `hh.exe`).
+//!   (Windows only, through the system's `hh.exe`), checked against the help file's own
+//!   directory of pages ([`listed_pages`]) before it is cached.
 //! - [`sample_roots`] lists the sample folders to index; [`crate::help::read_sample_programs`]
 //!   reads the `Sample_Programs` layout.
 //!
@@ -29,6 +30,7 @@
 //! before anything is moved into the home, and writes happen only below the chosen home.
 
 mod archive;
+mod chm;
 mod decompile;
 mod eocd;
 mod install;
@@ -43,13 +45,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::help::HelpError;
 
 pub use archive::{SourceKind, identify_source};
+pub use chm::{MAX_DIRECTORY_BYTES, MAX_DIRECTORY_ENTRIES, listed_files, listed_pages};
 pub use decompile::{
-    CACHE_MARKER, DECOMPILE_TIMEOUT, MAX_HELP_FILE_BYTES, cache_key, contents_file, decompile_help,
+    CACHE_FORMAT, CACHE_MARKER, DECOMPILE_RETRIES, DECOMPILE_TIMEOUT, HH_MAX_PATH_CHARS,
+    MAX_HELP_FILE_BYTES, cache_key, cached_decompile, contents_file, decompile_help,
     decompile_help_with,
 };
 pub use install::{
-    HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, STALE_STAGING_AGE,
-    SkippedPart, SourceReport, choose_home, choose_home_with, install_sources,
+    HomeChoice, HomeReason, INSTALL_LOCK, InstallOptions, InstallReport, PlacedPart,
+    STALE_STAGING_AGE, SkippedPart, SourceReport, choose_home, choose_home_with, install_sources,
 };
 pub use layout::{
     PartStatus, SampleRoot, SampleRootKind, SdkHome, SdkLocation, SdkPart, SdkSource, SdkStatus,
@@ -249,6 +253,20 @@ pub enum SdkError {
         /// The cause.
         source: io::Error,
     },
+    /// The lock file serialising installs into one SDK home could not be created or locked.
+    /// Carried once, by [`InstallReport::home_error`], with the original cause.
+    HomeLock {
+        /// The lock file (or the home, when it could not be created).
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
+    },
+    /// A source was not installed because its SDK home could not be locked; the cause is in
+    /// [`InstallReport::home_error`] (an I/O error cannot be copied into every source).
+    HomeUnavailable {
+        /// The lock file (or the home, when it could not be created).
+        path: PathBuf,
+    },
     /// The help decompiler `hh.exe` is not in the Windows folder.
     HelpToolMissing {
         /// Where it was looked for.
@@ -273,6 +291,23 @@ pub enum SdkError {
     DecompileEmpty {
         /// The help file.
         chm: PathBuf,
+    },
+    /// The decompiled output lacks pages the help file's directory lists, after the retries (or
+    /// at once when path length alone explains it).
+    IncompleteDecompile {
+        /// The help file.
+        chm: PathBuf,
+        /// How many pages the help file lists.
+        expected: usize,
+        /// How many of them were written.
+        found: usize,
+        /// Every missing page's full path would be longer than [`HH_MAX_PATH_CHARS`]: no retry
+        /// can fix that.
+        path_limit: bool,
+        /// With `path_limit`: some missing page's name alone is too long to fit under any folder
+        /// (even a staging folder directly in a drive root), so a shorter help cache path cannot
+        /// help either. Without it, a shorter help cache path fixes the decompile.
+        names_too_long: bool,
     },
     /// Decompiled help pages could not be listed.
     Help {
@@ -331,6 +366,12 @@ impl fmt::Display for SdkError {
             Self::CacheLock { path, source } => {
                 write!(f, "cannot lock the help cache with {}: {source}", path.display())
             }
+            Self::HomeLock { path, source } => {
+                write!(f, "cannot lock the SDK home with {}: {source}", path.display())
+            }
+            Self::HomeUnavailable { path } => {
+                write!(f, "not installed: the SDK home could not be locked with {}", path.display())
+            }
             Self::EntryTooLarge { path, entry, size, limit } => write!(
                 f,
                 "{} refused: entry `{entry}` is {size} bytes, over the {limit}-byte cap",
@@ -370,6 +411,39 @@ impl fmt::Display for SdkError {
                 "decompiling {} produced no pages or no contents file; is it a compiled help file?",
                 chm.display()
             ),
+            Self::IncompleteDecompile {
+                chm,
+                expected,
+                found,
+                path_limit: true,
+                names_too_long: false,
+            } => write!(
+                f,
+                "decompiling {} wrote {found} of the {expected} pages it lists: the others' paths \
+                 would be longer than the {HH_MAX_PATH_CHARS} characters hh.exe can write, so use \
+                 a help cache folder with a shorter path",
+                chm.display()
+            ),
+            Self::IncompleteDecompile {
+                chm,
+                expected,
+                found,
+                path_limit: true,
+                names_too_long: true,
+            } => write!(
+                f,
+                "decompiling {} wrote {found} of the {expected} pages it lists: the help file \
+                 holds page names too long for hh.exe to write under any folder (its limit is \
+                 {HH_MAX_PATH_CHARS} characters for the whole path), so a shorter help cache path \
+                 cannot help",
+                chm.display()
+            ),
+            Self::IncompleteDecompile { chm, expected, found, path_limit: false, .. } => write!(
+                f,
+                "decompiling {} wrote only {found} of the {expected} pages it lists, also when \
+                 tried again",
+                chm.display()
+            ),
             Self::Help { source } => write!(f, "{source}"),
             Self::Unsupported { what } => write!(f, "{what} needs Windows"),
         }
@@ -383,7 +457,7 @@ impl std::error::Error for SdkError {
             Self::Archive { source, .. } => Some(&**source),
             Self::Help { source } => Some(source),
             Self::RestoreFailed { restore, .. } => Some(restore),
-            Self::CacheLock { source, .. } => Some(source),
+            Self::CacheLock { source, .. } | Self::HomeLock { source, .. } => Some(source),
             _ => None,
         }
     }

@@ -5,19 +5,69 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::programs::ProgramLanguage;
 use super::text::decode;
 use super::{HelpError, MAX_SAMPLE_BYTES, read_capped};
 
 /// The language of a sample source file, from its extension.
+///
+/// [`read_samples`] only produces [`SampleLanguage::CSharp`] and [`SampleLanguage::VisualBasic`];
+/// the other two come from the sample programs ([`crate::help::ProgramLanguage`]), which the index
+/// stores in the same table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SampleLanguage {
     /// A `.cs` file.
     CSharp,
     /// A `.vb` file.
     VisualBasic,
+    /// A `.cpp` or `.h` file (sample programs only).
+    Cpp,
+    /// A `.bas`, `.frm` or `.cls` file, classic Visual Basic (sample programs only).
+    VisualBasic6,
+}
+
+impl From<ProgramLanguage> for SampleLanguage {
+    fn from(language: ProgramLanguage) -> Self {
+        match language {
+            ProgramLanguage::CSharp => Self::CSharp,
+            ProgramLanguage::VisualBasic => Self::VisualBasic,
+            ProgramLanguage::Cpp => Self::Cpp,
+            ProgramLanguage::VisualBasic6 => Self::VisualBasic6,
+        }
+    }
 }
 
 impl SampleLanguage {
+    /// The short tag the index stores: `cs`, `vb`, `cpp` or `vb6`.
+    #[must_use]
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::CSharp => "cs",
+            Self::VisualBasic => "vb",
+            Self::Cpp => "cpp",
+            Self::VisualBasic6 => "vb6",
+        }
+    }
+
+    /// The language for a stored tag (see [`SampleLanguage::tag`]); `None` for an unknown tag.
+    #[must_use]
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        [Self::CSharp, Self::VisualBasic, Self::Cpp, Self::VisualBasic6]
+            .into_iter()
+            .find(|l| l.tag() == tag)
+    }
+
+    /// The language's name for people: `C#`, `Visual Basic`, `C++`, `Visual Basic 6`.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CSharp => "C#",
+            Self::VisualBasic => "Visual Basic",
+            Self::Cpp => "C++",
+            Self::VisualBasic6 => "Visual Basic 6",
+        }
+    }
+
     fn from_path(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
         if ext.eq_ignore_ascii_case("cs") {

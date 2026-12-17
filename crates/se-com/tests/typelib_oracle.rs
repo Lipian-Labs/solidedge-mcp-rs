@@ -20,7 +20,8 @@
 //!
 //! Ignored by default: it needs Solid Edge installed and an SDK copy, neither of which is in the
 //! repository. Run it with
-//! `SE_MCP_SDK=<sdk folder> cargo test -p se-com --test typelib_oracle -- --ignored --nocapture`;
+//! `$env:SE_MCP_SDK = "<sdk folder>"; cargo test -p se-com --test typelib_oracle -- --ignored
+//! --nocapture` (PowerShell);
 //! without `SE_MCP_SDK` it looks for `sdk/` at the workspace root.
 #![cfg(windows)]
 

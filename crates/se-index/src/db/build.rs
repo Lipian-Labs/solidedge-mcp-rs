@@ -13,9 +13,13 @@ use super::link::{self, LinkOutcome};
 use super::schema::{APPLICATION_ID, SCHEMA};
 use super::signature::{LogicalKind, logical_members, signature};
 use super::text::present;
-use super::{MAX_META_BYTES, META_SCHEMA_VERSION, SCHEMA_VERSION};
+use super::{
+    MAX_META_BYTES, MAX_SAMPLE_ID_BYTES, META_SCHEMA_VERSION, SAMPLE_PROGRAMS_PREFIX,
+    SCHEMA_VERSION,
+};
 use crate::help::{
-    HelpPage, Language, PageContent, PageKind, PageName, SampleFile, SampleLanguage, Toc,
+    HelpPage, Language, PageContent, PageKind, PageName, ProgramFile, SampleFile, SampleLanguage,
+    Toc,
 };
 use crate::idl::{InterfaceKind, Library, RecordKind, TypeDef, TypeFlags};
 
@@ -750,34 +754,53 @@ impl IndexBuilder {
         Ok(())
     }
 
-    /// Add one sample source file. Its id is `<cs|vb>/<project>/<relative path>`; a later file
-    /// with the same id replaces the earlier one.
+    /// Add one API sample source file. Its id is `<cs|vb>/<project>/<relative path>`; a later file
+    /// with the same id replaces the earlier one. A file whose id would be longer than
+    /// [`MAX_SAMPLE_ID_BYTES`] is left out (it could never be opened by id) and `false` returned.
     ///
     /// # Errors
     ///
     /// [`DbError::Sqlite`] when the row cannot be written.
-    pub fn add_sample(&mut self, sample: &SampleFile) -> Result<(), DbError> {
-        let language = match sample.language {
-            SampleLanguage::CSharp => "cs",
-            SampleLanguage::VisualBasic => "vb",
-        };
+    pub fn add_sample(&mut self, sample: &SampleFile) -> Result<bool, DbError> {
+        let language = sample.language.tag();
         let id = format!("{language}/{}/{}", sample.project, sample.relative_path);
+        self.insert_sample(&id, language, &sample.project, &sample.relative_path, &sample.source)
+    }
+
+    /// Add one source file of the separately downloaded sample programs. Its id is
+    /// `programs/<project>/<relative path>` ([`SAMPLE_PROGRAMS_PREFIX`]), so it never collides
+    /// with an API sample of the same project name; a later file with the same id replaces the
+    /// earlier one. It is listed, searched and read like any other sample. A file whose id would
+    /// be longer than [`MAX_SAMPLE_ID_BYTES`] is left out and `false` returned.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Sqlite`] when the row cannot be written.
+    pub fn add_sample_program(&mut self, program: &ProgramFile) -> Result<bool, DbError> {
+        let language = SampleLanguage::from(program.language).tag();
+        let id = format!("{SAMPLE_PROGRAMS_PREFIX}{}/{}", program.project, program.relative_path);
+        self.insert_sample(&id, language, &program.project, &program.relative_path, &program.source)
+    }
+
+    fn insert_sample(
+        &mut self,
+        id: &str,
+        language: &str,
+        project: &str,
+        path: &str,
+        source: &str,
+    ) -> Result<bool, DbError> {
+        if id.len() > MAX_SAMPLE_ID_BYTES {
+            return Ok(false);
+        }
         self.conn()?
             .prepare_cached(
                 "INSERT OR REPLACE INTO samples (sample_id, language, project, path, source)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
             )
-            .and_then(|mut s| {
-                s.execute(params![
-                    id,
-                    language,
-                    sample.project,
-                    sample.relative_path,
-                    sample.source
-                ])
-            })
+            .and_then(|mut s| s.execute(params![id, language, project, path, source]))
             .map_err(DbError::sqlite("write a sample"))?;
-        Ok(())
+        Ok(true)
     }
 
     /// Link the help pages to the signatures, fill the search index, commit, and move the file

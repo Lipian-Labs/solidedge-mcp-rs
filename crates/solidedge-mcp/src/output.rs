@@ -4,7 +4,8 @@
 //! The workspace denies `print!`/`eprint!` because, in `serve`, stdout carries the MCP protocol
 //! and a stray line corrupts it. `index build` and `index stats` are not protocol commands: their
 //! report goes to stdout so it can be piped, while progress and diagnostics always go to stderr.
-//! `serve` writes nothing here except fatal start-up errors on stderr.
+//! `serve` writes nothing here except fatal start-up errors and a warning about an unknown
+//! `SE_MCP_MODE` value, both on stderr.
 
 use std::io::{self, Stderr, Stdout, Write};
 

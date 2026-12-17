@@ -1,19 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `index build`: read the signatures (type libraries, or IDL files), optionally add an extracted
-//! help folder and samples, and write the index; plus the human-readable reports of `index build`
-//! and `index stats`.
+//! `index build`: read the signatures (type libraries, or IDL files), add what the optional SDK
+//! holds (help pages and contents, API samples, sample programs), and write the index; plus the
+//! human-readable reports of `index build` and `index stats`.
 //!
 //! The build is atomic: [`IndexBuilder`] writes a temporary file next to the target and renames it
 //! over the target only when everything succeeded, so a failed build leaves an existing index as
 //! it was.
 //!
+//! # The SDK
+//!
+//! The SDK home is found by the caller ([`crate::paths::locate_sdk`]) and inspected into a
+//! [`SdkPlan`]. A compiled help file is decompiled into the help cache through the decompiler
+//! passed to [`build_with`] ([`decompile_help`] by default; tests inject one). A failed decompile
+//! never fails the build: the index is built without help pages (or from an extracted help folder
+//! when the home also has one) and the report says why and what to do. Each part is optional and
+//! independent.
+//!
 //! # Provenance
 //!
 //! The index records where it came from in its `meta` table: the source kind (`type libraries` or
-//! `idl`), the tool version, the build time (UTC, RFC 3339), and the full path of the signature
-//! source and of the help folder ([`META_SOURCE_PATH`], [`META_HELP_PATH`]). The index is local to
-//! the user and never shared, so full paths are kept there for `index stats`; the MCP tools never
-//! print metadata or paths.
+//! `idl`), the tool version, the build time (UTC, RFC 3339), the full path of the signature source,
+//! of the help folder, of the samples and sample-programs folders and of the SDK home, the SDK
+//! parts used and missing, the help source kind (`compiled` or `extracted`), why the help file
+//! could not be decompiled and why the table of contents was left out when those failed, and,
+//! when no SDK was found, the missing parts and where the SDK belongs (`sdk_destination`). An
+//! unreadable contents file never blocks the index. The index is local to the user and never
+//! shared, so full paths are kept
+//! there for `index stats`; the MCP tools never print metadata or paths.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,22 +35,45 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use se_index::db::{
-    BuildReport, DbError, IndexBuilder, IndexStats, META_BUILT_AT, META_SOURCE_KIND,
-    META_TOOL_VERSION, UnmatchReason,
+    BuildReport, DbError, IndexBuilder, IndexStats, MAX_SAMPLE_ID_BYTES, META_BUILT_AT,
+    META_SOURCE_KIND, META_TOOL_VERSION, UnmatchReason,
 };
 use se_index::help::{
-    HelpError, PageKind, PageOutcome, list_pages, read_page, read_samples, read_toc,
+    HelpError, PageKind, PageOutcome, SampleLanguage, list_pages, read_page, read_sample_programs,
+    read_samples, read_toc,
 };
 use se_index::idl::{Library, ParseOptions, parse_idl_file};
+use se_index::sdk::{
+    PartStatus, SampleRootKind, SdkError, SdkPart, SdkSource, SdkStatus, cached_decompile,
+    contents_file, decompile_help, sample_roots,
+};
 
-use crate::paths::{HelpSources, last_component};
+use crate::paths::last_component;
+use crate::sdk::{missing_lines, missing_lines_without_home, source_words};
 
 /// Metadata key: the full path the signatures were read from (local to the user).
 pub const META_SOURCE_PATH: &str = "source_path";
-/// Metadata key: the full path of the extracted help folder, when one was added.
+/// Metadata key: the full path of the help pages folder, when one was added.
 pub const META_HELP_PATH: &str = "help_path";
-/// Metadata key: the full path of the samples folder, when one was added.
+/// Metadata key: the full path of the API samples folder, when one was added.
 pub const META_SAMPLES_PATH: &str = "samples_path";
+/// Metadata key: the full path of the sample-programs folder, when one was added.
+pub const META_SAMPLE_PROGRAMS_PATH: &str = "sample_programs_path";
+/// Metadata key: the full path of the SDK home, when one was found.
+pub const META_SDK_HOME: &str = "sdk_home";
+/// Metadata key: the SDK parts used, by file name, comma-separated.
+pub const META_SDK_PARTS: &str = "sdk_parts";
+/// Metadata key: the SDK parts missing, by file name, comma-separated.
+pub const META_SDK_MISSING: &str = "sdk_missing";
+/// Metadata key: `compiled` (the help file, decompiled) or `extracted` (a folder of pages).
+pub const META_HELP_SOURCE: &str = "help_source";
+/// Metadata key: why the compiled help file could not be decompiled, when that failed.
+pub const META_HELP_FAILURE: &str = "help_failure";
+/// Metadata key: why the table of contents was left out, when its file could not be read.
+pub const META_CONTENTS_FAILURE: &str = "help_contents_failure";
+/// Metadata key: where the SDK should go when none was found (`<install root>\SDK`, or a
+/// placeholder for it), so `index stats` can repeat where each missing part belongs.
+pub const META_SDK_DESTINATION: &str = "sdk_destination";
 /// `source_kind` for type libraries.
 pub const SOURCE_TYPE_LIBRARIES: &str = "type libraries";
 /// `source_kind` for IDL files.
@@ -45,8 +81,13 @@ pub const SOURCE_IDL: &str = "idl";
 
 /// The line printed when no help was added.
 pub const NO_HELP_NOTE: &str = "No help was added: remarks, examples, guides and samples are \
-    unavailable; signatures and one-line descriptions work. To add them, rebuild with --sdk \
-    <extracted help folder> (or set SE_MCP_SDK).";
+    unavailable; signatures and one-line descriptions work. To add them, set the optional SDK up \
+    with `solidedge-mcp sdk install <downloaded archive>...` (or point --sdk / SE_MCP_SDK at \
+    it) and run `solidedge-mcp index build` again.";
+
+/// The decompiler [`build_with`] uses: `(help file, cache root) -> decompiled folder`, with the
+/// signature of [`decompile_help`].
+pub type Decompiler<'a> = &'a dyn Fn(&Path, &Path) -> Result<PathBuf, SdkError>;
 
 /// Where the signatures come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +111,65 @@ pub struct BuildPlan {
     pub index: PathBuf,
     /// The signatures.
     pub signatures: SignatureSource,
-    /// The optional help enrichment.
-    pub help: Option<HelpSources>,
+    /// The optional SDK.
+    pub sdk: SdkPlan,
+}
+
+/// The optional SDK, as found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SdkPlan {
+    /// The home and its parts, or where it was looked for.
+    pub found: FoundSdk,
+    /// The folder decompiled help is cached in; `None` when it cannot be known.
+    pub help_cache: Option<PathBuf>,
+    /// The installation root, for saying where missing parts belong.
+    pub install_root: Option<PathBuf>,
+    /// How an explicit home was named (`--sdk` or `SE_MCP_SDK`), for the report.
+    pub explicit_label: &'static str,
+}
+
+impl SdkPlan {
+    /// No SDK, nothing looked at.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            found: FoundSdk::None { tried: Vec::new() },
+            help_cache: None,
+            install_root: None,
+            explicit_label: "--sdk",
+        }
+    }
+
+    /// The SDK at `path` (any form `SdkHome::inspect` accepts), named explicitly.
+    #[must_use]
+    pub fn at(path: &Path, help_cache: Option<PathBuf>) -> Self {
+        Self {
+            found: FoundSdk::Home {
+                status: se_index::sdk::SdkHome::inspect(path),
+                source: SdkSource::Explicit,
+            },
+            help_cache,
+            install_root: None,
+            explicit_label: "--sdk",
+        }
+    }
+}
+
+/// What the SDK lookup found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FoundSdk {
+    /// A home, inspected.
+    Home {
+        /// Its parts.
+        status: SdkStatus,
+        /// Which candidate it was.
+        source: SdkSource,
+    },
+    /// No home; the candidates looked at.
+    None {
+        /// In lookup order.
+        tried: Vec<PathBuf>,
+    },
 }
 
 /// A library that was read.
@@ -107,6 +205,70 @@ pub struct HelpSummary {
     pub samples: usize,
     /// Sample files or folders left out (build output, generated files, unreadable).
     pub samples_skipped: usize,
+    /// Sample files left out because their id would be longer than [`MAX_SAMPLE_ID_BYTES`].
+    pub samples_id_too_long: usize,
+    /// Sample-program files added, by language label (`C#`, `C++`...).
+    pub programs: BTreeMap<&'static str, usize>,
+    /// Sample-program files or folders left out.
+    pub programs_skipped: usize,
+    /// Sample-program files left out because their id would be longer than
+    /// [`MAX_SAMPLE_ID_BYTES`].
+    pub programs_id_too_long: usize,
+    /// Why the table of contents was left out, when its file could not be read.
+    pub contents_failure: Option<String>,
+}
+
+impl HelpSummary {
+    /// Sample-program files added, all languages.
+    #[must_use]
+    pub fn program_files(&self) -> usize {
+        self.programs.values().fold(0, |a, n| a.saturating_add(*n))
+    }
+}
+
+/// Where the help pages came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpSourceKind {
+    /// The compiled help file, decompiled into the cache.
+    Compiled,
+    /// An already extracted help folder.
+    Extracted,
+}
+
+impl HelpSourceKind {
+    /// `compiled` or `extracted`, as stored.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compiled => "compiled",
+            Self::Extracted => "extracted",
+        }
+    }
+}
+
+/// What the build did with the SDK.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SdkSummary {
+    /// The SDK home, when one was found.
+    pub home: Option<PathBuf>,
+    /// How it was found, in words.
+    pub found_as: Option<String>,
+    /// The candidates looked at, when none was found.
+    pub tried: Vec<PathBuf>,
+    /// The parts indexed.
+    pub used: Vec<SdkPart>,
+    /// The parts found but not indexed.
+    pub unused: Vec<SdkPart>,
+    /// Where the help pages came from.
+    pub help_source: Option<HelpSourceKind>,
+    /// Why the compiled help file could not be decompiled, with what to do.
+    pub help_failure: Option<String>,
+    /// Where the SDK should go, when none was found.
+    pub destination: Option<PathBuf>,
+    /// The parts a user can still add.
+    pub missing: Vec<SdkPart>,
+    /// One line per missing part, saying where it belongs.
+    pub missing_lines: Vec<String>,
 }
 
 /// What a build did.
@@ -120,8 +282,10 @@ pub struct BuildSummary {
     pub skipped: Vec<Skipped>,
     /// Constructs the IDL parser skipped, in all files.
     pub idl_diagnostics: usize,
-    /// The help step, when help was given.
+    /// The help step, when any help, samples or sample programs were added.
     pub help: Option<HelpSummary>,
+    /// The SDK lookup and what was used.
+    pub sdk: SdkSummary,
     /// The builder's report.
     pub report: BuildReport,
     /// The index written.
@@ -222,13 +386,26 @@ struct Signatures {
     diagnostics: usize,
 }
 
-/// Run a build. `progress` receives one line at a time (the caller sends it to stderr or drops
-/// it).
+/// Run a build with the real help decompiler ([`decompile_help`]). `progress` receives one
+/// line at a time (the caller sends it to stderr or drops it).
 ///
 /// # Errors
 ///
 /// [`BuildError`]; an existing index is left as it was.
 pub fn build(plan: &BuildPlan, progress: &mut dyn FnMut(&str)) -> Result<BuildSummary, BuildError> {
+    build_with(plan, progress, &decompile_help)
+}
+
+/// [`build`] with the help decompiler injected.
+///
+/// # Errors
+///
+/// [`BuildError`]; an existing index is left as it was. A failed decompile is not an error.
+pub fn build_with(
+    plan: &BuildPlan,
+    progress: &mut dyn FnMut(&str),
+    decompile: Decompiler<'_>,
+) -> Result<BuildSummary, BuildError> {
     let started = Instant::now();
     let (source_kind, source_path, signatures) = match &plan.signatures {
         SignatureSource::Idl { dir } => (SOURCE_IDL, dir, read_idl_dir(dir, progress)?),
@@ -241,6 +418,8 @@ pub fn build(plan: &BuildPlan, progress: &mut dyn FnMut(&str)) -> Result<BuildSu
     if libraries.is_empty() {
         return Err(BuildError::NoLibraryRead { skipped });
     }
+
+    let inputs = resolve_sdk(&plan.sdk, decompile, progress);
 
     if let Some(parent) = plan.index.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
@@ -262,13 +441,18 @@ pub fn build(plan: &BuildPlan, progress: &mut dyn FnMut(&str)) -> Result<BuildSu
     builder.set_meta(META_TOOL_VERSION, env!("CARGO_PKG_VERSION"))?;
     builder.set_meta(META_BUILT_AT, &rfc3339_utc(SystemTime::now()))?;
 
-    let help = add_help(
+    let mut help = add_help(
         &mut builder,
-        plan.help.as_ref().and_then(|h| h.pages.as_deref()),
-        plan.help.as_ref().and_then(|h| h.contents.as_deref()),
-        plan.help.as_ref().and_then(|h| h.samples.as_deref()),
+        inputs.pages.as_deref(),
+        inputs.contents.as_deref(),
+        inputs.api_samples.as_deref(),
         progress,
     )?;
+    if let Some(dir) = &inputs.programs {
+        let summary = help.get_or_insert_with(HelpSummary::default);
+        add_sample_programs(&mut builder, dir, summary, progress)?;
+    }
+    record_sdk(&mut builder, &inputs.summary)?;
 
     progress("linking help to signatures and building the search index");
     let report = builder.finish()?;
@@ -279,11 +463,218 @@ pub fn build(plan: &BuildPlan, progress: &mut dyn FnMut(&str)) -> Result<BuildSu
         skipped,
         idl_diagnostics: diagnostics,
         help,
+        sdk: inputs.summary,
         report,
         index: plan.index.clone(),
         index_bytes,
         elapsed: started.elapsed(),
     })
+}
+
+/// The folders and files the SDK step feeds to the index, and what it did.
+struct SdkInputs {
+    pages: Option<PathBuf>,
+    contents: Option<PathBuf>,
+    api_samples: Option<PathBuf>,
+    programs: Option<PathBuf>,
+    summary: SdkSummary,
+}
+
+/// Work out what to index from the SDK: decompile the help file (or take extracted help), and
+/// pick the sample folders. Never fails: a failed decompile is reported in the summary.
+fn resolve_sdk(
+    plan: &SdkPlan,
+    decompile: Decompiler<'_>,
+    progress: &mut dyn FnMut(&str),
+) -> SdkInputs {
+    let mut inputs = SdkInputs {
+        pages: None,
+        contents: None,
+        api_samples: None,
+        programs: None,
+        summary: SdkSummary::default(),
+    };
+    let (status, source) = match &plan.found {
+        FoundSdk::Home { status, source } => (status, *source),
+        FoundSdk::None { tried } => {
+            inputs.summary.tried.clone_from(tried);
+            inputs.summary.destination = Some(
+                plan.install_root
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(crate::sdk::INSTALL_PLACEHOLDER))
+                    .join("SDK"),
+            );
+            inputs.summary.missing =
+                SdkPart::ALL.into_iter().filter(|p| *p != SdkPart::ExtractedHelp).collect();
+            inputs.summary.missing_lines = missing_lines_without_home(plan.install_root.as_deref());
+            return inputs;
+        }
+    };
+    let summary = &mut inputs.summary;
+    summary.home = Some(status.home.clone());
+    summary.found_as = Some(source_words(source, plan.explicit_label));
+    summary.missing = status.missing();
+    summary.missing_lines = missing_lines(status);
+    progress(&format!("SDK home: {}", status.home.display()));
+
+    if let Some(chm) = status.path(SdkPart::HelpFile) {
+        match &plan.help_cache {
+            Some(cache) => {
+                let cached = cached_decompile(chm, cache).is_some();
+                progress(if cached {
+                    "using the decompiled help from the cache"
+                } else {
+                    "decompiling the SDK help file into the cache: the first run takes about a \
+                     minute, later builds reuse it"
+                });
+                match decompile(chm, cache) {
+                    Ok(dir) => {
+                        inputs.contents = contents_file(&dir);
+                        inputs.pages = Some(dir);
+                        summary.help_source = Some(HelpSourceKind::Compiled);
+                        summary.used.push(SdkPart::HelpFile);
+                    }
+                    Err(err) => {
+                        progress(&format!("decompiling the help file failed: {err}"));
+                        summary.help_failure = Some(decompile_failure(&err, cache));
+                    }
+                }
+            }
+            None => {
+                summary.help_failure = Some(
+                    "The compiled help file could not be decompiled: no folder is known for the \
+                     decompiled help (the per-user data folder is unknown); set \
+                     SE_MCP_HELP_CACHE to a writable folder and run `solidedge-mcp index build` \
+                     again."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    if inputs.pages.is_none()
+        && let Some(dir) = status.path(SdkPart::ExtractedHelp)
+    {
+        if summary.help_failure.is_some() {
+            progress("using the extracted help folder instead");
+        }
+        inputs.contents = contents_file(dir);
+        inputs.pages = Some(dir.to_path_buf());
+        summary.help_source = Some(HelpSourceKind::Extracted);
+        summary.used.push(SdkPart::ExtractedHelp);
+    }
+    for root in sample_roots(status) {
+        match root.kind {
+            SampleRootKind::ApiSamples => {
+                inputs.api_samples = Some(root.path);
+                summary.used.push(SdkPart::ApiSamples);
+            }
+            SampleRootKind::SamplePrograms => {
+                inputs.programs = Some(root.path);
+                summary.used.push(SdkPart::SamplePrograms);
+            }
+        }
+    }
+    summary.unused = status
+        .parts
+        .iter()
+        .filter(|p| p.path.is_some() && !summary.used.contains(&p.part))
+        .map(|p| p.part)
+        .collect();
+    inputs
+}
+
+/// Why decompiling failed, and what to do about it.
+fn decompile_failure(err: &SdkError, cache: &Path) -> String {
+    let advice = match err {
+        SdkError::Unsupported { .. } => {
+            "Decompiling the help file needs Windows; on this system point --sdk at an already \
+             extracted help folder instead."
+                .to_owned()
+        }
+        SdkError::SourceChanged { .. } => {
+            "The help file changed while it was read; run `solidedge-mcp index build` again."
+                .to_owned()
+        }
+        SdkError::HelpToolMissing { .. } => {
+            "The Windows help tool hh.exe is missing; it is part of Windows (HTML Help), so \
+             restore it and run `solidedge-mcp index build` again."
+                .to_owned()
+        }
+        SdkError::Io { .. } | SdkError::CacheLock { .. } => format!(
+            "Check that {} is writable (or set SE_MCP_HELP_CACHE to another folder) and run \
+             `solidedge-mcp index build` again.",
+            cache.display()
+        ),
+        SdkError::IncompleteDecompile { path_limit: true, names_too_long: true, .. } => {
+            "Point --sdk (or SE_MCP_SDK) at a folder of help pages extracted with another tool \
+             instead, or build without the help file."
+                .to_owned()
+        }
+        SdkError::IncompleteDecompile { path_limit: true, .. } => format!(
+            "The help cache folder {} has too long a path for hh.exe: set SE_MCP_HELP_CACHE to a \
+             folder with a short path (for example C:\\se-help) and run `solidedge-mcp index \
+             build` again.",
+            cache.display()
+        ),
+        SdkError::IncompleteDecompile { .. } => {
+            "Nothing was cached; run `solidedge-mcp index build` again, and if it keeps failing, \
+             replace the help file with `solidedge-mcp sdk install --replace <SDK archive>`."
+                .to_owned()
+        }
+        _ => "The help file may be damaged: replace it with `solidedge-mcp sdk install --replace \
+              <SDK archive>` and run `solidedge-mcp index build` again."
+            .to_owned(),
+    };
+    format!("The compiled help file could not be decompiled: {err}. {advice}")
+}
+
+/// Add the sample programs below `dir`.
+fn add_sample_programs(
+    builder: &mut IndexBuilder,
+    dir: &Path,
+    summary: &mut HelpSummary,
+    progress: &mut dyn FnMut(&str),
+) -> Result<(), BuildError> {
+    progress("reading the sample programs");
+    builder.set_meta(META_SAMPLE_PROGRAMS_PATH, &dir.display().to_string())?;
+    let set = read_sample_programs(dir).map_err(BuildError::Help)?;
+    for file in &set.files {
+        if !builder.add_sample_program(file)? {
+            summary.programs_id_too_long = summary.programs_id_too_long.saturating_add(1);
+            continue;
+        }
+        let n = summary.programs.entry(SampleLanguage::from(file.language).label()).or_default();
+        *n = n.saturating_add(1);
+    }
+    summary.programs_skipped = set.skipped.len();
+    Ok(())
+}
+
+fn part_names(parts: impl Iterator<Item = SdkPart>) -> String {
+    parts.map(SdkPart::file_name).collect::<Vec<_>>().join(", ")
+}
+
+/// Record what was used from the SDK in the index's metadata.
+fn record_sdk(builder: &mut IndexBuilder, sdk: &SdkSummary) -> Result<(), BuildError> {
+    let Some(home) = &sdk.home else {
+        // No SDK: the missing parts and where they belong, apart from any found home.
+        if let Some(destination) = &sdk.destination {
+            builder.set_meta(META_SDK_DESTINATION, &destination.display().to_string())?;
+            builder.set_meta(META_SDK_MISSING, &part_names(sdk.missing.iter().copied()))?;
+        }
+        return Ok(());
+    };
+    builder.set_meta(META_SDK_HOME, &home.display().to_string())?;
+    builder.set_meta(META_SDK_PARTS, &part_names(sdk.used.iter().copied()))?;
+    builder.set_meta(META_SDK_MISSING, &part_names(sdk.missing.iter().copied()))?;
+    if let Some(kind) = sdk.help_source {
+        builder.set_meta(META_HELP_SOURCE, kind.as_str())?;
+    }
+    if let Some(failure) = &sdk.help_failure {
+        let cut: String = failure.chars().take(1000).collect();
+        builder.set_meta(META_HELP_FAILURE, &cut)?;
+    }
+    Ok(())
 }
 
 /// Drop libraries that are the same library (name, uuid and version) as an earlier one, which
@@ -379,9 +770,8 @@ const PROGRESS_EVERY: usize = 2000;
 /// and the sample sources. Each part is optional; with none, nothing is added and `None` is
 /// returned.
 ///
-/// Today the caller passes an already extracted help folder (`--sdk` / `SE_MCP_SDK`). Locating
-/// the SDK under the installation, unpacking its archives and decompiling its compiled help file
-/// will produce the same three paths and call this function unchanged.
+/// [`build_with`] passes the decompiled help (or an extracted help folder) and the API samples
+/// of the SDK home; the sample programs are added next to it.
 ///
 /// # Errors
 ///
@@ -426,18 +816,34 @@ pub fn add_help(
     }
     if let Some(file) = contents {
         progress("reading the table of contents");
-        let toc = read_toc(file).map_err(BuildError::Help)?;
-        builder.set_toc(&toc)?;
-        summary.toc_entries = Some(toc.entries.len());
+        // Optional help never blocks the index: an unreadable contents file is left out.
+        match read_toc(file) {
+            Ok(toc) => {
+                builder.set_toc(&toc)?;
+                summary.toc_entries = Some(toc.entries.len());
+            }
+            Err(err) => {
+                let why = format!(
+                    "The table of contents was left out: {err}. Pages and samples were indexed."
+                );
+                progress(&why);
+                let cut: String = why.chars().take(1000).collect();
+                builder.set_meta(META_CONTENTS_FAILURE, &cut)?;
+                summary.contents_failure = Some(why);
+            }
+        }
     }
     if let Some(dir) = samples {
         progress("reading the samples");
         builder.set_meta(META_SAMPLES_PATH, &dir.display().to_string())?;
         let set = read_samples(dir).map_err(BuildError::Help)?;
         for sample in &set.files {
-            builder.add_sample(sample)?;
+            if builder.add_sample(sample)? {
+                summary.samples = summary.samples.saturating_add(1);
+            } else {
+                summary.samples_id_too_long = summary.samples_id_too_long.saturating_add(1);
+            }
         }
-        summary.samples = set.files.len();
         summary.samples_skipped = set.skipped.len();
     }
     Ok(Some(summary))
@@ -535,6 +941,7 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
         r.rows_in("enum_values"),
         r.rows_in("constants"),
     ));
+    lines.extend(sdk_lines(&summary.sdk));
     match &summary.help {
         None => lines.push(NO_HELP_NOTE.to_owned()),
         Some(help) => {
@@ -567,20 +974,134 @@ pub fn report_lines(summary: &BuildSummary) -> Vec<String> {
             lines.push(format!("Guide topics: {}", r.rows_in("topics")));
             match help.toc_entries {
                 Some(n) => lines.push(format!("Table of contents entries: {n}")),
-                None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
+                None => match &help.contents_failure {
+                    Some(why) => lines.push(why.clone()),
+                    None => lines.push("Table of contents: none found (no .hhc file)".to_owned()),
+                },
             }
             lines.push(format!(
-                "Samples: {} files (left out {})",
-                help.samples, help.samples_skipped
+                "Samples: {} files (left out {}{})",
+                help.samples,
+                help.samples_skipped,
+                id_too_long_words(help.samples_id_too_long)
             ));
-            if help.samples == 0 {
-                lines.push("No samples folder (API_Samples/Samples) was found.".to_owned());
+            let by_language: Vec<String> =
+                help.programs.iter().map(|(language, n)| format!("{language} {n}")).collect();
+            if summary.sdk.used.contains(&SdkPart::SamplePrograms) {
+                lines.push(format!(
+                    "Sample programs: {} files{} (left out {}{})",
+                    help.program_files(),
+                    if by_language.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", by_language.join(", "))
+                    },
+                    help.programs_skipped,
+                    id_too_long_words(help.programs_id_too_long)
+                ));
             }
         }
     }
     lines.push(format!("Index: {} ({})", summary.index.display(), human_size(summary.index_bytes)));
-    lines.push(format!("Time: {:.1?}", summary.elapsed));
+    lines.push(format!("Time: {}", ascii_duration(summary.elapsed)));
     lines
+}
+
+/// `; N more whose id would be over 256 bytes` when `n` is not zero, else nothing.
+fn id_too_long_words(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!("; {n} more whose id would be over {MAX_SAMPLE_ID_BYTES} bytes")
+    }
+}
+
+/// A duration as `<n> ms` below a second, else `<n.n> s`: ASCII only, unlike `Duration`'s
+/// `Debug` (which writes `µs`), because Windows consoles are often not UTF-8.
+#[must_use]
+pub fn ascii_duration(elapsed: Duration) -> String {
+    if elapsed < Duration::from_secs(1) {
+        format!("{} ms", elapsed.as_millis())
+    } else {
+        format!("{:.1} s", elapsed.as_secs_f64())
+    }
+}
+
+fn part_words(part: SdkPart, sdk: &SdkSummary) -> String {
+    match (part, sdk.help_source) {
+        (SdkPart::HelpFile, Some(HelpSourceKind::Compiled)) => {
+            format!("{} (decompiled into the help cache)", part.file_name())
+        }
+        (SdkPart::ExtractedHelp, _) => format!("{} (extracted help pages)", part.file_name()),
+        _ => part.file_name().to_owned(),
+    }
+}
+
+/// The SDK part of the `index build` report.
+fn sdk_lines(sdk: &SdkSummary) -> Vec<String> {
+    let mut lines = Vec::new();
+    match &sdk.home {
+        Some(home) => {
+            lines.push(format!(
+                "SDK home: {} ({})",
+                home.display(),
+                sdk.found_as.as_deref().unwrap_or("found")
+            ));
+            if sdk.used.is_empty() {
+                lines.push("SDK parts used: none".to_owned());
+            } else {
+                let used: Vec<String> = sdk.used.iter().map(|p| part_words(*p, sdk)).collect();
+                lines.push(format!("SDK parts used: {}", used.join(", ")));
+            }
+            if !sdk.unused.is_empty() {
+                lines.push(format!(
+                    "SDK parts found but not indexed: {}",
+                    part_names(sdk.unused.iter().copied())
+                ));
+            }
+        }
+        None => {
+            let tried: Vec<String> = sdk.tried.iter().map(|p| p.display().to_string()).collect();
+            lines.push(if tried.is_empty() {
+                "No SDK found (none named).".to_owned()
+            } else {
+                format!("No SDK found (looked in: {}).", tried.join(", "))
+            });
+        }
+    }
+    if let Some(failure) = &sdk.help_failure {
+        lines.push(failure.clone());
+        lines.push(if sdk.help_source == Some(HelpSourceKind::Extracted) {
+            "The extracted help pages in the SDK home were used instead.".to_owned()
+        } else {
+            "Help pages were not added.".to_owned()
+        });
+    }
+    lines.extend(sdk.missing_lines.iter().cloned());
+    lines
+}
+
+/// The missing-part lines of an index's SDK, rebuilt from its metadata.
+fn stored_missing_lines(meta: &[(String, String)]) -> Vec<String> {
+    let get = |key: &str| meta.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    let Some(home) = get(META_SDK_HOME).or_else(|| get(META_SDK_DESTINATION)) else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    let missing: Vec<&str> =
+        get(META_SDK_MISSING).unwrap_or("").split(", ").filter(|n| !n.is_empty()).collect();
+    let help_missing = missing.contains(&SdkPart::HelpFile.file_name());
+    let parts = SdkPart::ALL
+        .into_iter()
+        .map(|part| {
+            let absent = match part {
+                SdkPart::ExtractedHelp => help_missing,
+                _ => missing.contains(&part.file_name()),
+            };
+            PartStatus { part, path: (!absent).then(|| home.join(part.file_name())) }
+        })
+        .collect();
+    missing_lines(&SdkStatus { home, parts })
 }
 
 /// The report `index stats` prints on stdout.
@@ -610,12 +1131,20 @@ pub fn stats_lines(path: &Path, size: u64, stats: &IndexStats) -> Vec<String> {
     } else {
         lines.push(NO_HELP_NOTE.to_owned());
     }
+    lines.extend(stored_missing_lines(&stats.meta));
     lines
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn durations_are_ascii() {
+        assert_eq!(ascii_duration(Duration::from_micros(250)), "0 ms");
+        assert_eq!(ascii_duration(Duration::from_millis(26)), "26 ms");
+        assert_eq!(ascii_duration(Duration::from_millis(62_340)), "62.3 s");
+    }
 
     #[test]
     fn rfc3339_dates() {

@@ -1,42 +1,55 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Where things are: the index file, the Solid Edge installation, the optional extracted help
-//! folder and the samples next to it.
+//! Where things are: the index file, the Solid Edge installation, the optional SDK home, the
+//! per-user SDK fallback folder and the cache of decompiled help.
 //!
 //! Everything here is pure apart from file-system existence checks: the environment is passed in
 //! through [`Env`], so precedence rules are unit-tested with an injected environment.
 //!
 //! - Index: `--index <path>` > `SE_MCP_INDEX` > the per-user default ([`default_index_path`]).
 //! - Installation: `--install <path>` > `SE_MCP_INSTALL` > the registry (Windows only, through
-//!   `se_com::typelib::find_install_dir`). An installation root or its `Program` folder is
-//!   accepted.
-//! - Help: `--sdk <path>` > `SE_MCP_SDK` > none. The folder is an already extracted help folder
-//!   (`.html` pages and an `.hhc` contents file) or a folder whose `chm_extract` child is one;
-//!   samples are taken from `API_Samples/Samples` in that folder or next to the help folder.
+//!   [`Env::registry_install_root`]). An installation root or its `Program` folder is accepted.
+//! - SDK: `--sdk <path>` > `SE_MCP_SDK` > `<install root>\SDK` when it holds a part > the
+//!   per-user SDK folder ([`user_sdk_home`]) when it holds a part > none ([`locate_sdk`]). An
+//!   explicit path that does not exist is an error for the caller, never a silent fallback.
+//! - Help cache: `SE_MCP_HELP_CACHE` > `help-cache` in the per-user data folder
+//!   ([`help_cache_dir`]), next to the default index.
 //!
 //! An environment variable set to an empty string counts as unset.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
+
+use se_index::sdk::{SdkHome, SdkLocation};
 
 /// Names the index file, overriding the per-user default.
 pub const INDEX_ENV: &str = "SE_MCP_INDEX";
 /// Names the Solid Edge installation (its root or its `Program` folder).
 pub const INSTALL_ENV: &str = "SE_MCP_INSTALL";
-/// Names the optional SDK copy or extracted help folder.
+/// Names the SDK: its home, a folder holding it, the help file, or an extracted help folder.
 pub const SDK_ENV: &str = "SE_MCP_SDK";
+/// Names the folder decompiled help is cached in, overriding the per-user default.
+pub const HELP_CACHE_ENV: &str = "SE_MCP_HELP_CACHE";
 /// The folder under the per-user data folder that holds the index.
 pub const DATA_DIR_NAME: &str = "solidedge-mcp-rs";
 /// The index file name.
 pub const INDEX_FILE_NAME: &str = "index.db";
-/// The child folder of an SDK copy that holds the extracted help.
-pub const HELP_CHILD: &str = "chm_extract";
+/// The folder under the per-user data folder that caches decompiled help.
+pub const HELP_CACHE_DIR_NAME: &str = "help-cache";
+/// The per-user SDK home under the per-user data folder, used when the installation folder is
+/// not writable.
+pub const USER_SDK_DIR_NAME: &str = "SDK";
 
 /// Reads environment variables. [`ProcessEnv`] reads the real ones; tests pass a map.
 pub trait Env {
     /// The value of `key`, `None` when unset.
     fn var(&self, key: &str) -> Option<OsString>;
+
+    /// The installation root the system knows (the registry on Windows), asked only when neither
+    /// `--install` nor `SE_MCP_INSTALL` names one. `None` by default, so tests are hermetic.
+    fn registry_install_root(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The process environment.
@@ -46,6 +59,13 @@ pub struct ProcessEnv;
 impl Env for ProcessEnv {
     fn var(&self, key: &str) -> Option<OsString> {
         std::env::var_os(key)
+    }
+
+    #[cfg(windows)]
+    fn registry_install_root(&self) -> Option<PathBuf> {
+        // `find_install_root` reads SE_MCP_INSTALL first; callers ask only when it is unset or
+        // empty, and an empty value makes it fall through to the registry as well.
+        se_com::typelib::find_install_root()
     }
 }
 
@@ -90,17 +110,12 @@ pub enum PathError {
     },
     /// No installation was named and the registry does not know one.
     NoInstall,
-    /// The help folder given does not exist or is not a folder.
+    /// The SDK path given (`--sdk` or `SE_MCP_SDK`) does not exist.
     SdkNotFound {
         /// The path as given.
         path: PathBuf,
-    },
-    /// The folder exists but holds neither extracted help nor samples.
-    NotExtractedHelp {
-        /// The path as given.
-        path: PathBuf,
-        /// It holds a compiled help file (`.chm`) that is not extracted yet.
-        has_compiled_help: bool,
+        /// Where it came from.
+        origin: Origin,
     },
 }
 
@@ -120,22 +135,15 @@ impl fmt::Display for PathError {
                 "no Solid Edge installation found: pass --install <folder> or set {INSTALL_ENV} \
                  to the installation folder (or its Program folder)"
             ),
-            Self::SdkNotFound { path } => {
-                write!(f, "the help folder {} does not exist", path.display())
+            Self::SdkNotFound { path, origin } => {
+                let named = if *origin == Origin::Env { SDK_ENV } else { "--sdk" };
+                write!(
+                    f,
+                    "the SDK path {} (from {named}) does not exist; fix it, or drop {named} to \
+                     look in the installation's SDK folder",
+                    path.display()
+                )
             }
-            Self::NotExtractedHelp { path, has_compiled_help: true } => write!(
-                f,
-                "{} holds the compiled help file but no extracted help pages; this version only \
-                 reads an already extracted help folder (the .html pages and the .hhc contents \
-                 file, or a folder whose {HELP_CHILD} child holds them)",
-                path.display()
-            ),
-            Self::NotExtractedHelp { path, has_compiled_help: false } => write!(
-                f,
-                "{} is not an extracted help folder: expected .html pages and an .hhc contents \
-                 file in it or in its {HELP_CHILD} child, or API_Samples/Samples",
-                path.display()
-            ),
         }
     }
 }
@@ -158,14 +166,13 @@ pub fn index_path(flag: Option<&Path>, env: &dyn Env) -> Result<(PathBuf, Origin
     default_index_path(env, cfg!(windows)).map(|p| (p, Origin::Default))
 }
 
-/// The per-user default index path: `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` on Windows;
-/// elsewhere `$XDG_DATA_HOME/solidedge-mcp-rs/index.db`, else
-/// `$HOME/.local/share/solidedge-mcp-rs/index.db`.
+/// The per-user data folder: `%LOCALAPPDATA%\solidedge-mcp-rs` on Windows; elsewhere
+/// `$XDG_DATA_HOME/solidedge-mcp-rs`, else `$HOME/.local/share/solidedge-mcp-rs`.
 ///
 /// # Errors
 ///
 /// [`PathError::NoDataDir`] when the variables are unset.
-pub fn default_index_path(env: &dyn Env, windows: bool) -> Result<PathBuf, PathError> {
+pub fn data_dir(env: &dyn Env, windows: bool) -> Result<PathBuf, PathError> {
     let base = if windows {
         non_empty(env, "LOCALAPPDATA")
             .map(PathBuf::from)
@@ -177,7 +184,40 @@ pub fn default_index_path(env: &dyn Env, windows: bool) -> Result<PathBuf, PathE
             .map(|home| PathBuf::from(home).join(".local").join("share"))
             .ok_or(PathError::NoDataDir { tried: "neither XDG_DATA_HOME nor HOME is" })?
     };
-    Ok(base.join(DATA_DIR_NAME).join(INDEX_FILE_NAME))
+    Ok(base.join(DATA_DIR_NAME))
+}
+
+/// The per-user default index path: `index.db` in the [`data_dir`].
+///
+/// # Errors
+///
+/// [`PathError::NoDataDir`] when the variables are unset.
+pub fn default_index_path(env: &dyn Env, windows: bool) -> Result<PathBuf, PathError> {
+    data_dir(env, windows).map(|dir| dir.join(INDEX_FILE_NAME))
+}
+
+/// The folder decompiled help is cached in: `SE_MCP_HELP_CACHE`, else `help-cache` in the
+/// [`data_dir`], next to the default index.
+///
+/// # Errors
+///
+/// [`PathError::NoDataDir`] when neither is known.
+pub fn help_cache_dir(env: &dyn Env) -> Result<PathBuf, PathError> {
+    if let Some(path) = non_empty(env, HELP_CACHE_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+    data_dir(env, cfg!(windows)).map(|dir| dir.join(HELP_CACHE_DIR_NAME))
+}
+
+/// The per-user SDK home: `SDK` in the [`data_dir`]. It is looked at after
+/// `<install root>\SDK`, and `sdk install` falls back to it when the installation folder is not
+/// writable.
+///
+/// # Errors
+///
+/// [`PathError::NoDataDir`] when the data folder is unknown.
+pub fn user_sdk_home(env: &dyn Env) -> Result<PathBuf, PathError> {
+    data_dir(env, cfg!(windows)).map(|dir| dir.join(USER_SDK_DIR_NAME))
 }
 
 /// The `Program` folder for an installation path: `path/Program` when that is a folder (the
@@ -207,7 +247,7 @@ pub fn named_install(flag: Option<&Path>, env: &dyn Env) -> Option<(PathBuf, Ori
     non_empty(env, INSTALL_ENV).map(|p| (PathBuf::from(p), Origin::Env))
 }
 
-/// The help folder the user named, if any: `--sdk`, else `SE_MCP_SDK`.
+/// The SDK path the user named, if any: `--sdk`, else `SE_MCP_SDK`.
 #[must_use]
 pub fn named_sdk(flag: Option<&Path>, env: &dyn Env) -> Option<(PathBuf, Origin)> {
     if let Some(path) = flag {
@@ -216,85 +256,61 @@ pub fn named_sdk(flag: Option<&Path>, env: &dyn Env) -> Option<(PathBuf, Origin)
     non_empty(env, SDK_ENV).map(|p| (PathBuf::from(p), Origin::Env))
 }
 
-/// The help sources found under a named folder.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HelpSources {
-    /// The folder holding the `.html` pages.
-    pub pages: Option<PathBuf>,
-    /// The `.hhc` contents file.
-    pub contents: Option<PathBuf>,
-    /// The samples folder (the one holding `cs` / `vb`).
-    pub samples: Option<PathBuf>,
-}
-
-impl HelpSources {
-    /// Nothing was found.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pages.is_none() && self.contents.is_none() && self.samples.is_none()
+/// The installation root for a path naming the installation: `path` when it holds a `Program`
+/// folder, its parent when `path` is the `Program` folder itself, else `path`.
+#[must_use]
+pub fn install_root(path: &Path) -> PathBuf {
+    if path.join("Program").is_dir() {
+        return path.to_path_buf();
+    }
+    let is_program = path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Program"));
+    match path.parent() {
+        // A bare `Program`: the installation is the current folder.
+        Some(parent) if is_program && parent.as_os_str().is_empty() => PathBuf::from("."),
+        Some(parent) if is_program => parent.to_path_buf(),
+        _ => path.to_path_buf(),
     }
 }
 
-fn has_extension(path: &Path, ext: &str) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+/// The installation root for the SDK lookup: `--install` or `SE_MCP_INSTALL` (made a root with
+/// [`install_root`]), else, when `ask_registry`, what [`Env::registry_install_root`] knows.
+#[must_use]
+pub fn sdk_install_root(flag: Option<&Path>, env: &dyn Env, ask_registry: bool) -> Option<PathBuf> {
+    match named_install(flag, env) {
+        Some((path, _)) => Some(install_root(&path)),
+        None if ask_registry => env.registry_install_root(),
+        None => None,
+    }
 }
 
-/// The files directly in `dir`, sorted; empty when it cannot be listed.
-fn files_in(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .collect();
-    files.sort();
-    files
-}
-
-/// `dir`'s contents file and whether it holds help pages.
-fn help_in(dir: &Path) -> (Option<PathBuf>, bool) {
-    let files = files_in(dir);
-    let contents = files.iter().find(|p| has_extension(p, "hhc")).cloned();
-    let pages = files.iter().any(|p| has_extension(p, "html") || has_extension(p, "htm"));
-    (contents, pages)
-}
-
-/// Find the extracted help and the samples under `path`.
-///
-/// The help folder is `path` itself when it holds `.html` pages or an `.hhc` file, else its
-/// `chm_extract` child when that does. Samples are `API_Samples/Samples` in `path`, else next
-/// to the help folder (in its parent).
+/// Find the SDK home: `--sdk` / `SE_MCP_SDK`, else `<install_root>\SDK`, else the per-user SDK
+/// folder, else none.
 ///
 /// # Errors
 ///
-/// [`PathError::SdkNotFound`] when `path` is not a folder, [`PathError::NotExtractedHelp`] when
-/// nothing usable is there.
-pub fn find_help(path: &Path) -> Result<HelpSources, PathError> {
-    if !path.is_dir() {
-        return Err(PathError::SdkNotFound { path: path.to_path_buf() });
-    }
-    let mut sources = HelpSources::default();
-    for dir in [path.to_path_buf(), path.join(HELP_CHILD)] {
-        let (contents, pages) = help_in(&dir);
-        if contents.is_some() || pages {
-            sources.pages = pages.then(|| dir.clone());
-            sources.contents = contents;
-            break;
+/// [`PathError::SdkNotFound`] when the explicit path does not exist: a typo must not quietly
+/// produce an index without the SDK.
+pub fn locate_sdk(
+    flag: Option<&Path>,
+    env: &dyn Env,
+    install_root: Option<&Path>,
+) -> Result<SdkLocation, PathError> {
+    let named = named_sdk(flag, env);
+    let fallback = user_sdk_home(env).ok();
+    let location = SdkHome::locate(
+        named.as_ref().map(|(p, _)| p.as_path()),
+        install_root,
+        fallback.as_deref(),
+    );
+    match (location, named) {
+        (SdkLocation::ExplicitMissing { path }, Some((_, origin))) => {
+            Err(PathError::SdkNotFound { path, origin })
         }
+        (SdkLocation::ExplicitMissing { path }, None) => {
+            Err(PathError::SdkNotFound { path, origin: Origin::Flag })
+        }
+        (location, _) => Ok(location),
     }
-    let mut sample_roots = vec![path.to_path_buf()];
-    if let Some(parent) = sources.pages.as_deref().and_then(Path::parent) {
-        sample_roots.push(parent.to_path_buf());
-    }
-    sources.samples = sample_roots
-        .iter()
-        .map(|root| root.join("API_Samples").join("Samples"))
-        .find(|dir| dir.is_dir());
-    if sources.is_empty() {
-        let has_compiled_help = files_in(path).iter().any(|p| has_extension(p, "chm"));
-        return Err(PathError::NotExtractedHelp { path: path.to_path_buf(), has_compiled_help });
-    }
-    Ok(sources)
 }
 
 /// The last component of a path, for messages that should not show a whole user path.
@@ -307,6 +323,7 @@ pub fn last_component(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -390,52 +407,112 @@ mod tests {
     }
 
     #[test]
-    fn finds_help_in_the_folder_or_its_child() {
-        // The folder itself holds the pages; samples next to it.
-        let root = scratch("help-direct");
-        let help = root.join("pages");
-        fs::create_dir_all(&help).unwrap();
-        fs::write(help.join("A.html"), "x").unwrap();
-        fs::write(help.join("b.hhc"), "x").unwrap();
-        fs::create_dir_all(root.join("API_Samples").join("Samples")).unwrap();
-        let found = find_help(&help).unwrap();
-        assert_eq!(found.pages.as_deref(), Some(help.as_path()));
-        assert_eq!(found.contents, Some(help.join("b.hhc")));
-        assert_eq!(found.samples, Some(root.join("API_Samples").join("Samples")));
-
-        // A folder with samples only: no help, but samples are enough to proceed.
-        let found = find_help(&root).unwrap();
-        assert_eq!(found.pages, None);
-        assert_eq!(found.samples, Some(root.join("API_Samples").join("Samples")));
-
-        // The SDK-style folder with a chm_extract child and samples inside.
-        let sdk = scratch("help-child");
-        let child = sdk.join("chm_extract");
-        fs::create_dir_all(&child).unwrap();
-        fs::write(child.join("A.htm"), "x").unwrap();
-        fs::create_dir_all(sdk.join("API_Samples").join("Samples")).unwrap();
-        let found = find_help(&sdk).unwrap();
-        assert_eq!(found.pages.as_deref(), Some(child.as_path()));
-        assert_eq!(found.contents, None);
-        assert_eq!(found.samples, Some(sdk.join("API_Samples").join("Samples")));
+    fn install_root_from_root_or_program() {
+        let root = scratch("install-root");
+        let program = root.join("Program");
+        fs::create_dir_all(&program).unwrap();
+        assert_eq!(install_root(&root), root);
+        assert_eq!(install_root(&program), root);
+        // A bare `Program` (relative to the current folder) means the current folder.
+        assert_eq!(install_root(Path::new("Program")), PathBuf::from("."));
+        assert_eq!(install_root(Path::new("./Program")), PathBuf::from("."));
+        assert_eq!(install_root(Path::new("program")), PathBuf::from("."));
+        // A folder that is neither is taken as the root.
+        let other = root.join("Elsewhere");
+        assert_eq!(install_root(&other), other);
     }
 
     #[test]
-    fn help_errors_are_typed() {
-        let root = scratch("help-errors");
-        let missing = root.join("missing");
-        assert_eq!(find_help(&missing), Err(PathError::SdkNotFound { path: missing }));
+    fn help_cache_and_user_sdk_live_in_the_data_folder() {
+        let env = &FixedEnv(&[("LOCALAPPDATA", "/l"), ("XDG_DATA_HOME", "/l")]);
+        let data = PathBuf::from("/l").join("solidedge-mcp-rs");
+        assert_eq!(help_cache_dir(env).unwrap(), data.join("help-cache"));
+        assert_eq!(user_sdk_home(env).unwrap(), data.join("SDK"));
+        let env = &FixedEnv(&[("LOCALAPPDATA", "/l"), ("SE_MCP_HELP_CACHE", "/cache")]);
+        assert_eq!(help_cache_dir(env).unwrap(), PathBuf::from("/cache"));
+        assert!(help_cache_dir(&FixedEnv(&[])).is_err());
+    }
+
+    #[test]
+    fn sdk_lookup_order_and_explicit_missing() {
+        let dir = scratch("sdk-lookup");
+        let data = dir.join("data");
+        let install = dir.join("install");
+        let explicit = dir.join("explicit");
+        fs::create_dir_all(&explicit).unwrap();
+        fs::create_dir_all(&install).unwrap();
+        let data_s = data.to_str().unwrap().to_owned();
+        let env = FixedEnv(&[("LOCALAPPDATA", &data_s), ("XDG_DATA_HOME", &data_s)]);
+        let user = data.join("solidedge-mcp-rs").join("SDK");
+
+        // Nothing exists: both candidates are reported as tried, in order.
         assert_eq!(
-            find_help(&root),
-            Err(PathError::NotExtractedHelp { path: root.clone(), has_compiled_help: false })
+            locate_sdk(None, &env, Some(&install)).unwrap(),
+            SdkLocation::NotFound { tried: vec![install.join("SDK"), user.clone()] }
         );
-        fs::write(root.join("help.CHM"), "x").unwrap();
-        let err = find_help(&root).unwrap_err();
+        // An existing but empty per-user folder is passed over; it counts once it holds a part.
+        fs::create_dir_all(&user).unwrap();
+        assert!(matches!(
+            locate_sdk(None, &env, Some(&install)).unwrap(),
+            SdkLocation::NotFound { .. }
+        ));
+        fs::create_dir_all(user.join("API_Samples")).unwrap();
         assert_eq!(
-            err,
-            PathError::NotExtractedHelp { path: root.clone(), has_compiled_help: true }
+            locate_sdk(None, &env, Some(&install)).unwrap(),
+            SdkLocation::Found {
+                home: user.clone(),
+                source: se_index::sdk::SdkSource::UserFallback
+            }
         );
-        assert!(err.to_string().contains("no extracted help pages"), "{err}");
+        // The installation's SDK folder beats it once it holds a part; a readme alone (what Solid
+        // Edge creates) does not count.
+        fs::create_dir_all(install.join("SDK")).unwrap();
+        fs::write(install.join("SDK").join("Readme.txt"), "x").unwrap();
+        assert_eq!(locate_sdk(None, &env, Some(&install)).unwrap().home(), Some(user.as_path()));
+        fs::create_dir_all(install.join("SDK").join("Advanced")).unwrap();
+        assert_eq!(
+            locate_sdk(None, &env, Some(&install)).unwrap(),
+            SdkLocation::Found {
+                home: install.join("SDK"),
+                source: se_index::sdk::SdkSource::InstallRoot
+            }
+        );
+        // An explicit path beats everything.
+        assert_eq!(
+            locate_sdk(Some(&explicit), &env, Some(&install)).unwrap(),
+            SdkLocation::Found {
+                home: explicit.clone(),
+                source: se_index::sdk::SdkSource::Explicit
+            }
+        );
+        // An explicit path that does not exist is an error naming it, never a fallback.
+        let missing = dir.join("typo");
+        let err = locate_sdk(Some(&missing), &env, Some(&install)).unwrap_err();
+        assert_eq!(err, PathError::SdkNotFound { path: missing.clone(), origin: Origin::Flag });
+        assert!(err.to_string().contains("typo"), "{err}");
+        assert!(err.to_string().contains("(from --sdk) does not exist"), "{err}");
+        let missing_s = missing.to_str().unwrap().to_owned();
+        let env = FixedEnv(&[("LOCALAPPDATA", &data_s), ("SE_MCP_SDK", &missing_s)]);
+        let err = locate_sdk(None, &env, Some(&install)).unwrap_err();
+        assert!(err.to_string().contains("(from SE_MCP_SDK) does not exist"), "{err}");
+    }
+
+    #[test]
+    fn sdk_install_root_asks_the_registry_only_when_allowed() {
+        struct Registry;
+        impl Env for Registry {
+            fn var(&self, _: &str) -> Option<OsString> {
+                None
+            }
+            fn registry_install_root(&self) -> Option<PathBuf> {
+                Some(PathBuf::from("/registry"))
+            }
+        }
+        assert_eq!(sdk_install_root(None, &Registry, true), Some(PathBuf::from("/registry")));
+        assert_eq!(sdk_install_root(None, &Registry, false), None);
+        let flag = PathBuf::from("/flag");
+        assert_eq!(sdk_install_root(Some(&flag), &Registry, true), Some(flag));
+        assert_eq!(sdk_install_root(None, &FixedEnv(&[]), true), None);
     }
 
     #[test]

@@ -115,7 +115,14 @@ pub use query::{
 };
 
 /// The schema version this build reads and writes. [`Index::open`] refuses any other.
-pub const SCHEMA_VERSION: i64 = 1;
+///
+/// Version 2 added the sample programs to the `samples` table (ids starting with
+/// [`SAMPLE_PROGRAMS_PREFIX`], languages `cpp` and `vb6` besides `cs` and `vb`).
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// The first segment of the id of every sample-program file
+/// ([`IndexBuilder::add_sample_program`]); API sample ids start with their language tag instead.
+pub const SAMPLE_PROGRAMS_PREFIX: &str = "programs/";
 
 /// The `meta` key holding [`SCHEMA_VERSION`]; written by the builder, reserved.
 pub const META_SCHEMA_VERSION: &str = "schema_version";
@@ -134,6 +141,10 @@ pub const META_BUILT_AT: &str = "built_at";
 pub const MAX_META_BYTES: usize = 4096;
 /// The longest name (type, member, enum, library, topic, sample id) a lookup accepts, in bytes.
 pub const MAX_NAME_BYTES: usize = 256;
+/// The longest sample id, in bytes: the builder leaves out a sample whose id would be longer, and
+/// [`Index::sample`] (and the MCP tools) accept ids up to this length, so every listed id can be
+/// opened.
+pub const MAX_SAMPLE_ID_BYTES: usize = MAX_NAME_BYTES;
 /// The longest search query used, in bytes; longer queries are cut.
 pub const MAX_QUERY_BYTES: usize = 1024;
 /// The most hits one search returns.

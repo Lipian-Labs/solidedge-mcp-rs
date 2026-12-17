@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server end to end, through rmcp's own client: in process over an in-memory duplex
 //! pipe, and as the real binary over stdio (where nothing but protocol frames may reach stdout).
+//! Includes the SDK tools in `readonly` and `engineer` mode, on invented downloads.
 //! The index is built from the synthetic fixtures of `se-index`; expected values are written by
 //! hand from the fixture text and the documented rendering rules.
 
@@ -14,8 +15,10 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use solidedge_mcp::index_build::{self, BuildPlan, SdkPlan, SignatureSource};
+use solidedge_mcp::mode::Mode;
 use solidedge_mcp::render::NO_GUIDE;
-use solidedge_mcp::server::SolidEdgeServer;
+use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 
 use common::{build_index, scratch};
 
@@ -48,6 +51,10 @@ mod support {
             .call_tool(CallToolRequestParams::new(tool.to_owned()).with_arguments(args))
             .await
             .unwrap()
+    }
+
+    pub(crate) fn text_of(result: &CallToolResult) -> String {
+        text(result)
     }
 
     pub(crate) fn text(result: &CallToolResult) -> String {
@@ -92,14 +99,21 @@ async fn initialize_announces_the_server_and_its_instructions() {
 }
 
 #[tokio::test]
-async fn tools_list_has_five_read_only_tools_with_schemas() {
+async fn tools_list_has_six_read_only_tools_with_schemas() {
     let client = connect(scratch("srv-list").join("none.db")).await;
     let tools = client.list_all_tools().await.unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     names.sort_unstable();
     assert_eq!(
         names,
-        ["se_api_enum", "se_api_guide", "se_api_member", "se_api_search", "se_api_type"]
+        [
+            "se_api_enum",
+            "se_api_guide",
+            "se_api_member",
+            "se_api_search",
+            "se_api_type",
+            "se_sdk_status"
+        ]
     );
     for tool in &tools {
         assert!(tool.description.as_deref().is_some_and(|d| d.len() > 40), "{}", tool.name);
@@ -316,7 +330,7 @@ async fn a_signatures_only_index_says_help_is_missing() {
         json!({"type": "Gizmo", "member": "Turn", "library": "GizmoLib"}),
     )
     .await;
-    assert!(text.ends_with("(This index has signatures only: descriptions are the type library's one-liners; remarks, examples and guides need the optional SDK help, added with `solidedge-mcp index build --sdk <folder>`.)\n"), "{text}");
+    assert!(text.ends_with("(This index has signatures only: descriptions are the type library's one-liners; remarks, examples and guides need the optional Solid Edge SDK: set it up with `solidedge-mcp sdk install <downloaded archive>...` (se_sdk_status says what is missing), then run `solidedge-mcp index build`.)\n"), "{text}");
     assert_eq!(text.matches("signatures only").count(), 1);
     client.cancel().await.unwrap();
 }
@@ -391,6 +405,8 @@ fn serve_writes_only_protocol_frames_to_stdout() {
     let (index, _) = build_index(&scratch("srv-stdio"), true);
     let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
         .args(["serve", "--index", index.to_str().unwrap()])
+        // Not inherited from the shell running the tests.
+        .env("SE_MCP_MODE", "readonly")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -443,7 +459,7 @@ fn serve_writes_only_protocol_frames_to_stdout() {
             .unwrap_or_else(|| panic!("no response {id}: {collected}"))
     };
     assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "solidedge-mcp");
-    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 6);
     let enum_text = by_id(3)["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(
         enum_text,
@@ -456,4 +472,403 @@ fn serve_writes_only_protocol_frames_to_stdout() {
             .unwrap()
             .starts_with("dispinterface Bracket [GizmoLib]")
     );
+}
+
+/// A server in `mode` whose per-user SDK home is `user_home`, with no installation known.
+#[cfg(test)]
+async fn connect_with(
+    index: PathBuf,
+    mode: Mode,
+    sdk: SdkSettings,
+) -> RunningService<RoleClient, ()> {
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let server = SolidEdgeServer::with_options(ServerOptions {
+        index,
+        build_command: BUILD.to_owned(),
+        mode,
+        sdk,
+    });
+    tokio::spawn(async move {
+        if let Ok(running) = server.serve(server_io).await {
+            let _ = running.waiting().await;
+        }
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+#[tokio::test]
+async fn readonly_mode_neither_lists_nor_runs_the_install_tool() {
+    let dir = scratch("srv-readonly-install");
+    let user = dir.join("user").join("SDK");
+    let settings = SdkSettings { user_home: Some(user.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert_eq!(tools.len(), 6);
+    assert!(tools.iter().all(|t| t.name != "se_sdk_install"));
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let Value::Object(args) = json!({"sources": [zip.to_str().unwrap()]}) else {
+        panic!("arguments must be an object")
+    };
+    let refused =
+        client.call_tool(CallToolRequestParams::new("se_sdk_install").with_arguments(args)).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(!user.exists());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
+    let dir = scratch("srv-engineer-install");
+    let user = dir.join("user").join("SDK");
+    let settings = SdkSettings { user_home: Some(user.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let tools = client.list_all_tools().await.unwrap();
+    assert_eq!(tools.len(), 7);
+    let install = tools.iter().find(|t| t.name == "se_sdk_install").unwrap();
+    let a = install.annotations.as_ref().unwrap();
+    assert_eq!(a.read_only_hint, Some(false));
+    assert_eq!(a.destructive_hint, Some(false));
+    assert_eq!(a.idempotent_hint, Some(false));
+    assert_eq!(a.open_world_hint, Some(false));
+    let schema = Value::Object((*install.input_schema).clone());
+    assert_eq!(schema["required"], json!(["sources"]));
+    assert_eq!(schema["properties"]["sources"]["maxItems"], json!(16));
+    let status = tools.iter().find(|t| t.name == "se_sdk_status").unwrap();
+    assert_eq!(status.annotations.as_ref().unwrap().read_only_hint, Some(true));
+
+    // Before: nothing there; the tool names the per-user home it would look in.
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    assert!(text.starts_with("No SDK home found."), "{text}");
+    assert!(text.contains(&format!("Looked in: {}\n", user.display())), "{text}");
+    assert!(
+        text.contains("the se_sdk_install tool (needs SE_MCP_MODE=engineer or full)"),
+        "{text}"
+    );
+
+    // Bad input is refused before anything is read.
+    let result = call(&client, "se_sdk_install", json!({"sources": ["relative.zip"]})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        text_of(&result),
+        "\"relative.zip\" is not an absolute path; give the full path of the download."
+    );
+    let result = call(&client, "se_sdk_install", json!({"sources": []})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(!user.exists());
+
+    let sdk_zip = common::sdk_archive(&dir.join("one.zip"));
+    let programs_zip = common::programs_archive(&dir.join("two.zip"));
+    let text = ok(
+        &client,
+        "se_sdk_install",
+        json!({"sources": [sdk_zip.to_str().unwrap(), programs_zip.to_str().unwrap()]}),
+    )
+    .await;
+    let expected = format!(
+        "SDK home: {u} (the per-user SDK folder)\n\
+         The per-user SDK folder is used because no Solid Edge installation was found (pass \
+         --install <folder> or set SE_MCP_INSTALL to use its SDK folder).\n\
+         {a}: the SDK archive\n  placed API_Samples\n  placed Advanced\n  placed Readme.txt\n  \
+         placed sesdk.chm\n\
+         {b}: the sample-programs archive\n  placed Sample_Programs\n\
+         Next step: run `solidedge-mcp index build` to index the SDK (the first build decompiles \
+         the help file, about a minute).\n",
+        u = user.display(),
+        a = sdk_zip.display(),
+        b = programs_zip.display()
+    );
+    assert_eq!(text, expected);
+
+    // Again without replace: kept; with replace: replaced.
+    let text = ok(&client, "se_sdk_install", json!({"sources": [sdk_zip.to_str().unwrap()]})).await;
+    assert!(
+        text.contains(
+            "  skipped sesdk.chm: already in the SDK home (use `replace: true` to replace it)\n"
+        ),
+        "{text}"
+    );
+    let text = ok(
+        &client,
+        "se_sdk_install",
+        json!({"sources": [sdk_zip.to_str().unwrap()], "replace": true}),
+    )
+    .await;
+    assert!(text.contains("  replaced sesdk.chm\n"), "{text}");
+
+    // A file that is not a download: an error result, the server keeps running.
+    let note = dir.join("note.txt");
+    std::fs::write(&note, "invented note").unwrap();
+    let result =
+        call(&client, "se_sdk_install", json!({"sources": [note.to_str().unwrap()]})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text_of(&result).contains("is not a Solid Edge SDK source"), "{}", text_of(&result));
+
+    // The status shows the home and the part names, no other path.
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    let with_path: Vec<&str> =
+        text.lines().filter(|l| l.contains(dir.to_str().unwrap()) || l.contains(":\\")).collect();
+    assert_eq!(with_path, [format!("SDK home: {} (the per-user SDK folder)", user.display())]);
+    assert_eq!(
+        text,
+        format!(
+            "SDK home: {} (the per-user SDK folder)\n\
+             Found the SDK help file (sesdk.chm)\n\
+             Found the API samples (API_Samples)\n\
+             Found the advanced SDK material (Advanced)\n\
+             Found the sample programs (Sample_Programs)\n\
+             Next step: run `solidedge-mcp index build` to index it (the first build decompiles \
+             the help file, about a minute).\n",
+            user.display()
+        )
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn sdk_status_names_a_missing_sdk_variable() {
+    let dir = scratch("srv-status-missing");
+    let settings = SdkSettings { explicit: Some(dir.join("typo")), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let result = call(&client, "se_sdk_status", json!({})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert!(text_of(&result).starts_with("SE_MCP_SDK names "), "{}", text_of(&result));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn sample_programs_are_listed_read_and_searched() {
+    let dir = scratch("srv-programs");
+    let src = common::sources(&dir);
+    let home = dir.join("SDK");
+    common::sdk_home(&home, true, true, false, true);
+    let index = dir.join("index.db");
+    let plan = BuildPlan {
+        index: index.clone(),
+        signatures: SignatureSource::Idl { dir: src.idl },
+        sdk: SdkPlan::at(&home, Some(dir.join("cache"))),
+    };
+    index_build::build_with(&plan, &mut |_| {}, &common::fixture_decompiler).unwrap();
+    let client = connect(index).await;
+
+    let text = ok(&client, "se_api_guide", json!({})).await;
+    assert!(
+        text.ends_with(
+            "Sample projects (2):\n- Fixture.Spinner (csharp): 1 files\n- Fixture.Spinner (vbnet): 1 files\n\
+             Sample programs (3 projects):\n- Alpha (csharp): 1 files\n- Beta (vb): 1 files\n- Gamma (cpp): 1 files\n\
+             List a project's files with `sample` set to the project name.\n"
+        ),
+        "{text}"
+    );
+    let text = ok(&client, "se_api_guide", json!({"sample": "gamma"})).await;
+    assert_eq!(
+        text,
+        "Sample project gamma (1 files):\n- programs/Gamma/main.cpp (2 lines)\n\
+         Open a file with `sample` set to its id.\n"
+    );
+    let text = ok(&client, "se_api_guide", json!({"sample": "programs/Gamma/main.cpp"})).await;
+    assert!(
+        text.starts_with(
+            "Sample programs/Gamma/main.cpp (project Gamma, file main.cpp)\n```cpp\n// Turns a gizmo.\n"
+        ),
+        "{text}"
+    );
+    let text = ok(&client, "se_api_search", json!({"query": "Module1", "kinds": ["sample"]})).await;
+    assert!(text.contains("programs/Beta/Module1.bas"), "{text}");
+    assert!(text.contains("Visual Basic 6 sample program, project Beta"), "{text}");
+    client.cancel().await.unwrap();
+}
+
+#[test]
+fn serve_lists_seven_tools_in_engineer_mode_and_warns_on_an_unknown_mode() {
+    let dir = scratch("srv-modes");
+    let index = dir.join("none.db");
+    for (mode, tools, warns) in [("engineer", 7, false), ("bogus", 6, true), ("", 6, false)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
+            .args(["serve", "--index", index.to_str().unwrap()])
+            .env("SE_MCP_MODE", mode)
+            .env("LOCALAPPDATA", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for request in [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        ] {
+            writeln!(stdin, "{request}").unwrap();
+        }
+        stdin.flush().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut collected = String::new();
+        let mut buf = [0u8; 4096];
+        // Until the whole response line arrived.
+        while !collected.split_inclusive('\n').any(|l| l.ends_with('\n') && l.contains("\"id\":2"))
+        {
+            let n = stdout.read(&mut buf).unwrap();
+            assert!(n > 0, "stdout closed early: {collected}");
+            collected.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        let line = collected.lines().find(|l| l.contains("\"id\":2")).unwrap();
+        let frame: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), tools, "{mode}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr.contains("running in readonly mode"), warns, "{mode}: {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn every_listed_sample_id_can_be_opened() {
+    let dir = scratch("srv-long-ids");
+    let src = common::sources(&dir);
+    let home = dir.join("SDK");
+    common::sdk_home(&home, false, false, false, true);
+    // "programs/Delta/" is 15 bytes: a 241-byte path makes a 256-byte id, 242 one over.
+    let deep = format!("{}/{}", "d".repeat(120), "e".repeat(100));
+    let fits = format!("{deep}/{}.cs", "f".repeat(241 - 221 - 3 - 1));
+    let over = format!("{deep}/{}.cs", "g".repeat(241 - 221 - 3));
+    assert_eq!(fits.len(), 241);
+    assert_eq!(over.len(), 242);
+    let programs = home.join("Sample_Programs").join("Delta");
+    common::put(&programs, &fits, b"class Fits {}");
+    common::put(&programs, &over, b"class Over {}\n");
+    let index = dir.join("index.db");
+    let plan = BuildPlan {
+        index: index.clone(),
+        signatures: SignatureSource::Idl { dir: src.idl },
+        sdk: SdkPlan::at(&home, None),
+    };
+    let summary = index_build::build_with(&plan, &mut |_| {}, &common::fixture_decompiler).unwrap();
+    assert_eq!(summary.help.as_ref().unwrap().programs_id_too_long, 1);
+    let report = index_build::report_lines(&summary).join("\n");
+    assert!(
+        report.contains(
+            "Sample programs: 4 files: C# 2, C++ 1, Visual Basic 6 1 (left out 0; 1 more whose id \
+             would be over 256 bytes)"
+        ),
+        "{report}"
+    );
+    let client = connect(index).await;
+    let id = format!("programs/Delta/{fits}");
+    assert_eq!(id.len(), 256);
+    let text = ok(&client, "se_api_guide", json!({"sample": "delta"})).await;
+    assert_eq!(
+        text,
+        format!(
+            "Sample project delta (1 files):\n- {id} (1 lines)\nOpen a file with `sample` set to \
+             its id.\n"
+        )
+    );
+    let text = ok(&client, "se_api_guide", json!({"sample": id})).await;
+    assert!(text.contains("class Fits {}"), "{text}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn sdk_status_uses_the_same_lookup_rule() {
+    let dir = scratch("srv-status-rule");
+    let install = dir.join("install");
+    let user = dir.join("user").join("SDK");
+    common::put(&install.join("SDK"), "Readme.txt", b"invented readme");
+    common::sdk_home(&user, false, true, false, false);
+    let settings = SdkSettings {
+        explicit: None,
+        install_root: Some(install.clone()),
+        user_home: Some(user.clone()),
+    };
+    let client = connect_with(dir.join("none.db"), Mode::ReadOnly, settings).await;
+    let text = ok(&client, "se_sdk_status", json!({})).await;
+    assert!(
+        text.starts_with(&format!("SDK home: {} (the per-user SDK folder)\n", user.display())),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_install_tool_refuses_a_file_valued_sdk_setting() {
+    let dir = scratch("srv-install-file");
+    common::put(&dir, "sesdk.chm", &common::fake_chm());
+    let chm = dir.join("sesdk.chm");
+    let settings = SdkSettings { explicit: Some(chm.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let result = call(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        text_of(&result),
+        format!(
+            "SE_MCP_SDK names the file {}, but installing needs the SDK folder: name the folder \
+             the SDK goes into, or unset SE_MCP_SDK to use the installation's SDK folder",
+            chm.display()
+        )
+    );
+    assert!(!dir.join("API_Samples").exists());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_install_tool_needs_no_data_folder_for_a_writable_installation() {
+    let dir = scratch("srv-install-no-data");
+    let install = dir.join("install");
+    std::fs::create_dir_all(install.join("Program")).unwrap();
+    let settings =
+        SdkSettings { explicit: None, install_root: Some(install.clone()), user_home: None };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert!(
+        text.starts_with(&format!(
+            "SDK home: {} (the installation's SDK folder, created now)\n",
+            install.join("SDK").display()
+        )),
+        "{text}"
+    );
+    assert!(install.join("SDK").join("sesdk.chm").is_file());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_install_tool_reports_a_home_that_cannot_be_locked() {
+    let dir = scratch("srv-install-lock");
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".se-mcp-install.lock")).unwrap();
+    let settings = SdkSettings { explicit: Some(home.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let result = call(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert_eq!(result.is_error, Some(true));
+    let text = text_of(&result);
+    assert!(
+        text.contains("The SDK home could not be used: cannot lock the SDK home with "),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_install_tool_names_the_build_that_finds_an_sdk_mcp_sdk_home() {
+    let dir = scratch("srv install next step");
+    let home = dir.join("my home");
+    std::fs::create_dir_all(&home).unwrap();
+    let settings = SdkSettings { explicit: Some(home.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert!(
+        text.ends_with(&format!(
+            "Next step: run `solidedge-mcp index build` with SE_MCP_SDK still set (or \
+             `solidedge-mcp index build --sdk \"{}\"`) to index the SDK (the first build \
+             decompiles the help file, about a minute).\n",
+            home.display()
+        )),
+        "{text}"
+    );
+    client.cancel().await.unwrap();
 }

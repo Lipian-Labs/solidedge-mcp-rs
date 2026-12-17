@@ -2,8 +2,9 @@
 //! Builds the full index from a real Solid Edge SDK copy on this machine and reports what it
 //! wrote. Ignored by default: the SDK is Siemens-owned and never part of the repository.
 //!
-//! ```sh
-//! SE_MCP_SDK=/path/to/sdk cargo test --release -p se-index --test db_sdk -- --ignored --nocapture
+//! ```powershell
+//! $env:SE_MCP_SDK = "<sdk folder>"
+//! cargo test --release -p se-index --test db_sdk -- --ignored --nocapture
 //! ```
 //!
 //! Without `SE_MCP_SDK` it looks for `sdk/` at the workspace root. The database goes to a
