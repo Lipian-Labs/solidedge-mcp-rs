@@ -142,7 +142,8 @@ fn solid_edge() -> Fake {
     for (view, total) in [("front", 5), ("top", 7), ("right", 9)] {
         f.effect((view, "RetrieveDimensions"), ("dims", "Count"), Value::Int(total));
     }
-    f.obj("app", "ActiveWindow", "window");
+    f.obj("draft", "Windows", "windows");
+    f.obj("windows", "Item(1)", "window");
     f.val("window", "Fit", Value::Empty);
     f.val("window", "SaveAsImage", Value::Empty);
     f.val("draft", "SaveCopyAs", Value::Empty);

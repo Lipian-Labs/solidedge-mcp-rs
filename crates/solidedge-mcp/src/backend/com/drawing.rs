@@ -17,7 +17,7 @@
 //!   (methods) -> a `DrawingView`.
 //! - `DrawingView`: `CropLeft`, `CropRight`, `CropTop`, `CropBottom` (gets), `ScaleFactor`
 //!   (put), `SetOrigin(x, y)` and `RetrieveDimensions()` (methods); `Sheet.Dimensions.Count`.
-//! - `Application.ActiveWindow` (the new draft's window) -> `Fit()`, `SaveAsImage(path)`.
+//! - `DraftDocument.Windows` -> `Item(1)` (the draft's own window) -> `Fit()`, `SaveAsImage(path)`.
 //! - `DraftDocument.SaveCopyAs(path)`: a PDF copy; the draft stays unsaved.
 //!
 //! No handle of the draft is kept past the call: the registry only counts the drafts. Every
@@ -109,7 +109,7 @@ fn fill<A: Automation>(
     let job = views::Job { model, spec, room: Room { width, height } };
     let placed = views::place(reader, (draft, sheet), &job)?;
     reader.release(sheet);
-    let image = output::picture(reader, crate::backend::view::picture_folder())?;
+    let image = output::picture(reader, draft, crate::backend::view::picture_folder())?;
     if let Some(path) = &spec.pdf {
         output::pdf(reader, draft, (path, crate::backend::view::picture_folder()))?;
     }
