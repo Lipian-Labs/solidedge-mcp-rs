@@ -81,7 +81,7 @@ try {
     }
     Show-Rows 'Registry (Root -1 = HKCU per user, HKLM per machine)' $regRows
     if ($regRows.Count -eq 0) {
-        Write-Host '   The package writes no registry value of its own. Windows Installer writes the Add/Remove Programs entry itself: HKCU for a per-user install, HKLM for a per-machine install.'
+        Write-Host '   The package writes no registry value of its own. Windows Installer registers the product (for the user or for the machine) and writes the Add/Remove Programs entry itself.'
     }
 
     Show-Rows 'Upgrade' (Get-MsiRows $db 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes`, `ActionProperty` FROM `Upgrade`' @('UpgradeCode', 'VersionMin', 'VersionMax', 'Attributes', 'ActionProperty'))
@@ -157,7 +157,7 @@ try {
             Write-Host "   INSTALLFOLDER:            $(& $prop 'INSTALLFOLDER')"
             Write-Host "   PathUser   (NOT ALLUSERS, user PATH):    $(if ($pathUser) { 'ENABLED' } else { 'disabled' })"
             Write-Host "   PathSystem (ALLUSERS = 1, system PATH):  $(if ($pathSystem) { 'ENABLED' } else { 'disabled' })"
-            Write-Host "   Add/Remove Programs entry: $(if ((& $prop 'ALLUSERS') -eq '1') { 'HKLM (per machine)' } else { 'HKCU (per user)' })"
+            Write-Host "   Product registered:       $(if ((& $prop 'ALLUSERS') -eq '1') { 'per machine (every user)' } else { 'per user (this user only)' })"
             Write-Host "   Privileged:               '$(& $prop 'Privileged')'   (this process is $(if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { 'elevated' } else { 'not elevated' }))"
         } finally {
             Close-ComObject $session

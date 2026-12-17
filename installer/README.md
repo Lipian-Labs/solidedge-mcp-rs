@@ -151,7 +151,7 @@ Builds test packages 0.0.1 (twice) and 0.0.2 into `target\installer\test`, then,
 powershell -ExecutionPolicy Bypass -File installer\inspect-package.ps1 -Package target\installer\solidedge-mcp-<version>-x64.msi
 ```
 
-Prints the summary information, the scope properties, the Directory, Component, Environment, Registry, Upgrade, LaunchCondition, CustomAction and Feature rows, then opens copies of the package as installer sessions (no user interface, machine state ignored), runs only the costing actions and shows, per scope, the install folder, which PATH component is enabled and where the Add/Remove Programs entry goes. Nothing is installed.
+Prints the summary information, the scope properties, the Directory, Component, Environment, Registry, Upgrade, LaunchCondition, CustomAction and Feature rows, then opens copies of the package as installer sessions (no user interface, machine state ignored), runs only the costing actions and shows, per scope, the install folder, which PATH component is enabled and whether the product is registered per user or per machine. Nothing is installed.
 
 ### Manual checklist for a clean virtual machine
 
