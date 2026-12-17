@@ -1,0 +1,1026 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Tests of the automation backend without Solid Edge.
+//!
+//! They drive objects through the same worker, invoke path, value conversion, handle table and
+//! error mapping that Solid Edge gets:
+//!
+//! - `Scripting.Dictionary` and `Scripting.FileSystemObject` (the Microsoft Scripting Runtime,
+//!   `scrrun.dll`), created in-process with `CoCreateInstance`. Assumption: every Windows
+//!   installation, including GitHub's `windows-latest` runner images, registers them; they ship
+//!   with Windows Script Host. This file is the only place the crate creates an object.
+//! - `Probe`, a test double implemented here, for what those objects cannot show: object results,
+//!   a call that blocks until the test lets it go, a server that disconnects, a deferred
+//!   `EXCEPINFO`, odd result types, and reference counts (a probe counts its own drops, which
+//!   proves exactly when the worker released it).
+
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{
+    DISP_E_BADPARAMCOUNT, DISP_E_EXCEPTION, DISP_E_MEMBERNOTFOUND, DISP_E_TYPEMISMATCH,
+    DISP_E_UNKNOWNNAME, E_FAIL, E_NOTIMPL, RPC_E_DISCONNECTED,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CLSIDFromProgID, CoCreateInstance, DISPATCH_FLAGS, DISPATCH_METHOD,
+    DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO, IDispatch, IDispatch_Impl, IGlobalInterfaceTable,
+    ITypeInfo, SAFEARRAYBOUND,
+};
+use windows::Win32::System::Ole::{SafeArrayCreate, SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Variant::{
+    VARENUM, VARIANT, VT_ARRAY, VT_BSTR, VT_BYREF, VT_DISPATCH, VT_I4, VT_R8, VT_RECORD, VT_UI8,
+    VT_UNKNOWN, VT_VARIANT, VariantCopy,
+};
+use windows::core::{BSTR, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, implement};
+
+use super::invoke;
+use super::variant::{self, Budget, OwnedVariant, Raw, header_mut};
+use super::*;
+use crate::typelib::com::ComApartment;
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+
+/// Creates an in-process object by ProgID. Test-only: the library itself never creates objects.
+fn create(prog_id: &str) -> Result<IDispatch, AutomationError> {
+    let name = HSTRING::from(prog_id);
+    // SAFETY: `name` is a live NUL-terminated wide string; the call only reads the registry.
+    let clsid = unsafe { CLSIDFromProgID(&name) }
+        .map_err(|source| AutomationError::UnknownProgId { prog_id: prog_id.to_owned(), source })?;
+    // SAFETY: `clsid` is a live local; the returned interface is owned. In-process servers only.
+    unsafe { CoCreateInstance(&raw const clsid, None, CLSCTX_INPROC_SERVER) }
+        .map_err(|source| AutomationError::AttachFailed { prog_id: prog_id.to_owned(), source })
+}
+
+fn options() -> SessionOptions {
+    SessionOptions::default().with_call_timeout(Duration::from_secs(30))
+}
+
+fn dictionary() -> Session {
+    Session::start(|| create("Scripting.Dictionary"), options()).unwrap()
+}
+
+fn s(text: &str) -> Value {
+    Value::Str(text.to_owned())
+}
+
+/// Polls `f` until it returns `Some`, for at most `bound`.
+fn eventually<T>(bound: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = f() {
+            return value;
+        }
+        assert!(start.elapsed() < bound, "condition not reached within {bound:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The test double
+
+#[derive(Default)]
+struct Counters {
+    created: AtomicUsize,
+    dropped: AtomicUsize,
+    connects: AtomicUsize,
+    id_calls: AtomicUsize,
+    next_id: AtomicI64,
+}
+
+impl Counters {
+    fn live(&self) -> usize {
+        self.created
+            .load(Ordering::SeqCst)
+            .checked_sub(self.dropped.load(Ordering::SeqCst))
+            .unwrap()
+    }
+}
+
+/// The test's side of a blocking call: `entered` fires when the call starts, and the call returns
+/// once the test sends on `release` (or after 30 s, so a failed test cannot hang the run).
+struct Gate {
+    entered: Mutex<SyncSender<()>>,
+    release: Mutex<Receiver<()>>,
+}
+
+fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
+    let (entered_tx, entered_rx) = mpsc::sync_channel(16);
+    let (release_tx, release_rx) = mpsc::sync_channel(16);
+    let gate = Gate { entered: Mutex::new(entered_tx), release: Mutex::new(release_rx) };
+    (Arc::new(gate), entered_rx, release_tx)
+}
+
+const MEMBERS: [(&str, i32); 10] = [
+    ("Id", 1),
+    ("Child", 2),
+    ("Block", 3),
+    ("Disconnect", 4),
+    ("Echo", 5),
+    ("Children", 6),
+    ("Weird", 7),
+    ("Fail", 8),
+    ("ThirdArgBad", 9),
+    ("Tick", 10),
+];
+
+static WEIRD_TARGET: i32 = 7;
+
+#[implement(IDispatch)]
+struct Probe {
+    id: i64,
+    counters: Arc<Counters>,
+    gate: Option<Arc<Gate>>,
+}
+
+impl Probe {
+    fn dispatch(counters: &Arc<Counters>, gate: Option<Arc<Gate>>) -> IDispatch {
+        counters.created.fetch_add(1, Ordering::SeqCst);
+        let id = counters.next_id.fetch_add(1, Ordering::SeqCst);
+        Probe { id, counters: Arc::clone(counters), gate }.into()
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.counters.dropped.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn object_variant(disp: IDispatch) -> VARIANT {
+    let mut v = VARIANT::default();
+    let header = header_mut(&mut v);
+    header.vt = VT_DISPATCH;
+    header.Anonymous.pdispVal = ManuallyDrop::new(Some(disp));
+    v
+}
+
+fn plain_variant(value: &Value) -> VARIANT {
+    let fail = |_| Err(AutomationError::WorkerGone);
+    variant::to_variant(value, &mut Budget::new(), &fail, "probe").unwrap().into_raw()
+}
+
+unsafe extern "system" fn deferred_fill(info: *mut EXCEPINFO) -> HRESULT {
+    // SAFETY: COM passes the structure the probe handed out; the caller owns and frees the BSTRs.
+    unsafe {
+        (*info).bstrDescription = ManuallyDrop::new(BSTR::from("deferred description"));
+        (*info).scode = E_FAIL.0;
+    }
+    HRESULT(0)
+}
+
+impl IDispatch_Impl for Probe_Impl {
+    fn GetTypeInfoCount(&self) -> windows::core::Result<u32> {
+        Ok(0)
+    }
+
+    fn GetTypeInfo(&self, _: u32, _: u32) -> windows::core::Result<ITypeInfo> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetIDsOfNames(
+        &self,
+        _: *const GUID,
+        names: *const PCWSTR,
+        count: u32,
+        _: u32,
+        ids: *mut i32,
+    ) -> windows::core::Result<()> {
+        assert_eq!(count, 1);
+        // SAFETY: the caller passes one valid name and room for one id.
+        let name = unsafe { (*names).to_string() }.unwrap();
+        let id = MEMBERS.iter().find(|(n, _)| *n == name).map(|(_, id)| *id);
+        let id = id.ok_or(windows::core::Error::from(DISP_E_UNKNOWNNAME))?;
+        // SAFETY: as above.
+        unsafe { *ids = id };
+        Ok(())
+    }
+
+    fn Invoke(
+        &self,
+        id: i32,
+        _: *const GUID,
+        _: u32,
+        flags: DISPATCH_FLAGS,
+        params: *const DISPPARAMS,
+        result: *mut VARIANT,
+        excep: *mut EXCEPINFO,
+        arg_err: *mut u32,
+    ) -> windows::core::Result<()> {
+        // SAFETY: the caller passes valid parameters for the whole call.
+        let params = unsafe { &*params };
+        let set = |v: VARIANT| {
+            assert!(!result.is_null(), "a result was expected");
+            // SAFETY: the caller's result slot is `VT_EMPTY` and takes ownership of `v`.
+            unsafe { result.write(v) };
+        };
+        let want_get = flags == DISPATCH_PROPERTYGET;
+        match id {
+            1 if want_get => {
+                self.counters.id_calls.fetch_add(1, Ordering::SeqCst);
+                set(plain_variant(&Value::Int(self.id)));
+            }
+            2 if want_get => set(object_variant(Probe::dispatch(&self.counters, None))),
+            3 => {
+                let gate = self.gate.as_ref().unwrap();
+                gate.entered.lock().unwrap().send(()).unwrap();
+                let _ = gate.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                set(object_variant(Probe::dispatch(&self.counters, None)));
+            }
+            4 => return Err(RPC_E_DISCONNECTED.into()),
+            5 if flags == DISPATCH_METHOD => {
+                if params.cArgs == 0 {
+                    return Err(DISP_E_BADPARAMCOUNT.into());
+                }
+                let mut out = VARIANT::default();
+                // SAFETY: `rgvarg` holds `cArgs` variants, the caller's first argument last.
+                unsafe {
+                    let first = params.rgvarg.add(params.cArgs as usize).sub(1);
+                    VariantCopy(&raw mut out, first)?;
+                }
+                set(out);
+            }
+            6 if want_get => {
+                // SAFETY: a new vector of three `IDispatch` slots; `SafeArrayPutElement` AddRefs
+                // each child, and the variant handed back owns the array.
+                unsafe {
+                    let psa = SafeArrayCreateVector(VT_DISPATCH, 0, 3);
+                    for i in 0..3i32 {
+                        let child = Probe::dispatch(&self.counters, None);
+                        SafeArrayPutElement(psa, &raw const i, child.as_raw())?;
+                    }
+                    let mut v = VARIANT::default();
+                    let header = header_mut(&mut v);
+                    header.vt = VARENUM(VT_ARRAY.0 | VT_DISPATCH.0);
+                    header.Anonymous.parray = psa;
+                    set(v);
+                }
+            }
+            7 if want_get => {
+                let mut v = VARIANT::default();
+                let header = header_mut(&mut v);
+                header.vt = VARENUM(VT_BYREF.0 | VT_I4.0);
+                header.Anonymous.plVal = (&raw const WEIRD_TARGET).cast_mut();
+                set(v);
+            }
+            8 => {
+                // SAFETY: the caller passes a zeroed `EXCEPINFO` it frees.
+                unsafe {
+                    (*excep).bstrSource = ManuallyDrop::new(BSTR::from("Probe"));
+                    (*excep).pfnDeferredFillIn = Some(deferred_fill);
+                }
+                return Err(DISP_E_EXCEPTION.into());
+            }
+            9 => {
+                // Names `rgvarg[0]`, which is the caller's last argument.
+                // SAFETY: the caller passes a live `u32`.
+                unsafe { *arg_err = 0 };
+                return Err(DISP_E_TYPEMISMATCH.into());
+            }
+            10 if flags == DISPATCH_METHOD => {}
+            _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
+        }
+        Ok(())
+    }
+}
+
+/// A session whose root is a fresh probe on every attach.
+fn probe_session(
+    counters: &Arc<Counters>,
+    gate: Option<Arc<Gate>>,
+    options: SessionOptions,
+) -> Session {
+    let counters = Arc::clone(counters);
+    Session::start(
+        move || {
+            counters.connects.fetch_add(1, Ordering::SeqCst);
+            Ok(Probe::dispatch(&counters, gate.clone()))
+        },
+        options,
+    )
+    .unwrap()
+}
+
+fn handle(value: Value) -> Handle {
+    value.as_handle().unwrap_or_else(|| panic!("not an object: {value:?}"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scripting.Dictionary and FileSystemObject
+
+#[test]
+fn dictionary_round_trips_every_value_type() {
+    let dict = dictionary();
+    let values = [
+        Value::Empty,
+        Value::Null,
+        Value::Bool(true),
+        Value::Bool(false),
+        Value::Int(0),
+        Value::Int(-5),
+        Value::Int(i64::from(i32::MAX)),
+        Value::Int(i64::from(i32::MIN)),
+        Value::Int(1 << 40),
+        Value::Int(i64::MIN),
+        Value::Float(1.5),
+        Value::Float(-1e300),
+        s(""),
+        s("plain"),
+        s("ünïcödé ✓ 😀"),
+        Value::Date(OleDate(45_000.5)),
+        Value::Currency(Currency(-123_456)),
+        Value::Decimal(Decimal { negative: true, scale: 4, mantissa: (1 << 90) + 17 }),
+        Value::Error(MISSING_SCODE),
+        Value::Error(E_FAIL.0),
+        Value::Array(vec![]),
+        Value::Array(vec![
+            Value::Int(1),
+            s("a"),
+            Value::Bool(true),
+            Value::Null,
+            Value::Float(2.5),
+        ]),
+    ];
+    for (index, value) in values.iter().enumerate() {
+        let key = Value::Int(i64::try_from(index).unwrap());
+        dict.call(Target::Root, "Add", &[key.clone(), value.clone()]).unwrap();
+        let back = dict.get(Target::Root, "Item", &[key]).unwrap();
+        assert_eq!(&back, value, "value {index}");
+    }
+    let count = dict.get(Target::Root, "Count", &[]).unwrap();
+    assert_eq!(count, Value::Int(i64::try_from(values.len()).unwrap()));
+}
+
+#[test]
+fn dictionary_put_get_exists_keys_remove() {
+    let dict = dictionary();
+    dict.call(Target::Root, "Add", &[s("k1"), s("v1")]).unwrap();
+    dict.call(Target::Root, "Add", &[s("k2"), Value::Int(2)]).unwrap();
+    // Argument order: Add(key, item), so the item comes back under the key, not the other way.
+    assert_eq!(dict.get(Target::Root, "Item", &[s("k1")]).unwrap(), s("v1"));
+    assert_eq!(dict.call(Target::Root, "Exists", &[s("k1")]).unwrap(), Value::Bool(true));
+    assert_eq!(dict.call(Target::Root, "Exists", &[s("v1")]).unwrap(), Value::Bool(false));
+    // Indexed put: Item(key) = value.
+    dict.put(Target::Root, "Item", &[s("k1")], Value::Float(9.25)).unwrap();
+    assert_eq!(dict.get(Target::Root, "Item", &[s("k1")]).unwrap(), Value::Float(9.25));
+    // Keys() returns a SAFEARRAY of VARIANT.
+    assert_eq!(dict.call(Target::Root, "Keys", &[]).unwrap(), Value::Array(vec![s("k1"), s("k2")]));
+    assert_eq!(
+        dict.call(Target::Root, "Items", &[]).unwrap(),
+        Value::Array(vec![Value::Float(9.25), Value::Int(2)])
+    );
+    assert_eq!(dict.call(Target::Root, "Remove", &[s("k1")]).unwrap(), Value::Empty);
+    assert_eq!(dict.get(Target::Root, "Count", &[]).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn dictionary_errors_are_typed() {
+    let dict = dictionary();
+    let err = dict.get(Target::Root, "NoSuchMember", &[]).unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::MemberNotFound { member, access: Access::Get } if member == "NoSuchMember"),
+        "{err:?}"
+    );
+    // Count is read-only. Observed: the scripting runtime answers a put on it with
+    // DISP_E_BADPARAMCOUNT, not DISP_E_MEMBERNOTFOUND; the error reports what the server said.
+    let err = dict.put(Target::Root, "Count", &[], Value::Int(3)).unwrap_err();
+    assert!(matches!(err, AutomationError::BadArgumentCount { given: 0, .. }), "{err:?}");
+    let err = dict.call(Target::Root, "Add", &[s("only a key")]).unwrap_err();
+    assert!(matches!(err, AutomationError::BadArgumentCount { given: 1, .. }), "{err:?}");
+    let err = dict.call(Target::Root, "Exists", &[s("a"), s("b"), s("c")]).unwrap_err();
+    assert!(matches!(err, AutomationError::BadArgumentCount { given: 3, .. }), "{err:?}");
+    // Adding a key twice raises the server's exception (DISP_E_EXCEPTION with an EXCEPINFO).
+    dict.call(Target::Root, "Add", &[s("dup"), Value::Int(1)]).unwrap();
+    let err = dict.call(Target::Root, "Add", &[s("dup"), Value::Int(2)]).unwrap_err();
+    match &err {
+        AutomationError::Exception { member, source, description, code, scode } => {
+            assert_eq!(member, "Add");
+            // Visual Basic run-time error 457, "key already associated with an element".
+            // Observed: the scripting runtime fills only `scode`, no source or description
+            // (script hosts look the text up themselves); the probe test covers the strings.
+            assert_eq!(*scode, 0x800A_01C9_u32 as i32);
+            assert_eq!((source, description, *code), (&None, &None, 0));
+        }
+        other => panic!("expected an exception, got {other:?}"),
+    }
+    assert_eq!(err.hresult(), Some(0x800A_01C9_u32 as i32));
+    // Removing a missing key: run-time error 32811, "element not found".
+    let err = dict.call(Target::Root, "Remove", &[s("missing")]).unwrap_err();
+    assert!(
+        matches!(err, AutomationError::Exception { scode, .. } if scode == 0x800A_802B_u32 as i32),
+        "{err:?}"
+    );
+    // The worker is fine afterwards.
+    assert_eq!(dict.get(Target::Root, "Count", &[]).unwrap(), Value::Int(1));
+}
+
+#[test]
+fn file_system_object_type_mismatch_names_the_argument() {
+    let fso = Session::start(|| create("Scripting.FileSystemObject"), options()).unwrap();
+    // BuildPath(path As String, name As String): a string-only operation, reads nothing.
+    assert_eq!(fso.call(Target::Root, "BuildPath", &[s("a"), s("b")]).unwrap(), s("a\\b"));
+    let err = fso
+        .call(Target::Root, "BuildPath", &[s("a"), Value::Array(vec![Value::Int(1)])])
+        .unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: Some(1), .. }), "{err:?}");
+    let err = fso.call(Target::Root, "BuildPath", &[Value::Array(vec![]), s("b")]).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: Some(0), .. }), "{err:?}");
+}
+
+#[test]
+fn file_system_object_hands_out_handles_to_handles() {
+    let fso = Session::start(|| create("Scripting.FileSystemObject"), options()).unwrap();
+    let drives = handle(fso.get(Target::Root, "Drives", &[]).unwrap());
+    let count = fso.get(drives.into(), "Count", &[]).unwrap();
+    assert!(matches!(count, Value::Int(n) if n >= 1), "{count:?}");
+    // The scripting runtime describes its objects: the type name comes from ITypeInfo.
+    let name = fso.type_name(drives.into()).unwrap().unwrap();
+    assert!(!name.is_empty() && name.len() < 256, "{name}");
+    assert_eq!(fso.type_name(Target::Root).unwrap().as_deref(), Some("IFileSystem3"));
+    assert_eq!(fso.status().unwrap().live_handles, 1);
+    fso.release(drives).unwrap();
+    assert!(matches!(
+        fso.get(drives.into(), "Count", &[]),
+        Err(AutomationError::StaleHandle { .. })
+    ));
+    assert_eq!(fso.status().unwrap().live_handles, 0);
+}
+
+#[test]
+fn names_and_argument_counts_are_checked_before_any_com_call() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    for bad in ["", "a b", "Id()", "Child.Id", "1x", "Id\0"] {
+        let err = session.get(Target::Root, bad, &[]).unwrap_err();
+        assert!(matches!(err, AutomationError::InvalidName { .. }), "{bad:?}: {err:?}");
+    }
+    let many = vec![Value::Int(0); MAX_ARGUMENTS + 1];
+    let err = session.call(Target::Root, "Echo", &many).unwrap_err();
+    assert!(matches!(err, AutomationError::TooManyArguments { given: 33, limit: 32 }), "{err:?}");
+    let err = session
+        .put(Target::Root, "Id", &vec![Value::Int(0); MAX_ARGUMENTS], Value::Int(1))
+        .unwrap_err();
+    assert!(matches!(err, AutomationError::TooManyArguments { .. }), "{err:?}");
+    // Nothing reached the server: it was never even attached.
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 0);
+    // Exactly MAX_ARGUMENTS is fine.
+    let ok = session.call(Target::Root, "Echo", &vec![Value::Int(4); MAX_ARGUMENTS]).unwrap();
+    assert_eq!(ok, Value::Int(4));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The probe: objects, odd types, exceptions
+
+#[test]
+fn objects_round_trip_as_handles() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let id = session.get(child.into(), "Id", &[]).unwrap();
+    // The object goes back to the server as an argument and comes back under a new handle.
+    let echoed = session.call(Target::Root, "Echo", &[Value::Object(child), Value::Int(9)]);
+    let echoed = handle(echoed.unwrap());
+    assert_ne!(echoed, child);
+    assert_eq!(session.get(echoed.into(), "Id", &[]).unwrap(), id);
+    // Arguments go in the caller's order: Echo returns the first one.
+    let first = session.call(Target::Root, "Echo", &[Value::Int(1), Value::Int(2), Value::Int(3)]);
+    assert_eq!(first.unwrap(), Value::Int(1));
+    // Nothing (a null object) both ways.
+    assert_eq!(session.call(Target::Root, "Echo", &[Value::Nothing]).unwrap(), Value::Nothing);
+    // A put of an object is refused before the worker sees it.
+    let err = session.put(Target::Root, "Id", &[], Value::Object(child)).unwrap_err();
+    assert!(matches!(err, AutomationError::ObjectPutRefused { .. }), "{err:?}");
+    let err =
+        session.put(Target::Root, "Id", &[], Value::Array(vec![Value::Object(child)])).unwrap_err();
+    assert!(matches!(err, AutomationError::ObjectPutRefused { .. }), "{err:?}");
+    // A method with no result.
+    assert_eq!(session.call(Target::Root, "Tick", &[]).unwrap(), Value::Empty);
+    // A put on a property that only reads, and a get of a method: DISP_E_MEMBERNOTFOUND.
+    let err = session.put(Target::Root, "Id", &[], Value::Int(1)).unwrap_err();
+    assert!(matches!(err, AutomationError::MemberNotFound { access: Access::Put, .. }), "{err:?}");
+    let err = session.get(Target::Root, "Tick", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::MemberNotFound { access: Access::Get, .. }), "{err:?}");
+    // The probe has no type information.
+    assert_eq!(session.type_name(child.into()).unwrap(), None);
+    // An array of objects (SAFEARRAY of VT_DISPATCH) becomes an array of handles.
+    let children = session.get(Target::Root, "Children", &[]).unwrap();
+    let Value::Array(items) = children else { panic!("{children:?}") };
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|v| v.as_handle().is_some()));
+    assert_eq!(session.status().unwrap().live_handles, 5);
+}
+
+#[test]
+fn unsupported_result_types_are_typed_errors() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let err = session.get(Target::Root, "Weird", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::UnsupportedType { vartype: 0x4003, .. }), "{err:?}");
+    // The worker carries on.
+    assert!(session.get(Target::Root, "Id", &[]).is_ok());
+}
+
+#[test]
+fn exceptions_run_the_deferred_fill_in() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let err = session.call(Target::Root, "Fail", &[]).unwrap_err();
+    match err {
+        AutomationError::Exception { member, source, description, code, scode } => {
+            assert_eq!(member, "Fail");
+            assert_eq!(source.as_deref(), Some("Probe"));
+            assert_eq!(description.as_deref(), Some("deferred description"));
+            assert_eq!((code, scode), (0, E_FAIL.0));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn type_mismatch_position_counts_in_caller_order() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    // The probe names rgvarg[0], which is the caller's last argument.
+    let args = [Value::Int(0), Value::Int(1), Value::Int(2)];
+    let err = session.call(Target::Root, "ThirdArgBad", &args).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: Some(2), .. }), "{err:?}");
+    // For a put, rgvarg[0] is the value, reported as the position after the last argument.
+    let err =
+        session.put(Target::Root, "ThirdArgBad", &[Value::Int(0)], Value::Int(1)).unwrap_err();
+    assert!(matches!(err, AutomationError::TypeMismatch { argument: Some(1), .. }), "{err:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Handle lifecycle, proved with the probes' own drop counts
+
+#[test]
+fn release_drops_the_object_and_stales_the_handle() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let b = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    assert_eq!(counters.live(), 3);
+    session.release(a).unwrap();
+    assert_eq!(counters.live(), 2);
+    assert!(matches!(
+        session.get(a.into(), "Id", &[]),
+        Err(AutomationError::StaleHandle { handle }) if handle == a
+    ));
+    assert!(matches!(session.release(a), Err(AutomationError::StaleHandle { .. })));
+    // A new handle in a's slot is not a.
+    let c = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    assert_ne!(c, a);
+    assert!(session.get(a.into(), "Id", &[]).is_err());
+    assert_eq!(session.release_all().unwrap(), 2);
+    assert_eq!(counters.live(), 1, "only the root is left");
+    assert!(session.get(b.into(), "Id", &[]).is_err());
+    assert!(session.get(c.into(), "Id", &[]).is_err());
+}
+
+#[test]
+fn full_table_refuses_without_leaking() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options().with_max_handles(2));
+    let a = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    // Three objects in one result, room for one more: all or nothing.
+    let err = session.get(Target::Root, "Children", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::HandleTableFull { limit: 2 }), "{err:?}");
+    assert_eq!(session.status().unwrap().live_handles, 1);
+    assert_eq!(counters.live(), 2, "root and a; the three children were released");
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let err = session.get(Target::Root, "Child", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::HandleTableFull { .. }), "{err:?}");
+    assert_eq!(counters.live(), 3);
+    session.release(a).unwrap();
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+}
+
+#[test]
+fn handles_of_another_session_are_stale() {
+    let counters = Arc::new(Counters::default());
+    let one = probe_session(&counters, None, options());
+    let two = probe_session(&counters, None, options());
+    let a = handle(one.get(Target::Root, "Child", &[]).unwrap());
+    handle(two.get(Target::Root, "Child", &[]).unwrap());
+    assert!(matches!(two.get(a.into(), "Id", &[]), Err(AutomationError::StaleHandle { .. })));
+    assert!(matches!(two.release(a), Err(AutomationError::StaleHandle { .. })));
+}
+
+#[test]
+fn disconnect_drops_every_handle_and_reattaches() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let root_id = session.get(Target::Root, "Id", &[]).unwrap();
+    assert_eq!(counters.live(), 2);
+    let err = session.call(child.into(), "Disconnect", &[]).unwrap_err();
+    assert!(
+        matches!(err, AutomationError::Disconnected { hresult, .. } if hresult == RPC_E_DISCONNECTED.0),
+        "{err:?}"
+    );
+    // Every object of the dead connection is released, the root included.
+    assert_eq!(counters.live(), 0);
+    let status = session.status().unwrap();
+    assert!(!status.connected);
+    assert_eq!(status.live_handles, 0);
+    assert!(matches!(
+        session.get(child.into(), "Id", &[]),
+        Err(AutomationError::StaleHandle { .. })
+    ));
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 1);
+    // The next request on the root attaches again, under a new epoch.
+    let new_root_id = session.get(Target::Root, "Id", &[]).unwrap();
+    assert_ne!(new_root_id, root_id);
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 2);
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_ne!(after.epoch, before.epoch);
+    // A handle of the new connection reuses slot 0 but is not the old handle.
+    let fresh = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    assert_eq!(fresh.slot, child.slot);
+    assert_ne!(fresh, child);
+    assert!(session.get(child.into(), "Id", &[]).is_err());
+    assert!(session.get(fresh.into(), "Id", &[]).is_ok());
+}
+
+#[test]
+fn shutdown_releases_everything_and_stops_the_worker() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let clone = session.clone();
+    handle(session.get(Target::Root, "Child", &[]).unwrap());
+    handle(clone.get(Target::Root, "Child", &[]).unwrap());
+    assert_eq!(counters.live(), 3);
+    drop(session);
+    // One clone still holds the worker.
+    assert_eq!(counters.live(), 3);
+    assert!(clone.get(Target::Root, "Id", &[]).is_ok());
+    drop(clone);
+    // Dropping the last handle waited for the worker: every object is gone, and the connector
+    // (which holds a reference to the counters) was dropped with the thread.
+    assert_eq!(counters.live(), 0);
+    assert_eq!(Arc::strong_count(&counters), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Timeouts, busy, the queue, a dead worker, many callers
+
+#[test]
+fn a_stuck_call_times_out_then_makes_the_worker_busy() {
+    let counters = Arc::new(Counters::default());
+    let (gate, entered, release) = gate();
+    let session = probe_session(&counters, Some(gate), options());
+    session.attach().unwrap();
+    let short = session.with_timeout(Duration::from_millis(200));
+    let caller = std::thread::spawn(move || short.call(Target::Root, "Block", &[]));
+    entered.recv_timeout(Duration::from_secs(10)).expect("the call never started");
+    let err = caller.join().unwrap().unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::Timeout { member, .. } if member == "Block"),
+        "{err:?}"
+    );
+    // The call is still running: requests fail at once, naming it.
+    let started = Instant::now();
+    let err = session.get(Target::Root, "Id", &[]).unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(5), "busy must fail fast");
+    match err {
+        AutomationError::Busy { member, running_for } => {
+            assert_eq!(member, "Block");
+            assert!(running_for >= Duration::from_millis(200), "{running_for:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(session.status(), Err(AutomationError::Busy { .. })));
+    // Let the server answer: its late result (a new object) is dropped, not added to the table.
+    release.send(()).unwrap();
+    let status = eventually(Duration::from_secs(10), || session.status().ok());
+    assert_eq!(status.live_handles, 0);
+    assert_eq!(counters.live(), 1, "only the root; the late child was released");
+    assert!(session.get(Target::Root, "Id", &[]).is_ok());
+}
+
+#[test]
+fn a_queued_request_that_times_out_never_runs() {
+    let counters = Arc::new(Counters::default());
+    let (gate, entered, release) = gate();
+    let session = probe_session(&counters, Some(gate), options().with_queue_capacity(1));
+    session.attach().unwrap();
+    let long = session.clone();
+    let caller = std::thread::spawn(move || long.call(Target::Root, "Block", &[]));
+    entered.recv_timeout(Duration::from_secs(10)).expect("the call never started");
+    // The worker is occupied (not stuck): this request queues, then times out waiting.
+    let short = session.with_timeout(Duration::from_millis(50));
+    let err = short.get(Target::Root, "Id", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::Timeout { .. }), "{err:?}");
+    // It still sits in the queue (cancelled), which holds one request: the next one is refused.
+    let err = session.get(Target::Root, "Id", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::QueueFull { capacity: 1 }), "{err:?}");
+    release.send(()).unwrap();
+    let late = caller.join().unwrap().unwrap();
+    assert!(late.as_handle().is_some(), "the caller that waited gets its result");
+    session.status().unwrap();
+    assert_eq!(counters.id_calls.load(Ordering::SeqCst), 0, "the cancelled request never ran");
+}
+
+#[test]
+fn a_dead_worker_is_a_typed_error_not_a_hang() {
+    let dict = dictionary();
+    let err = dict
+        .submit("boom", |_, _| -> Result<(), AutomationError> { panic!("test: the worker dies") })
+        .unwrap_err();
+    assert!(matches!(err, AutomationError::WorkerGone), "{err:?}");
+    let err = dict.get(Target::Root, "Count", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::WorkerGone), "{err:?}");
+    drop(dict);
+}
+
+#[test]
+fn many_threads_share_one_worker() {
+    let dict = dictionary();
+    let threads: Vec<_> = (0..8)
+        .map(|t| {
+            let dict = dict.clone();
+            std::thread::spawn(move || {
+                for i in 0..50 {
+                    let key = s(&format!("{t}-{i}"));
+                    let item = Value::Int(t * 1000 + i);
+                    dict.call(Target::Root, "Add", &[key.clone(), item.clone()]).unwrap();
+                    assert_eq!(dict.get(Target::Root, "Item", &[key]).unwrap(), item);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(dict.get(Target::Root, "Count", &[]).unwrap(), Value::Int(400));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The message pump
+
+/// `CLSID_StdGlobalInterfaceTable`.
+const STD_GLOBAL_INTERFACE_TABLE: GUID = GUID::from_u128(0x0000_0323_0000_0000_c000_0000_0000_0046);
+
+fn global_table() -> IGlobalInterfaceTable {
+    // SAFETY: the system's global interface table, created in-process; the interface is owned.
+    unsafe { CoCreateInstance(&STD_GLOBAL_INTERFACE_TABLE, None, CLSCTX_INPROC_SERVER) }.unwrap()
+}
+
+fn git_error(e: windows::core::Error) -> AutomationError {
+    AutomationError::Com {
+        hresult: e.code().0,
+        context: "global interface table".into(),
+        source: e,
+    }
+}
+
+/// Registers the worker's root in the global interface table and returns its cookie.
+fn share_root(session: &Session) -> u32 {
+    session
+        .submit("share", |worker, _| {
+            let root = worker.target(Target::Root)?;
+            // SAFETY: `root` is live on this (its own) apartment's thread; the table AddRefs it.
+            unsafe { global_table().RegisterInterfaceInGlobal(&root, &IDispatch::IID) }
+                .map_err(git_error)
+        })
+        .unwrap()
+}
+
+/// From another thread (its own STA), calls `Count` on the worker's root through a marshaled
+/// proxy and reports the result.
+fn count_from_another_apartment(cookie: u32) -> Receiver<Value> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _apartment = ComApartment::enter().unwrap();
+        let mut raw = std::ptr::null_mut();
+        // SAFETY: `raw` receives an AddRef'd `IDispatch` proxy, owned below by `from_raw`.
+        unsafe { global_table().GetInterfaceFromGlobal(cookie, &IDispatch::IID, &raw mut raw) }
+            .unwrap();
+        // SAFETY: `raw` is the non-null interface the call just returned, owned from here on.
+        let proxy = unsafe { IDispatch::from_raw(raw) };
+        let id = invoke::dispid(&proxy, "Count", Access::Get, 0).unwrap();
+        let result = invoke::invoke(&proxy, id, "Count", Access::Get, Vec::new(), None).unwrap();
+        let converted = variant::from_variant(result.get(), &mut Budget::new(), "Count");
+        let Ok(Raw::Plain(value)) = converted else { panic!("not a plain value") };
+        let _ = tx.send(value);
+    });
+    rx
+}
+
+fn revoke(session: &Session, cookie: u32) {
+    session
+        .submit("revoke", move |_, _| {
+            // SAFETY: revokes the entry `share_root` registered; the table releases its reference.
+            unsafe { global_table().RevokeInterfaceFromGlobal(cookie) }.map_err(git_error)
+        })
+        .unwrap();
+}
+
+/// The evidence for the idle wait: a call marshaled into the worker's apartment from another
+/// thread completes while the worker is idle, because the idle wait dispatches messages.
+#[test]
+fn idle_worker_serves_marshaled_calls() {
+    let dict = dictionary();
+    dict.call(Target::Root, "Add", &[s("x"), Value::Int(1)]).unwrap();
+    let cookie = share_root(&dict);
+    let count = count_from_another_apartment(cookie).recv_timeout(Duration::from_secs(20));
+    assert_eq!(count, Ok(Value::Int(1)));
+    revoke(&dict, cookie);
+}
+
+/// The control: while the worker blocks without pumping (here a job waiting on a channel), the
+/// same marshaled call cannot get in; it completes once the worker is back in its pumping wait.
+#[test]
+fn a_worker_that_does_not_pump_stalls_marshaled_calls() {
+    let dict = dictionary();
+    let cookie = share_root(&dict);
+    let (release_tx, release_rx) = mpsc::sync_channel::<()>(1);
+    let blocker = dict.clone();
+    let blocked = std::thread::spawn(move || {
+        blocker.submit("block", move |_, _| {
+            let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            Ok(())
+        })
+    });
+    let result = count_from_another_apartment(cookie);
+    assert!(
+        result.recv_timeout(Duration::from_millis(500)).is_err(),
+        "the call got in although the worker did not pump"
+    );
+    release_tx.send(()).unwrap();
+    blocked.join().unwrap().unwrap();
+    assert_eq!(result.recv_timeout(Duration::from_secs(20)), Ok(Value::Int(0)));
+    revoke(&dict, cookie);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Attach
+
+#[test]
+fn attach_to_a_prog_id_that_is_not_running() {
+    // Registered on every Windows, but nothing puts it in the running object table.
+    let connector = ActiveObject::new("Scripting.Dictionary").unwrap();
+    let session = Session::start(connector, options()).unwrap();
+    let err = session.attach().unwrap_err();
+    assert!(
+        matches!(&err, AutomationError::NotRunning { prog_id } if prog_id == "Scripting.Dictionary"),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("not running"));
+    let err = session.get(Target::Root, "Count", &[]).unwrap_err();
+    assert!(matches!(err, AutomationError::NotRunning { .. }), "{err:?}");
+    assert!(!session.status().unwrap().connected);
+}
+
+#[test]
+fn attach_to_an_unknown_prog_id() {
+    let connector = ActiveObject::new("SeComTest.NoSuchServer.1").unwrap();
+    let session = Session::start(connector, options()).unwrap();
+    let err = session.attach().unwrap_err();
+    assert!(matches!(err, AutomationError::UnknownProgId { .. }), "{err:?}");
+    assert!(err.hresult().is_some());
+    assert!(std::error::Error::source(&err).is_some(), "the COM cause is kept");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Conversion of hand-built variants
+
+fn convert(v: &OwnedVariant) -> Result<Raw, AutomationError> {
+    variant::from_variant(v.get(), &mut Budget::new(), "test")
+}
+
+fn plain(raw: Raw) -> Value {
+    match raw {
+        Raw::Plain(value) => value,
+        Raw::Array(items) => Value::Array(items.into_iter().map(plain).collect()),
+        Raw::Object(_) => panic!("not plain"),
+    }
+}
+
+fn owned(v: VARIANT) -> OwnedVariant {
+    // SAFETY: `OwnedVariant` is a transparent wrapper; it takes ownership of `v`.
+    unsafe { std::mem::transmute::<VARIANT, OwnedVariant>(v) }
+}
+
+#[test]
+fn hand_built_unsupported_types_are_refused() {
+    let _apartment = ComApartment::enter().unwrap();
+    let mut target = 5i32;
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_BYREF.0 | VT_I4.0);
+    header_mut(&mut v).Anonymous.plVal = &raw mut target;
+    let err = convert(&owned(v)).err().unwrap();
+    assert!(matches!(err, AutomationError::UnsupportedType { vartype: 0x4003, .. }), "{err:?}");
+
+    // Not owned: a record variant with no record must never reach `VariantClear`.
+    let mut v = ManuallyDrop::new(VARIANT::default());
+    header_mut(&mut v).vt = VT_RECORD;
+    let err = variant::from_variant(&v, &mut Budget::new(), "record").err().unwrap();
+    assert!(matches!(err, AutomationError::UnsupportedType { vartype: 36, .. }), "{err:?}");
+
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VT_UI8;
+    header_mut(&mut v).Anonymous.ullVal = u64::MAX;
+    assert!(matches!(convert(&owned(v)), Err(AutomationError::OutOfRange { .. })));
+
+    // A two-dimensional array.
+    let bounds =
+        [SAFEARRAYBOUND { cElements: 2, lLbound: 0 }, SAFEARRAYBOUND { cElements: 2, lLbound: 0 }];
+    // SAFETY: creates a 2x2 array of `I4`, owned by the variant below.
+    let psa = unsafe { SafeArrayCreate(VT_I4, 2, bounds.as_ptr()) };
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_ARRAY.0 | VT_I4.0);
+    header_mut(&mut v).Anonymous.parray = psa;
+    let err = convert(&owned(v)).err().unwrap();
+    assert!(matches!(err, AutomationError::UnsupportedType { vartype: 0x2003, .. }), "{err:?}");
+
+    // An array inside an array, both ways.
+    let inner = Value::Array(vec![Value::Array(vec![Value::Int(1)])]);
+    let fail = |_| Err(AutomationError::WorkerGone);
+    let err = variant::to_variant(&inner, &mut Budget::new(), &fail, "nested").err().unwrap();
+    assert!(matches!(err, AutomationError::UnsupportedType { .. }), "{err:?}");
+    let flat = Value::Array(vec![Value::Int(1)]);
+    let flat = variant::to_variant(&flat, &mut Budget::new(), &fail, "x").unwrap();
+    // SAFETY: a one-element array of `VARIANT`, owned by the outer variant below.
+    let psa = unsafe { SafeArrayCreateVector(VT_VARIANT, 0, 1) };
+    let zero = 0i32;
+    // SAFETY: index 0 is in bounds; the element is copied in.
+    unsafe { SafeArrayPutElement(psa, &raw const zero, (flat.get() as *const VARIANT).cast()) }
+        .unwrap();
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_ARRAY.0 | VT_VARIANT.0);
+    header_mut(&mut v).Anonymous.parray = psa;
+    let err = convert(&owned(v)).err().unwrap();
+    assert!(matches!(err, AutomationError::UnsupportedType { vartype: 0x200C, .. }), "{err:?}");
+}
+
+#[test]
+fn hand_built_arrays_of_simple_types() {
+    let _apartment = ComApartment::enter().unwrap();
+    // Lower bound 5: the bound is dropped, the order kept.
+    let bounds = [SAFEARRAYBOUND { cElements: 3, lLbound: 5 }];
+    // SAFETY: a new array of three `R8`s, owned by the variant below.
+    let psa = unsafe { SafeArrayCreate(VT_R8, 1, bounds.as_ptr()) };
+    for (i, x) in [(5i32, 1.5f64), (6, -2.0), (7, 3.25)] {
+        // SAFETY: the index is in bounds; the value is copied.
+        unsafe { SafeArrayPutElement(psa, &raw const i, (&raw const x).cast()) }.unwrap();
+    }
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_ARRAY.0 | VT_R8.0);
+    header_mut(&mut v).Anonymous.parray = psa;
+    let value = plain(convert(&owned(v)).ok().unwrap());
+    let expected = vec![Value::Float(1.5), Value::Float(-2.0), Value::Float(3.25)];
+    assert_eq!(value, Value::Array(expected));
+
+    // SAFETY: a new array of two `BSTR`s, owned by the variant below.
+    let psa = unsafe { SafeArrayCreateVector(VT_BSTR, 0, 2) };
+    for (i, text) in [(0i32, "a"), (1, "bc")] {
+        let b = BSTR::from(text);
+        // SAFETY: for `VT_BSTR` the element is passed as the BSTR itself; it is copied.
+        unsafe { SafeArrayPutElement(psa, &raw const i, b.as_ptr().cast()) }.unwrap();
+    }
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_ARRAY.0 | VT_BSTR.0);
+    header_mut(&mut v).Anonymous.parray = psa;
+    assert_eq!(plain(convert(&owned(v)).ok().unwrap()), Value::Array(vec![s("a"), s("bc")]));
+
+    // A null array pointer is an empty array.
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VARENUM(VT_ARRAY.0 | VT_I4.0);
+    assert_eq!(plain(convert(&owned(v)).ok().unwrap()), Value::Array(vec![]));
+}
+
+#[test]
+fn unknown_that_answers_idispatch_is_an_object() {
+    let _apartment = ComApartment::enter().unwrap();
+    let counters = Arc::new(Counters::default());
+    let unknown: IUnknown = Probe::dispatch(&counters, None).cast().unwrap();
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VT_UNKNOWN;
+    header_mut(&mut v).Anonymous.punkVal = ManuallyDrop::new(Some(unknown));
+    let raw = convert(&owned(v)).ok().unwrap();
+    assert!(matches!(raw, Raw::Object(_)));
+    drop(raw);
+    assert_eq!(counters.live(), 0, "the variant and the converted object each released once");
+    let mut v = VARIANT::default();
+    header_mut(&mut v).vt = VT_UNKNOWN;
+    assert_eq!(plain(convert(&owned(v)).ok().unwrap()), Value::Nothing);
+}
+
+#[test]
+fn caps_are_enforced() {
+    let fail = |_| Err(AutomationError::WorkerGone);
+    let big = Value::Str("x".repeat(MAX_STRING_UNITS + 1));
+    let err = variant::to_variant(&big, &mut Budget::new(), &fail, "big").err().unwrap();
+    assert!(matches!(err, AutomationError::TooLarge { .. }), "{err:?}");
+    let many = Value::Array(vec![Value::Int(0); MAX_ARRAY_ELEMENTS + 1]);
+    let err = variant::to_variant(&many, &mut Budget::new(), &fail, "many").err().unwrap();
+    assert!(matches!(err, AutomationError::TooLarge { .. }), "{err:?}");
+    let bad = Value::Decimal(Decimal { negative: false, scale: 29, mantissa: 1 });
+    let err = variant::to_variant(&bad, &mut Budget::new(), &fail, "dec");
+    assert!(matches!(err, Err(AutomationError::OutOfRange { .. })));
+}

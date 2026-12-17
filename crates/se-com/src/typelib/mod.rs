@@ -39,7 +39,7 @@ mod error;
 
 // COM and registry calls need `unsafe`; these modules opt in, each block with a `// SAFETY:` note.
 #[allow(unsafe_code)]
-mod com;
+pub(crate) mod com;
 #[allow(unsafe_code)]
 mod install;
 #[allow(unsafe_code)]

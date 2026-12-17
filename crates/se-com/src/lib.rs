@@ -16,4 +16,6 @@
 #![deny(unsafe_code)]
 
 #[cfg(windows)]
+pub mod automation;
+#[cfg(windows)]
 pub mod typelib;

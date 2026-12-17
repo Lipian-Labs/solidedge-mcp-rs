@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The one error type of the automation backend.
+
+use std::error::Error;
+use std::fmt;
+use std::time::Duration;
+
+use super::value::Handle;
+
+/// Which kind of `IDispatch::Invoke` a request made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Access {
+    /// A property read, `DISPATCH_PROPERTYGET`.
+    Get,
+    /// A method call, `DISPATCH_METHOD`.
+    Call,
+    /// A property write, `DISPATCH_PROPERTYPUT`.
+    Put,
+}
+
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Get => "property get",
+            Self::Call => "method call",
+            Self::Put => "property put",
+        })
+    }
+}
+
+/// Why an automation request failed.
+///
+/// Argument positions count from 0 in the order the caller passed them; for a put, the value
+/// counts as the position after the last argument.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AutomationError {
+    /// The server is not running: `GetActiveObject` found nothing registered (`MK_E_UNAVAILABLE`).
+    /// The backend never launches a server, so the user has to start it.
+    NotRunning {
+        /// The ProgID asked for.
+        prog_id: String,
+    },
+    /// The ProgID is not registered on this machine (`CLSIDFromProgID` failed).
+    UnknownProgId {
+        /// The ProgID asked for.
+        prog_id: String,
+        /// The failure, with its `HRESULT`.
+        source: windows::core::Error,
+    },
+    /// Attaching failed for another reason: the running object refused `IDispatch`, or
+    /// `GetActiveObject` failed with an unexpected `HRESULT`.
+    AttachFailed {
+        /// The ProgID asked for.
+        prog_id: String,
+        /// The failure, with its `HRESULT`.
+        source: windows::core::Error,
+    },
+    /// COM could not be initialised on the worker thread, or the thread could not be started.
+    WorkerStart {
+        /// What failed.
+        context: String,
+        /// The failure, with its `HRESULT`, when COM reported one.
+        source: Option<windows::core::Error>,
+    },
+    /// The object has no member of that name (`DISP_E_UNKNOWNNAME`), or none usable with this
+    /// kind of access (`DISP_E_MEMBERNOTFOUND`, for example a put on a read-only property).
+    MemberNotFound {
+        /// The member name.
+        member: String,
+        /// The access that was refused.
+        access: Access,
+    },
+    /// The member takes a different number of arguments (`DISP_E_BADPARAMCOUNT`), or a required
+    /// one is missing (`DISP_E_PARAMNOTOPTIONAL`).
+    BadArgumentCount {
+        /// The member name.
+        member: String,
+        /// How many arguments were passed.
+        given: usize,
+    },
+    /// An argument has a type the member does not accept and could not be converted
+    /// (`DISP_E_TYPEMISMATCH`, `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE`).
+    TypeMismatch {
+        /// The member name.
+        member: String,
+        /// The argument the server named (`puArgErr`), when it named one.
+        argument: Option<usize>,
+        /// The `HRESULT` the server returned.
+        hresult: i32,
+    },
+    /// The server reported that an argument does not match any of its parameters
+    /// (`DISP_E_PARAMNOTFOUND`).
+    ParameterNotFound {
+        /// The member name.
+        member: String,
+        /// The argument the server named (`puArgErr`), when it named one.
+        argument: Option<usize>,
+    },
+    /// The member raised an exception (`DISP_E_EXCEPTION`), with what its `EXCEPINFO` said.
+    Exception {
+        /// The member name.
+        member: String,
+        /// Where the error came from, as the server named it.
+        source: Option<String>,
+        /// The server's description.
+        description: Option<String>,
+        /// The server's own error code (`wCode`); 0 when it used `scode` instead.
+        code: u16,
+        /// The `HRESULT` describing the error (`scode`); 0 when it used `code` instead.
+        scode: i32,
+    },
+    /// The server went away (it exited or crashed) during this request. Every handle has been
+    /// dropped; the next request attaches again.
+    Disconnected {
+        /// The member being called, or what the worker was doing.
+        member: String,
+        /// The `HRESULT` that showed it.
+        hresult: i32,
+    },
+    /// The request did not finish within its timeout. When it was already running, the worker
+    /// stays busy with it until the server answers (see [`AutomationError::Busy`]).
+    Timeout {
+        /// The member asked for.
+        member: String,
+        /// How long the caller waited.
+        waited: Duration,
+    },
+    /// An earlier request timed out while its call was running, and that call has still not
+    /// returned. Requests fail at once until it does; nothing is queued behind it.
+    Busy {
+        /// The member of the stuck call.
+        member: String,
+        /// How long it has run so far.
+        running_for: Duration,
+    },
+    /// The worker's request queue is full; the caller may retry later.
+    QueueFull {
+        /// The queue's capacity.
+        capacity: usize,
+    },
+    /// The handle is not live: released, from before a reconnect, or from another session.
+    StaleHandle {
+        /// The handle.
+        handle: Handle,
+    },
+    /// The handle table holds its maximum number of live handles; release some first.
+    HandleTableFull {
+        /// The table's cap.
+        limit: usize,
+    },
+    /// A value has a type the backend does not convert yet (by-reference values, arrays of more
+    /// than one dimension, records, nested arrays and the rest; see the module docs).
+    UnsupportedType {
+        /// The `VARTYPE`, including flag bits such as `VT_BYREF` and `VT_ARRAY`.
+        vartype: u16,
+        /// Where it occurred.
+        context: String,
+    },
+    /// A value does not fit the type it has to be converted to.
+    OutOfRange {
+        /// What did not fit.
+        context: String,
+    },
+    /// A string, array or result is over one of the backend's caps.
+    TooLarge {
+        /// What was counted.
+        what: &'static str,
+        /// The size found.
+        size: u64,
+        /// The cap.
+        limit: u64,
+    },
+    /// A member name or ProgID was refused before any COM call.
+    InvalidName {
+        /// The name, cut to a safe length.
+        name: String,
+        /// Why it was refused.
+        reason: &'static str,
+    },
+    /// More arguments than the backend passes.
+    TooManyArguments {
+        /// How many were passed.
+        given: usize,
+        /// The cap.
+        limit: usize,
+    },
+    /// A put whose value is (or contains) an object. That would need `DISPATCH_PROPERTYPUTREF`,
+    /// which the backend does not use.
+    ObjectPutRefused {
+        /// The member name.
+        member: String,
+    },
+    /// The worker thread is gone (it stopped or failed), so the request cannot be served.
+    WorkerGone,
+    /// Any other COM failure.
+    Com {
+        /// The `HRESULT`.
+        hresult: i32,
+        /// What was being done.
+        context: String,
+        /// The failure as COM reported it.
+        source: windows::core::Error,
+    },
+}
+
+impl AutomationError {
+    /// The `HRESULT` behind the error, when there is one.
+    #[must_use]
+    pub fn hresult(&self) -> Option<i32> {
+        match self {
+            Self::UnknownProgId { source, .. } | Self::AttachFailed { source, .. } => {
+                Some(source.code().0)
+            }
+            Self::WorkerStart { source, .. } => source.as_ref().map(|s| s.code().0),
+            Self::TypeMismatch { hresult, .. }
+            | Self::Disconnected { hresult, .. }
+            | Self::Com { hresult, .. } => Some(*hresult),
+            Self::Exception { scode, .. } if *scode != 0 => Some(*scode),
+            _ => None,
+        }
+    }
+}
+
+fn position(argument: Option<usize>) -> String {
+    argument.map_or_else(String::new, |a| format!(" (argument {a})"))
+}
+
+impl fmt::Display for AutomationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning { prog_id } => write!(f, "{prog_id} is not running; start it first"),
+            Self::UnknownProgId { prog_id, source } => write!(
+                f,
+                "{prog_id} is not registered on this machine (HRESULT {:#010X})",
+                source.code().0
+            ),
+            Self::AttachFailed { prog_id, source } => write!(
+                f,
+                "cannot attach to the running {prog_id} (HRESULT {:#010X})",
+                source.code().0
+            ),
+            Self::WorkerStart { context, source } => match source {
+                Some(s) => write!(
+                    f,
+                    "cannot start the COM worker: {context} (HRESULT {:#010X})",
+                    s.code().0
+                ),
+                None => write!(f, "cannot start the COM worker: {context}"),
+            },
+            Self::MemberNotFound { member, access } => {
+                write!(f, "no member {member} usable as a {access}")
+            }
+            Self::BadArgumentCount { member, given } => {
+                write!(f, "{member} does not take {given} argument(s)")
+            }
+            Self::TypeMismatch { member, argument, hresult } => write!(
+                f,
+                "{member}: an argument has the wrong type{} (HRESULT {hresult:#010X})",
+                position(*argument)
+            ),
+            Self::ParameterNotFound { member, argument } => {
+                write!(f, "{member}: an argument matches no parameter{}", position(*argument))
+            }
+            Self::Exception { member, source, description, code, scode } => {
+                write!(f, "{member} raised an exception")?;
+                if let Some(source) = source {
+                    write!(f, " from {source}")?;
+                }
+                if let Some(description) = description {
+                    write!(f, ": {description}")?;
+                }
+                if *scode != 0 {
+                    write!(f, " (HRESULT {scode:#010X})")
+                } else {
+                    write!(f, " (code {code})")
+                }
+            }
+            Self::Disconnected { member, hresult } => write!(
+                f,
+                "the server went away during {member} (HRESULT {hresult:#010X}); every handle was dropped and the next request attaches again"
+            ),
+            Self::Timeout { member, waited } => {
+                write!(f, "{member} did not answer within {} ms", waited.as_millis())
+            }
+            Self::Busy { member, running_for } => write!(
+                f,
+                "busy: an earlier call to {member} timed out and has been running for {} ms",
+                running_for.as_millis()
+            ),
+            Self::QueueFull { capacity } => {
+                write!(f, "the COM worker's queue is full ({capacity} requests)")
+            }
+            Self::StaleHandle { handle } => write!(f, "handle {handle} is no longer valid"),
+            Self::HandleTableFull { limit } => {
+                write!(f, "too many live handles (limit {limit}); release some first")
+            }
+            Self::UnsupportedType { vartype, context } => {
+                write!(f, "unsupported VARIANT type {vartype:#06X} in {context}")
+            }
+            Self::OutOfRange { context } => write!(f, "value out of range: {context}"),
+            Self::TooLarge { what, size, limit } => {
+                write!(f, "{what} is too large: {size}, the limit is {limit}")
+            }
+            Self::InvalidName { name, reason } => write!(f, "invalid name {name:?}: {reason}"),
+            Self::TooManyArguments { given, limit } => {
+                write!(f, "{given} arguments passed, at most {limit} are allowed")
+            }
+            Self::ObjectPutRefused { member } => write!(
+                f,
+                "{member}: putting an object value is not supported (it would need DISPATCH_PROPERTYPUTREF)"
+            ),
+            Self::WorkerGone => f.write_str("the COM worker thread is gone"),
+            Self::Com { hresult, context, .. } => {
+                write!(f, "COM call failed: {context} (HRESULT {hresult:#010X})")
+            }
+        }
+    }
+}
+
+impl Error for AutomationError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::UnknownProgId { source, .. }
+            | Self::AttachFailed { source, .. }
+            | Self::Com { source, .. } => Some(source),
+            Self::WorkerStart { source, .. } => {
+                source.as_ref().map(|s| s as &(dyn Error + 'static))
+            }
+            _ => None,
+        }
+    }
+}
