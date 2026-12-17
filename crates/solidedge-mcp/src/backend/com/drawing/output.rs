@@ -7,10 +7,11 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use se_com::automation::{Handle, Target, Value};
+use se_com::automation::{Handle, Value};
 
 use super::obj;
 use crate::backend::BackendError;
+use crate::backend::com::properties::item;
 use crate::backend::com::view::hide;
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::drawing::pdf_still_free;
@@ -19,14 +20,23 @@ use crate::backend::view::{MAX_IMAGE_BYTES, TempImage, ViewImage};
 /// The chunk type a PNG file's first chunk has, holding its width and height.
 const PNG_HEADER: &[u8; 4] = b"IHDR";
 
-/// Fit the active window (the new draft's) and save it as a picture through a new file in
-/// `folder`.
+/// Fit the draft's own first window and save it as a picture through a new file in `folder`.
+/// Not the active window: the user may have clicked another document meanwhile (the draft's
+/// window saves its picture while another document is active, measured).
 pub(super) fn picture<A: Automation>(
     reader: &mut Reader<'_, A>,
+    draft: Handle,
     folder: PathBuf,
 ) -> Result<ViewImage, BackendError> {
-    let what = "Application.ActiveWindow";
-    let window = obj(reader.act(Act::Get, Target::Root, "ActiveWindow", &[], what)?, what)?;
+    let what = "DraftDocument.Windows";
+    let windows = obj(reader.act(Act::Get, draft.into(), "Windows", &[], what)?, what)?;
+    let first = item(reader, windows, 0, "Windows.Item");
+    reader.release(windows);
+    let Some(window) = first? else {
+        return Err(BackendError::Unsupported {
+            what: "a window showing the new draft (it has none that answers)".to_owned(),
+        });
+    };
     let image = save(reader, window, folder);
     reader.release(window);
     image
