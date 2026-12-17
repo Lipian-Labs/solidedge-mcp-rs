@@ -13,6 +13,8 @@ use se_index::sdk::{
     SdkSource, SdkStatus, SourceKind, choose_home, choose_home_with, install_sources,
 };
 
+use crate::paths::{INSTALL_ENV, Origin};
+
 /// How the installation root is shown when it is not known.
 pub const INSTALL_PLACEHOLDER: &str = "<Solid Edge install>";
 
@@ -25,23 +27,133 @@ pub struct SdkView {
     pub status: Option<SdkStatus>,
     /// The installation root, when known.
     pub install_root: Option<PathBuf>,
+    /// Where the installation root came from (`--install`, `SE_MCP_INSTALL`, or the registry),
+    /// so the suggested `index build` selects the same SDK home.
+    pub install_origin: Origin,
     /// A per-user SDK that also holds parts but is ignored because the installation's won.
     pub ignored: Option<PathBuf>,
 }
 
 impl SdkView {
-    /// Inspect the home `location` found, if any; `user_home` is the per-user SDK folder the
-    /// lookup was given, to tell when it holds parts but lost to the installation's.
+    /// Inspect the home `location` found, if any; `install_origin` says where `install_root`
+    /// came from; `user_home` is the per-user SDK folder the lookup was given, to tell when it
+    /// holds parts but lost to the installation's.
     #[must_use]
     pub fn new(
         location: SdkLocation,
         install_root: Option<PathBuf>,
+        install_origin: Origin,
         user_home: Option<&Path>,
     ) -> Self {
-        let status = location.home().map(SdkHome::inspect);
+        let status = match &location {
+            SdkLocation::Found { home, source } => Some(SdkHome::inspect_as(home, *source)),
+            SdkLocation::ExplicitMissing { .. } | SdkLocation::NotFound { .. } => None,
+        };
         let ignored = SdkHome::ignored_fallback(&location, user_home);
-        Self { location, status, install_root, ignored }
+        Self { location, status, install_root, install_origin, ignored }
     }
+
+    /// The settings that selected this view's home, for the suggested `index build`;
+    /// `explicit_label` is how an explicit home was named (`--sdk` or `SE_MCP_SDK`).
+    #[must_use]
+    pub fn selection<'a>(&'a self, explicit_label: &'a str) -> Selection<'a> {
+        match &self.location {
+            SdkLocation::Found { home, source: SdkSource::Explicit } => {
+                Selection::Named { path: home, label: explicit_label }
+            }
+            _ => Selection::Lookup {
+                root: self.install_root.as_deref(),
+                origin: self.install_origin,
+            },
+        }
+    }
+}
+
+/// The settings that select an SDK home, which the suggested `index build` must repeat so it
+/// finds the same home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection<'a> {
+    /// The home was named by `--sdk` or `SE_MCP_SDK` (`label`), as `path`.
+    Named {
+        /// The SDK path as named.
+        path: &'a Path,
+        /// `--sdk` or `SE_MCP_SDK`.
+        label: &'a str,
+    },
+    /// The default lookup found (or would find) the home from the installation root `root`,
+    /// named by `--install` ([`Origin::Flag`]), `SE_MCP_INSTALL` ([`Origin::Env`]), or known
+    /// from the registry or not at all ([`Origin::Default`]).
+    Lookup {
+        /// The installation root, when known.
+        root: Option<&'a Path>,
+        /// Where it came from.
+        origin: Origin,
+    },
+}
+
+/// A suggested command that must select the same SDK home as the report it ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suggested {
+    /// `solidedge-mcp index build`.
+    Build,
+    /// `solidedge-mcp sdk install <archive or folder>...`.
+    Install,
+}
+
+impl Suggested {
+    fn base(self) -> &'static str {
+        match self {
+            Self::Build => "solidedge-mcp index build",
+            Self::Install => "solidedge-mcp sdk install <archive or folder>...",
+        }
+    }
+}
+
+/// `path` in double quotes for a Windows command line, so a path with spaces stays one argument.
+/// Backslashes right before the closing quote are doubled: the Windows argument rules read `\"`
+/// as a literal quote and `\\"` as one backslash and the end of the quotes. Other backslashes
+/// stay as they are.
+#[must_use]
+pub fn quoted(path: &Path) -> String {
+    let text = path.display().to_string();
+    let trailing = text.len().saturating_sub(text.trim_end_matches('\\').len());
+    format!("\"{text}{}\"", "\\".repeat(trailing))
+}
+
+/// The `kind` command that selects the same SDK home as `selection`, in backticks with every
+/// path [`quoted`]: `--sdk "<path>"` after `--sdk`; after `SE_MCP_SDK`, the bare command only
+/// while the variable stays set, or the flag form; `--install "<root>"` when the default lookup
+/// started from `--install`; after `SE_MCP_INSTALL`, the bare command only while it stays set,
+/// or (with `show_root`) the flag form; else the bare command. `sdk install` needs a folder, so
+/// a help file named as the home is given as its folder there. Shared by `sdk install`,
+/// `sdk status` and the MCP tools.
+#[must_use]
+pub fn suggested(kind: Suggested, selection: Selection<'_>, show_root: bool) -> String {
+    let base = kind.base();
+    let flagged = |flag: &str, path: &Path| format!("`{base} {flag} {}`", quoted(path));
+    match selection {
+        Selection::Named { path, .. } if kind == Suggested::Install && path.is_file() => {
+            flagged("--sdk", path.parent().unwrap_or(path))
+        }
+        Selection::Named { path, label: "--sdk" } => flagged("--sdk", path),
+        Selection::Named { path, label } => {
+            format!("`{base}` with {label} still set (or {})", flagged("--sdk", path))
+        }
+        Selection::Lookup { root: Some(root), origin: Origin::Flag } => flagged("--install", root),
+        Selection::Lookup { root: Some(root), origin: Origin::Env } if show_root => {
+            format!("`{base}` with {INSTALL_ENV} still set (or {})", flagged("--install", root))
+        }
+        Selection::Lookup { root: Some(_), origin: Origin::Env } => {
+            format!("`{base}` with {INSTALL_ENV} still set")
+        }
+        Selection::Lookup { .. } => format!("`{base}`"),
+    }
+}
+
+/// The `index build` command that selects the same SDK home as `selection` ([`suggested`]).
+#[must_use]
+pub fn build_command(selection: Selection<'_>) -> String {
+    suggested(Suggested::Build, selection, true)
 }
 
 /// Where a home came from, in words.
@@ -115,11 +227,17 @@ pub enum Audience {
 #[must_use]
 pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) -> Vec<String> {
     let mut lines = Vec::new();
+    let selection = view.selection(explicit_label);
+    // The tool shows no host path but the home's: an installation root that did not supply the
+    // home (the per-user fallback was used) stays out of its suggestions.
+    let show_root = audience == Audience::Cli
+        || !matches!(view.location, SdkLocation::Found { source: SdkSource::UserFallback, .. });
+    let build = suggested(Suggested::Build, selection, show_root);
+    let install = suggested(Suggested::Install, selection, show_root);
     let install_cmd = match audience {
-        Audience::Cli => "`solidedge-mcp sdk install <archive or folder>...`",
+        Audience::Cli => install,
         Audience::Tool => {
-            "the se_sdk_install tool (needs SE_MCP_MODE=engineer or full) or `solidedge-mcp sdk \
-             install <archive or folder>...`"
+            format!("the se_sdk_install tool (needs SE_MCP_MODE=engineer or full) or {install}")
         }
     };
     match (&view.location, &view.status) {
@@ -153,7 +271,7 @@ pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) ->
             let has_help = status.has(SdkPart::HelpFile) || status.has(SdkPart::ExtractedHelp);
             if is_complete(status) {
                 lines.push(format!(
-                    "Next step: run `solidedge-mcp index build` to index it{}.",
+                    "Next step: run {build} to index it{}.",
                     if status.has(SdkPart::HelpFile) {
                         " (the first build decompiles the help file, about a minute)"
                     } else {
@@ -166,13 +284,12 @@ pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) ->
             {
                 lines.push(format!(
                     "Next step: add the missing parts with {install_cmd} (the SDK download or the \
-                     sample-programs download), then run `solidedge-mcp index build`. What is \
-                     there is already indexed by `solidedge-mcp index build`."
+                     sample-programs download), then run {build}. What is there is already \
+                     indexed by the same command."
                 ));
             } else {
                 lines.push(format!(
-                    "Next step: set the SDK up with {install_cmd}, then run `solidedge-mcp index \
-                     build`."
+                    "Next step: set the SDK up with {install_cmd}, then run {build}."
                 ));
             }
         }
@@ -187,9 +304,9 @@ pub fn status_lines(view: &SdkView, explicit_label: &str, audience: Audience) ->
             lines.extend(missing_lines_without_home(view.install_root.as_deref()));
             lines.push(format!(
                 "Next step: download the Solid Edge SDK and the sample programs from Siemens (a \
-                 login is needed; this tool never downloads them), then run {install_cmd} with \
+                 login is needed; this tool never downloads them), then run {install_cmd}, naming \
                  the downloaded archives, or extract them into the layout above by hand. Then \
-                 run `solidedge-mcp index build`."
+                 run {build}."
             ));
         }
     }
@@ -207,7 +324,14 @@ pub enum InstallTarget {
         label: &'static str,
     },
     /// The home [`choose_home`] picked.
-    Chosen(HomeChoice),
+    Chosen {
+        /// The home and why.
+        choice: HomeChoice,
+        /// The installation root it was picked from, when known.
+        install_root: Option<PathBuf>,
+        /// Where the installation root came from (`--install`, `SE_MCP_INSTALL`, the registry).
+        install_origin: Origin,
+    },
 }
 
 impl InstallTarget {
@@ -216,7 +340,22 @@ impl InstallTarget {
     pub fn home(&self) -> &Path {
         match self {
             Self::Explicit { home, .. } => home,
-            Self::Chosen(choice) => &choice.path,
+            Self::Chosen { choice, .. } => &choice.path,
+        }
+    }
+
+    /// The settings that selected the home, for the suggested `index build`: a home the default
+    /// lookup would not find ([`shadowed`]) is named by `--sdk`.
+    #[must_use]
+    pub fn selection(&self) -> Selection<'_> {
+        match self {
+            Self::Explicit { home, label } => Selection::Named { path: home, label },
+            Self::Chosen { choice, .. } if shadowed(self) => {
+                Selection::Named { path: &choice.path, label: "--sdk" }
+            }
+            Self::Chosen { install_root, install_origin, .. } => {
+                Selection::Lookup { root: install_root.as_deref(), origin: *install_origin }
+            }
         }
     }
 }
@@ -311,7 +450,7 @@ pub fn target_lines(target: &InstallTarget) -> Vec<String> {
         InstallTarget::Explicit { label, .. } => {
             vec![format!("SDK home: {home} (named by {label})")]
         }
-        InstallTarget::Chosen(choice) => match &choice.reason {
+        InstallTarget::Chosen { choice, .. } => match &choice.reason {
             HomeReason::InstallSdkWritable => {
                 vec![format!("SDK home: {home} (the installation's SDK folder)")]
             }
@@ -364,29 +503,18 @@ pub fn target_lines(target: &InstallTarget) -> Vec<String> {
 pub fn shadowed(target: &InstallTarget) -> bool {
     matches!(
         target,
-        InstallTarget::Chosen(HomeChoice {
-            reason: HomeReason::InstallNotWritable { tested },
+        InstallTarget::Chosen {
+            choice: HomeChoice { reason: HomeReason::InstallNotWritable { tested }, .. },
             ..
-        }) if SdkHome::holds_a_part(tested)
+        } if SdkHome::holds_a_part(tested)
     )
 }
 
-/// The `index build` command that finds the target's home, as the next step names it (in
-/// backticks; the path in double quotes so a path with spaces stays one argument): with `--sdk`
-/// when the home was named by `--sdk` or is hidden by the installation's SDK folder
-/// ([`shadowed`]); for a home named by `SE_MCP_SDK`, the bare command only while the variable
-/// stays set, or the flag form; else the bare command, since the default lookup finds the home.
+/// The `index build` command that finds the target's home, as the next step names it:
+/// [`build_command`] for the settings that selected it ([`InstallTarget::selection`]).
 #[must_use]
 pub fn next_build(target: &InstallTarget) -> String {
-    let with_flag = format!("`solidedge-mcp index build --sdk \"{}\"`", target.home().display());
-    match target {
-        InstallTarget::Explicit { label, .. } if *label == "--sdk" => with_flag,
-        InstallTarget::Explicit { label, .. } => {
-            format!("`solidedge-mcp index build` with {label} still set (or {with_flag})")
-        }
-        InstallTarget::Chosen(_) if shadowed(target) => with_flag,
-        InstallTarget::Chosen(_) => "`solidedge-mcp index build`".to_owned(),
-    }
+    build_command(target.selection())
 }
 
 /// The outcome of [`install`]: the report lines and whether every source was set up.
@@ -413,7 +541,8 @@ pub fn install(
     InstallOutcome { lines, ok: report.is_ok() }
 }
 
-/// One block per source: what it was, what was placed, skipped or why it was refused.
+/// One block per source: what it was, what was placed, skipped or left out (top-level entries
+/// that are not SDK parts, never written into the home), or why it was refused.
 #[must_use]
 pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> Vec<String> {
     let mut lines = Vec::new();
@@ -433,6 +562,9 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str, build: &str) -> 
                 "  skipped {}: already in the SDK home (use {replace_hint} to replace it)",
                 part.name
             ));
+        }
+        if !source.ignored.is_empty() {
+            lines.push(format!("  Left out (not SDK parts): {}", source.ignored.join(", ")));
         }
         if let Some(err) = &source.error {
             lines.push(format!("  failed: {err}"));

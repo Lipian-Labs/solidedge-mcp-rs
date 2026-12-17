@@ -19,7 +19,7 @@
 //!   an archive's central directory. [`install_sources`] unpacks or copies them into the home,
 //!   part by part, through a staging folder; [`choose_home`] picks a writable home.
 //! - [`decompile_help`] turns `sesdk.chm` into a cached folder of HTML pages and a contents file
-//!   (Windows only, through the system's `hh.exe`), checked against the help file's own
+//!   (through the system's `hh.exe`), checked against the help file's own
 //!   directory of pages ([`listed_pages`]) before it is cached.
 //! - [`sample_roots`] lists the sample folders to index; [`crate::help::read_sample_programs`]
 //!   reads the `Sample_Programs` layout.
@@ -314,11 +314,6 @@ pub enum SdkError {
         /// The cause.
         source: HelpError,
     },
-    /// The operation needs Windows.
-    Unsupported {
-        /// What was asked for.
-        what: &'static str,
-    },
 }
 
 impl SdkError {
@@ -445,7 +440,6 @@ impl fmt::Display for SdkError {
                 chm.display()
             ),
             Self::Help { source } => write!(f, "{source}"),
-            Self::Unsupported { what } => write!(f, "{what} needs Windows"),
         }
     }
 }

@@ -253,8 +253,18 @@ pub struct SdkSettings {
     pub explicit: Option<PathBuf>,
     /// The installation root (`SE_MCP_INSTALL` or the registry), when known.
     pub install_root: Option<PathBuf>,
+    /// Whether `install_root` came from `SE_MCP_INSTALL` (else from the registry), so the
+    /// suggested `index build` says the variable must stay set.
+    pub install_from_env: bool,
     /// The per-user SDK home, when the data folder is known.
     pub user_home: Option<PathBuf>,
+}
+
+impl SdkSettings {
+    /// Where the installation root came from: `SE_MCP_INSTALL` or the registry.
+    fn install_origin(&self) -> paths::Origin {
+        if self.install_from_env { paths::Origin::Env } else { paths::Origin::Default }
+    }
 }
 
 /// How the server is set up.
@@ -708,8 +718,12 @@ impl SolidEdgeServer {
                 path.display()
             ));
         }
-        let view =
-            SdkView::new(location, settings.install_root.clone(), settings.user_home.as_deref());
+        let view = SdkView::new(
+            location,
+            settings.install_root.clone(),
+            settings.install_origin(),
+            settings.user_home.as_deref(),
+        );
         let mut text = sdk::status_lines(&view, paths::SDK_ENV, Audience::Tool).join("\n");
         text.push('\n');
         text_result(text, "")
@@ -787,11 +801,15 @@ fn install_for_tool(
 ) -> Result<sdk::InstallOutcome, String> {
     let target = match &settings.explicit {
         Some(path) => sdk::explicit_target(path, paths::SDK_ENV)?,
-        None => InstallTarget::Chosen(sdk::choose(
-            settings.install_root.as_deref(),
-            settings.user_home.as_deref(),
-            None,
-        )?),
+        None => InstallTarget::Chosen {
+            choice: sdk::choose(
+                settings.install_root.as_deref(),
+                settings.user_home.as_deref(),
+                None,
+            )?,
+            install_root: settings.install_root.clone(),
+            install_origin: settings.install_origin(),
+        },
     };
     Ok(sdk::install(sources, &target, replace, "`replace: true`"))
 }

@@ -12,7 +12,6 @@
 //! `SE_MCP_INSTALL` picks an installation, otherwise the registry is asked. The index goes to a
 //! scratch folder under the target directory, never into the installation. Every name used in a
 //! query is picked from the data at run time; counts, names and timings are printed only.
-#![cfg(windows)]
 
 mod common;
 
