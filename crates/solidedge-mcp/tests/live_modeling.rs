@@ -357,9 +357,8 @@ async fn the_modeling_tools_are_listed_only_in_full_mode() {
             assert!(a.title.is_some(), "{name}");
         }
         if mode != Mode::Full {
-            let refused = client
-                .call_tool(CallToolRequestParams::new("se_part_new".to_owned()))
-                .await;
+            let refused =
+                client.call_tool(CallToolRequestParams::new("se_part_new".to_owned())).await;
             assert!(refused.is_err(), "{mode:?}: {refused:?}");
         }
         client.cancel().await.unwrap();

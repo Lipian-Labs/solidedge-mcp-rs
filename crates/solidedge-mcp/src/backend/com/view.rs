@@ -263,10 +263,9 @@ mod tests {
 
     #[test]
     fn a_save_that_writes_nothing_or_no_png_fails_and_deletes_the_folder() {
-        for (writes, expected) in [
-            (None, "saved no picture file"),
-            (Some(b"GIF89a".to_vec()), "not a PNG file"),
-        ] {
+        for (writes, expected) in
+            [(None, "saved no picture file"), (Some(b"GIF89a".to_vec()), "not a PNG file")]
+        {
             let dir = folder("bad-file");
             let fake = FakeView { writes, ..FakeView::default() };
             let e = run(&fake, NamedView::Front, &dir).unwrap_err().to_string();
