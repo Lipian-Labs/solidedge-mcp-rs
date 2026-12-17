@@ -400,6 +400,15 @@ impl Backend for ComBackend {
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
     }
+
+    fn drives(
+        &self,
+        document: &DocumentRef,
+        options: &DrivesOptions,
+    ) -> Result<DrivesRead, BackendError> {
+        let started = Instant::now();
+        self.run(|reader| drives::read_drives(reader, document, options, &|| started.elapsed()))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -934,6 +943,7 @@ pub(super) fn read_active_document<A: Automation>(
 mod tests;
 
 mod document;
+mod drives;
 mod features;
 mod modeling;
 mod occurrences;
@@ -941,6 +951,7 @@ mod properties;
 mod selection;
 mod variables;
 mod view;
+use super::drives::{DrivesOptions, DrivesRead};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

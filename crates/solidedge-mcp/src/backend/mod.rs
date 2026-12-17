@@ -28,6 +28,7 @@ pub use com::ComBackend;
 
 pub mod constraints;
 mod document_ref;
+pub mod drives;
 pub mod features;
 pub mod formula;
 pub mod modeling;
@@ -627,6 +628,23 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::sketch`]; [`ErrorKind::Failed`] also when the view or the fit is refused
     /// or the saved file is missing, too large or not a PNG file.
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError>;
+
+    /// What drives what among the variables and dimensions of every open document: the
+    /// variable table of each (`document` first, the active one for [`DocumentRef::Active`]),
+    /// each entry's name, system name, formula, value and units type, and the top-level
+    /// occurrences of assemblies whose formulas link to other files; within the caps of
+    /// `options`. Opens, activates and changes nothing. A document that goes away while it is
+    /// read is marked [`drives::TableState::Gone`] and the read goes on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`] for `document`; any error that concerns the whole
+    /// connection; [`ErrorKind::Unsupported`] when the documents cannot be counted.
+    fn drives(
+        &self,
+        document: &DocumentRef,
+        options: &drives::DrivesOptions,
+    ) -> Result<drives::DrivesRead, BackendError>;
 }
 
 #[cfg(test)]

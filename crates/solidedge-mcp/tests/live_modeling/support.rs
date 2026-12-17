@@ -206,6 +206,14 @@ impl Backend for StandIn {
         s.views.push(*spec);
         Ok(ViewImage { png: picture(), width: 1280, height: 960 })
     }
+
+    fn drives(
+        &self,
+        _: &DocumentRef,
+        _: &solidedge_mcp::backend::drives::DrivesOptions,
+    ) -> Result<solidedge_mcp::backend::drives::DrivesRead, BackendError> {
+        Err(BackendError::Unsupported { what: "se_drives in this stand-in".into() })
+    }
 }
 
 /// A stand-in whose registry already holds doc-1 and doc-2, sketch-1 (doc-1, with an axis)
