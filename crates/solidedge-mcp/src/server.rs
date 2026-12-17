@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
-//! `se_sdk_status` (read-only) and `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only).
+//! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
+//! mode only), and three read-only live tools over a [`Backend`]: `se_status`, `se_documents`
+//! and `se_document`.
 //!
 //! # Permission mode
 //!
@@ -16,7 +17,9 @@
 //! runs a single-threaded runtime, so a long synchronous call would stall every other message.
 //! The lookups take milliseconds and stay synchronous; `se_sdk_install`, which unpacks archives
 //! for several seconds, is async and runs the install on tokio's blocking pool
-//! (`spawn_blocking`).
+//! (`spawn_blocking`). The live tools are async for the same reason: a call to Solid Edge can
+//! take up to its timeout per round trip (`SE_MCP_TIMEOUT_MS`), so the backend runs on the
+//! blocking pool and the runtime keeps answering other requests (tested).
 //!
 //! # Opening the index
 //!
@@ -51,6 +54,8 @@ use se_index::db::{
     SearchFilters,
 };
 
+use crate::backend::{self, Backend, BackendError, ComBackend, ListOptions};
+use crate::live::{self, IndexState, ServerFacts};
 use crate::mode::Mode;
 use crate::paths;
 use crate::render::{self, MAX_RESULT_CHARS, MemberGroup};
@@ -75,7 +80,10 @@ again with `library`. Long results are paged: follow the `offset` the result giv
 4. se_sdk_status says where the optional Solid Edge SDK is and what is missing (remarks, examples, \
 guides and samples come from it). se_sdk_install (only when the server runs with \
 SE_MCP_MODE=engineer or full) sets it up from archives or folders the user downloaded and names \
-by absolute path; the user then runs `solidedge-mcp index build`.";
+by absolute path; the user then runs `solidedge-mcp index build`.
+5. se_status, se_documents and se_document read the running Solid Edge (they never start it and \
+never change anything): whether it runs, its version, the open documents, and one document with \
+its full path.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -83,6 +91,12 @@ pub const MAX_INSTALL_SOURCES: usize = 16;
 pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
+
+/// `se_documents` documents per call: default and maximum; `se_document` searches up to the
+/// maximum.
+pub const DOCUMENT_LIMIT: (usize, usize) = (200, 1000);
+/// The longest `name` `se_document` takes, in bytes (a full path may be long).
+pub const MAX_DOCUMENT_NAME_BYTES: usize = 2048;
 
 /// The longest `value` accepted by `se_api_enum`.
 const MAX_VALUE_BYTES: usize = MAX_NAME_BYTES;
@@ -231,6 +245,27 @@ pub struct GuideArgs {
     pub offset: Option<u32>,
 }
 
+/// Input of `se_status`: none.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct StatusArgs {}
+
+/// Input of `se_documents`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct DocumentsArgs {
+    /// The most documents to list (default 200, at most 1000).
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+}
+
+/// Input of `se_document`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct DocumentArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub name: Option<String>,
+}
+
 /// Input of `se_sdk_status`: none.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SdkStatusArgs {}
@@ -295,6 +330,8 @@ type Answer = Result<String, String>;
 pub struct SolidEdgeServer {
     index: PathBuf,
     build_command: String,
+    mode: Mode,
+    backend: Arc<dyn Backend>,
     sdk: Arc<SdkSettings>,
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
     tool_router: ToolRouter<Self>,
@@ -343,9 +380,17 @@ impl SolidEdgeServer {
         })
     }
 
-    /// A server set up by `options`. In `readonly` mode `se_sdk_install` is not listed.
+    /// A server set up by `options`, reading Solid Edge through a [`ComBackend`] with the
+    /// default timeout (started on the first live tool call). In `readonly` mode
+    /// `se_sdk_install` is not listed.
     #[must_use]
     pub fn with_options(options: ServerOptions) -> Self {
+        Self::with_backend(options, Arc::new(ComBackend::solid_edge(backend::DEFAULT_TIMEOUT)))
+    }
+
+    /// A server set up by `options` whose live tools read Solid Edge through `backend`.
+    #[must_use]
+    pub fn with_backend(options: ServerOptions, backend: Arc<dyn Backend>) -> Self {
         let mut tool_router = Self::tool_router();
         if !options.mode.allows_writes() {
             tool_router.remove_route(INSTALL_TOOL);
@@ -353,6 +398,8 @@ impl SolidEdgeServer {
         Self {
             index: options.index,
             build_command: options.build_command,
+            mode: options.mode,
+            backend,
             sdk: Arc::new(options.sdk),
             help_cache: Arc::default(),
             tool_router,
@@ -386,6 +433,15 @@ impl SolidEdgeServer {
         match f(&index, has_help) {
             Ok(text) => text_result(text, hint),
             Err(message) => error_result(message),
+        }
+    }
+
+    /// Whether the index opens, for `se_status`.
+    fn index_state(&self) -> IndexState {
+        match Index::open(&self.index) {
+            Ok(_) => IndexState::Present,
+            Err(DbError::Missing { .. }) => IndexState::Missing,
+            Err(_) => IndexState::Unreadable,
         }
     }
 
@@ -729,6 +785,88 @@ impl SolidEdgeServer {
         text_result(text, "")
     }
 
+    /// Whether Solid Edge is running and attached: application name and version, whether its
+    /// window is visible, the active document (name and type) and how many documents are open;
+    /// also this server's permission mode and whether the API index is built. Never starts
+    /// Solid Edge and changes nothing in it.
+    #[tool(annotations(
+        title = "Show the Solid Edge connection status",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_status(&self, Parameters(_args): Parameters<StatusArgs>) -> CallToolResult {
+        let index = self.index_state();
+        let backend = Arc::clone(&self.backend);
+        let result = run_blocking(move || backend.status()).await;
+        let facts = ServerFacts { mode: self.mode, index, build_command: &self.build_command };
+        match live::status(&result, &facts) {
+            Ok(text) => text_result(text, ""),
+            Err(text) => error_result(text),
+        }
+    }
+
+    /// The documents open in the running Solid Edge, in its order: name, type (part,
+    /// assembly, sheet metal, draft, ...), and whether each is active, modified or read-only.
+    /// Names only, no paths (se_document gives one document's full path).
+    #[tool(annotations(
+        title = "List the open Solid Edge documents",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_documents(
+        &self,
+        Parameters(args): Parameters<DocumentsArgs>,
+    ) -> CallToolResult {
+        let (_, limit) =
+            render::clamp_page(None, args.limit, DOCUMENT_LIMIT.0, DOCUMENT_LIMIT.1, 0);
+        let backend = Arc::clone(&self.backend);
+        let options = ListOptions { limit, with_paths: false };
+        match run_blocking(move || backend.documents(options)).await {
+            Ok(list) => text_result(live::documents(&list, DOCUMENT_LIMIT.1), ""),
+            Err(err) => error_result(err.to_string()),
+        }
+    }
+
+    /// One document open in the running Solid Edge, by `name` (the whole file name, ignoring
+    /// case, or its full path), or the active document when `name` is left out: its type,
+    /// whether it is active, modified or read-only, and its full path.
+    #[tool(annotations(
+        title = "Show one open Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_document(&self, Parameters(args): Parameters<DocumentArgs>) -> CallToolResult {
+        if let Err(e) = check_opt("name", args.name.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let backend = Arc::clone(&self.backend);
+        let Some(name) = given(args.name.as_ref()).map(str::to_owned) else {
+            return match run_blocking(move || backend.active_document()).await {
+                Ok(Some(doc)) => text_result(live::document(&doc), ""),
+                Ok(None) => error_result(
+                    "No document is active in Solid Edge. Give `name` (se_documents lists the \
+                     open documents), or open one in Solid Edge."
+                        .to_owned(),
+                ),
+                Err(err) => error_result(err.to_string()),
+            };
+        };
+        let options = ListOptions { limit: DOCUMENT_LIMIT.1, with_paths: true };
+        match run_blocking(move || backend.documents(options)).await {
+            Ok(list) => match live::select(&list, &name) {
+                Ok(doc) => text_result(live::document(doc), ""),
+                Err(text) => error_result(text),
+            },
+            Err(err) => error_result(err.to_string()),
+        }
+    }
+
     /// Set the optional Solid Edge SDK up from downloads the user names: the SDK archive, the
     /// sample-programs archive, folders extracted from them, or the help file, by absolute path.
     /// Each is checked by its structure and unpacked into the SDK home; parts already there are
@@ -763,6 +901,16 @@ impl SolidEdgeServer {
             Err(err) => error_result(format!("The SDK setup stopped unexpectedly: {err}")),
         }
     }
+}
+
+/// Run a backend call on tokio's blocking pool, so a slow Solid Edge does not stall the
+/// runtime thread (rmcp would run a synchronous tool inline on it).
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BackendError> + Send + 'static,
+) -> Result<T, BackendError> {
+    tokio::task::spawn_blocking(work).await.unwrap_or_else(|err| {
+        Err(BackendError::Failed { cause: format!("the call stopped unexpectedly: {err}") })
+    })
 }
 
 /// Check the sources of `se_sdk_install`: one to [`MAX_INSTALL_SOURCES`], each an absolute path
@@ -850,13 +998,13 @@ impl ServerHandler for SolidEdgeServer {
 /// # Errors
 ///
 /// A message when the runtime cannot start or the protocol start-up fails.
-pub fn serve_stdio(options: ServerOptions) -> Result<(), String> {
+pub fn serve_stdio(options: ServerOptions, backend: Arc<dyn Backend>) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(async move {
-        let server = SolidEdgeServer::with_options(options);
+        let server = SolidEdgeServer::with_backend(options, backend);
         let running = server
             .serve(rmcp::transport::stdio())
             .await

@@ -71,6 +71,8 @@ Environment:
   SE_MCP_HELP_CACHE   Where decompiled help is cached (default: next to the default index).
   SE_MCP_MODE         serve: readonly (default), engineer or full; engineer and full add the
                       se_sdk_install tool. Any other value means readonly.
+  SE_MCP_TIMEOUT_MS   serve: how long each call to the running Solid Edge may take, in
+                      milliseconds (default 10000, 100 to 600000).
 ";
 
 /// What the command line asks for.
@@ -579,6 +581,10 @@ fn run_serve<O: Write, E: Write>(
     if let Some(warning) = warning {
         console.err(&format!("{PROGRAM}: {warning}"));
     }
+    let (timeout, warning) = crate::backend::timeout_from_env(env);
+    if let Some(warning) = warning {
+        console.err(&format!("{PROGRAM}: {warning}"));
+    }
     let root = paths::sdk_install_root(None, env, true);
     let sdk = crate::server::SdkSettings {
         explicit: paths::named_sdk(None, env).map(|(path, _)| path),
@@ -592,7 +598,9 @@ fn run_serve<O: Write, E: Write>(
         mode,
         sdk,
     };
-    match crate::server::serve_stdio(options) {
+    // Nothing attaches yet: the session starts on the first live tool call.
+    let backend = std::sync::Arc::new(crate::backend::ComBackend::solid_edge(timeout));
+    match crate::server::serve_stdio(options, backend) {
         Ok(()) => EXIT_OK,
         Err(err) => fail(console, &err),
     }

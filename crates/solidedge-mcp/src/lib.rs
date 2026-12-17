@@ -4,13 +4,16 @@
 //! The binary is thin ([`cli::run`]); the modules are public so the integration tests can drive
 //! them directly.
 //!
+//! - [`backend`]: the interface to Solid Edge the live tools use, and its COM implementation.
 //! - [`cli`]: the command line (`index build`, `index stats`, `sdk status`, `sdk install`,
 //!   `serve`) and exit codes.
 //! - [`index_build`]: building the index from type libraries or IDL files, plus the optional SDK.
+//! - [`live`]: the live tools' text and document-name rules.
 //! - [`mode`]: the permission mode (`SE_MCP_MODE`).
 //! - [`paths`]: where the index, the installation, the SDK and the help cache are.
 //! - [`sdk`]: the SDK's status and setup, worded for the command line and the tools.
-//! - [`server`]: the MCP server: five read-only lookup tools and two SDK tools.
+//! - [`server`]: the MCP server: five read-only lookup tools, two SDK tools and three read-only
+//!   live tools.
 //! - [`render`]: typed query results to compact text for a model.
 //! - [`output`]: the only writer to stdout and stderr.
 #![forbid(unsafe_code)]
@@ -19,8 +22,10 @@
 #[cfg(not(windows))]
 compile_error!("solidedge-mcp supports Windows only, like Solid Edge");
 
+pub mod backend;
 pub mod cli;
 pub mod index_build;
+pub mod live;
 pub mod mode;
 pub mod output;
 pub mod paths;
