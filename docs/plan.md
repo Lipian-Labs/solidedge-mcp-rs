@@ -54,6 +54,7 @@ flowchart LR
     - Live calls run one at a time with at most two waiting (each up to the call timeout; the rest are told "busy" at once); a busy or silent Solid Edge is explained by the dialog probe, which never waits behind a call.
     - Nothing is inferred that the data does not prove: a document is active only by equal full paths or a provably unique name, and a bare-name lookup in an incomplete list is refused.
     - The variable table is the variables collection's `Query("*", 2, 3, true)` result, not the collection itself, which also holds unnamed internal variables (measured, issue #34); collection `Item` members the type libraries declare as methods are called as methods, 1-based.
+    - Occurrence reads (issue #35) never read `OccurrenceDocument` or `SubOccurrenceDocument`, which hand out the referenced document: files are told by the occurrences' file-name strings, and the bill of materials has no property columns until a property read is shown not to load documents.
 
 ## Repository layout
 

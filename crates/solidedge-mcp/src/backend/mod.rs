@@ -27,9 +27,14 @@ use std::time::Duration;
 pub use com::ComBackend;
 
 mod document_ref;
+pub mod occurrences;
 pub mod properties;
 pub mod variables;
 pub use document_ref::DocumentRef;
+pub use occurrences::{
+    ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
+    OccurrenceOptions, OccurrenceTree, ReadStats, file_name, reads_occurrences,
+};
 pub use properties::{
     DocumentHeader, DocumentRead, FieldValue, Page, PropertyInfo, PropertyList, PropertySetInfo,
     PropertySetList, SetLookup, Text,
@@ -475,6 +480,33 @@ pub trait Backend: Send + Sync + fmt::Debug {
         document: &DocumentRef,
         query: &VariableQuery,
     ) -> Result<DocumentRead<VariableTable>, BackendError>;
+
+    /// The occurrence tree of the assembly `document`, depth-first from `options.from`, at
+    /// most `options.depth` levels and `options.max_occurrences` occurrences read.
+    /// [`DocumentRead::WrongKind`] for a document [`occurrences::reads_occurrences`] refuses,
+    /// after reading only its identity and kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`]; [`ErrorKind::NotFound`] also when `options.from` names
+    /// no occurrence.
+    fn occurrences(
+        &self,
+        document: &DocumentRef,
+        options: &OccurrenceOptions,
+    ) -> Result<DocumentRead<OccurrenceTree>, BackendError>;
+
+    /// The bill of materials of the assembly `document`: one row per distinct file with its
+    /// total quantity, reading at most `options.max_occurrences` occurrences.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::property_sets`].
+    fn bom(
+        &self,
+        document: &DocumentRef,
+        options: &BomOptions,
+    ) -> Result<DocumentRead<Bom>, BackendError>;
 }
 
 #[cfg(test)]

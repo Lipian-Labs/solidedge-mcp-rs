@@ -41,11 +41,11 @@
 //! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
 //! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
 //! from the one document object `ActiveDocument` returned, so they always belong together.
-//! The members `se_properties` and `se_variables` read are listed in the `properties` and
-//! `variables` submodules.
+//! The members `se_properties`, `se_variables`, `se_occurrences` and `se_bom` read are listed
+//! in the `properties`, `variables` and `occurrences` submodules.
 
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use se_com::automation::{
     ActiveObject, AutomationError, DialogState, Handle, SOLID_EDGE_PROG_ID, Session,
@@ -53,8 +53,8 @@ use se_com::automation::{
 };
 
 use super::{
-    ActiveDocument, AppStatus, Backend, BackendError, DialogInfo, DocumentInfo, DocumentKind,
-    DocumentList, ListOptions,
+    ActiveDocument, AppStatus, Backend, BackendError, Bom, BomOptions, DialogInfo, DocumentInfo,
+    DocumentKind, DocumentList, ListOptions, OccurrenceOptions, OccurrenceTree,
 };
 
 /// `RPC_E_CALL_REJECTED`: the server's message filter rejected the call (it is busy).
@@ -275,6 +275,26 @@ impl Backend for ComBackend {
     ) -> Result<DocumentRead<VariableTable>, BackendError> {
         self.run(|reader| variables::read_variables(reader, document, query))
     }
+
+    fn occurrences(
+        &self,
+        document: &DocumentRef,
+        options: &OccurrenceOptions,
+    ) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
+        let started = Instant::now();
+        self.run(|reader| {
+            occurrences::read_occurrences(reader, document, options, &|| started.elapsed())
+        })
+    }
+
+    fn bom(
+        &self,
+        document: &DocumentRef,
+        options: &BomOptions,
+    ) -> Result<DocumentRead<Bom>, BackendError> {
+        let started = Instant::now();
+        self.run(|reader| occurrences::read_bom(reader, document, options, &|| started.elapsed()))
+    }
 }
 
 /// An error that concerns the whole connection, as a [`BackendError`]; every other error is
@@ -344,7 +364,7 @@ fn degrades(error: &AutomationError) -> bool {
 }
 
 /// An object property's answer.
-enum Object {
+pub(super) enum Object {
     /// An object (recorded by the reader).
     Some(Handle),
     /// A null object, empty or null: there is none.
@@ -360,6 +380,8 @@ pub(super) struct Reader<'a, A: Automation> {
     held: Vec<Handle>,
     leftover: &'a mut Vec<Handle>,
     item: &'a mut Option<ItemAccess>,
+    /// How many gets and method calls this reader made.
+    reads: usize,
 }
 
 impl<'a, A: Automation> Reader<'a, A> {
@@ -368,7 +390,7 @@ impl<'a, A: Automation> Reader<'a, A> {
         leftover: &'a mut Vec<Handle>,
         item: &'a mut Option<ItemAccess>,
     ) -> Self {
-        Self { auto, held: Vec::new(), leftover, item }
+        Self { auto, held: Vec::new(), leftover, item, reads: 0 }
     }
 
     fn track(&mut self, value: &Value) {
@@ -380,7 +402,7 @@ impl<'a, A: Automation> Reader<'a, A> {
     }
 
     /// Release `handle` now (it was recorded); a failed release is retried by the next call.
-    fn release(&mut self, handle: Handle) {
+    pub(super) fn release(&mut self, handle: Handle) {
         if let Some(at) = self.held.iter().rposition(|h| *h == handle) {
             self.held.swap_remove(at);
         }
@@ -399,6 +421,7 @@ impl<'a, A: Automation> Reader<'a, A> {
         args: &[Value],
         what: &str,
     ) -> Result<Option<Value>, BackendError> {
+        self.reads = self.reads.saturating_add(1);
         match self.auto.get(target, member, args) {
             Ok(value) => {
                 self.track(&value);
@@ -409,7 +432,7 @@ impl<'a, A: Automation> Reader<'a, A> {
         }
     }
 
-    fn string(
+    pub(super) fn string(
         &mut self,
         target: Target,
         member: &str,
@@ -421,7 +444,7 @@ impl<'a, A: Automation> Reader<'a, A> {
         })
     }
 
-    fn boolean(
+    pub(super) fn boolean(
         &mut self,
         target: Target,
         member: &str,
@@ -435,7 +458,7 @@ impl<'a, A: Automation> Reader<'a, A> {
         })
     }
 
-    fn integer(
+    pub(super) fn integer(
         &mut self,
         target: Target,
         member: &str,
@@ -447,12 +470,22 @@ impl<'a, A: Automation> Reader<'a, A> {
         })
     }
 
-    fn object(&mut self, target: Target, member: &str, what: &str) -> Result<Object, BackendError> {
+    pub(super) fn object(
+        &mut self,
+        target: Target,
+        member: &str,
+        what: &str,
+    ) -> Result<Object, BackendError> {
         Ok(match self.value(target, member, &[], what)? {
             Some(Value::Object(handle)) => Object::Some(handle),
             Some(Value::Nothing | Value::Empty | Value::Null) => Object::Nothing,
             _ => Object::Unknown,
         })
+    }
+
+    /// How many gets and method calls this reader made so far.
+    pub(super) fn reads(&self) -> usize {
+        self.reads
     }
 
     /// `Documents.Count`.
@@ -464,10 +497,15 @@ impl<'a, A: Automation> Reader<'a, A> {
 
     /// `Documents.Item(index)` (1-based): a property get first, a method call only when the get
     /// is refused as such.
-    fn item(&mut self, documents: Handle, index: usize) -> Result<Option<Handle>, BackendError> {
+    pub(super) fn item(
+        &mut self,
+        documents: Handle,
+        index: usize,
+    ) -> Result<Option<Handle>, BackendError> {
         let what = "Documents.Item";
         let args = [Value::Int(i64::try_from(index).unwrap_or(i64::MAX))];
         let target = Target::from(documents);
+        self.reads = self.reads.saturating_add(1);
         let answer = if *self.item == Some(ItemAccess::MethodCall) {
             self.auto.call(target, "Item", &args)
         } else {
@@ -480,6 +518,7 @@ impl<'a, A: Automation> Reader<'a, A> {
                     AutomationError::MemberNotFound { .. }
                     | AutomationError::BadArgumentCount { .. },
                 ) if self.item.is_none() => {
+                    self.reads = self.reads.saturating_add(1);
                     let called = self.auto.call(target, "Item", &args);
                     if called.is_ok() {
                         *self.item = Some(ItemAccess::MethodCall);
@@ -500,7 +539,7 @@ impl<'a, A: Automation> Reader<'a, A> {
     }
 
     /// The `Documents` collection, or why it cannot be read.
-    fn documents(&mut self) -> Result<Handle, BackendError> {
+    pub(super) fn documents(&mut self) -> Result<Handle, BackendError> {
         match self.object(Target::Root, "Documents", "Application.Documents")? {
             Object::Some(handle) => Ok(handle),
             _ => Err(BackendError::Unsupported { what: "the Documents collection".to_owned() }),
@@ -509,7 +548,7 @@ impl<'a, A: Automation> Reader<'a, A> {
 
     /// A document's name and full path: `FullName`, or `Some("")` when `Path` is empty (a
     /// document never saved answers `FullName` with its title, measured on Solid Edge 2026).
-    fn identity(
+    pub(super) fn identity(
         &mut self,
         doc: Handle,
         what: &str,
@@ -717,6 +756,7 @@ pub(super) fn read_active_document<A: Automation>(
 mod tests;
 
 mod document;
+mod occurrences;
 mod properties;
 mod variables;
 use super::{

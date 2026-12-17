@@ -21,7 +21,8 @@ use crate::backend::properties::{
 };
 use crate::backend::{BackendError, DocumentRef};
 
-/// A method call whose objects are recorded. `Ok(None)` when the member was not answered.
+/// A method call whose objects are recorded (and which counts in [`Reader::reads`]).
+/// `Ok(None)` when the member was not answered.
 pub(super) fn call_value<A: Automation>(
     reader: &mut Reader<'_, A>,
     target: Target,
@@ -29,6 +30,7 @@ pub(super) fn call_value<A: Automation>(
     args: &[Value],
     what: &str,
 ) -> Result<Option<Value>, BackendError> {
+    reader.reads = reader.reads.saturating_add(1);
     match reader.auto.call(target, member, args) {
         Ok(value) => {
             reader.track(&value);
