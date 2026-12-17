@@ -157,6 +157,13 @@ impl BackendError {
             Self::Failed { .. } => ErrorKind::Failed,
         }
     }
+
+    /// Whether Solid Edge did not take or finish the call in time (busy or timeout): then
+    /// [`Backend::dialog`] may tell why.
+    #[must_use]
+    pub fn is_unresponsive(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Busy | ErrorKind::Timeout)
+    }
 }
 
 impl fmt::Display for BackendError {
@@ -167,15 +174,10 @@ impl fmt::Display for BackendError {
                 "Solid Edge is not running ({detail}). Start Solid Edge, then try again; this \
                  server never starts it."
             ),
-            Self::Busy { detail } => write!(
-                f,
-                "Solid Edge is busy ({detail}). It may be working or showing a dialog; finish \
-                 or close what is open in Solid Edge, then try again."
-            ),
+            Self::Busy { detail } => write!(f, "Solid Edge is busy ({detail})."),
             Self::Timeout { what, waited } => write!(
                 f,
-                "Solid Edge did not answer {what} within {} ms ({TIMEOUT_ENV}). It may be busy \
-                 or showing a dialog; try again when it is idle.",
+                "Solid Edge did not answer {what} within {} ms ({TIMEOUT_ENV}).",
                 waited.as_millis()
             ),
             Self::Disconnected { detail } => write!(
@@ -290,6 +292,32 @@ pub enum ActiveDocument {
     },
 }
 
+/// What Solid Edge's main window is doing, from a probe that does not wait for a running call.
+/// Strings come from another program: show them escaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogInfo {
+    /// The main window is enabled and responding: no modal dialog.
+    None,
+    /// The main window is disabled behind this dialog.
+    Modal {
+        /// The dialog's title (possibly cut; see `title_cut`).
+        title: String,
+        /// Whether the probe cut the title.
+        title_cut: bool,
+        /// The dialog's window class name.
+        class: String,
+    },
+    /// The main window is disabled, but no dialog of it was found.
+    Disabled,
+    /// The main window is not responding.
+    Hung,
+    /// The probe cannot tell.
+    Unknown {
+        /// Why not, as a phrase.
+        reason: String,
+    },
+}
+
 /// The state of the running Solid Edge. `None` fields are unknown: Solid Edge did not answer
 /// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,8 +330,10 @@ pub struct AppStatus {
     pub visible: Option<bool>,
     /// The number of open documents.
     pub document_count: Option<usize>,
-    /// The active document.
+    /// The active document; its name and type are read from the same document object.
     pub active: ActiveDocument,
+    /// Whether a dialog holds the main window, probed after the reads.
+    pub dialog: DialogInfo,
 }
 
 /// One open document. `None` fields are unknown (or, for `full_path`, not asked for).
@@ -317,33 +347,49 @@ pub struct DocumentInfo {
     pub modified: Option<bool>,
     /// Whether it was opened read-only.
     pub read_only: Option<bool>,
-    /// Whether it is the active document.
+    /// Whether it is the active document; `None` when that cannot be proven (see
+    /// [`Backend::documents`]).
     pub active: Option<bool>,
     /// Its full path; `Some("")` for a document never saved.
     pub full_path: Option<String>,
 }
 
-/// What [`Backend::documents`] reads.
+/// What [`Backend::documents`] reads: the window `offset..offset + limit` of the documents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListOptions {
+    /// The first document to read, 0-based.
+    pub offset: usize,
     /// The most documents to read; the rest are only counted.
     pub limit: usize,
     /// Whether to return each document's full path.
     pub with_paths: bool,
 }
 
-/// The open documents, in Solid Edge's order.
+/// A window of the open documents, in Solid Edge's order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DocumentList {
     /// How many documents are open.
     pub total: usize,
-    /// The first [`ListOptions::limit`] of them.
+    /// The 0-based position of `items[0]` among them.
+    pub offset: usize,
+    /// The documents read, from `offset` on.
     pub items: Vec<DocumentInfo>,
+    /// How many of `items` could not be read at all (their fields are all unknown).
+    pub unreadable: usize,
+}
+
+impl DocumentList {
+    /// Whether `items` holds every open document, each read: only then does a search of the
+    /// list see them all.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.offset == 0 && self.items.len() == self.total && self.unreadable == 0
+    }
 }
 
 /// What the live tools need from Solid Edge. Object safe, `Send + Sync`; every method takes and
 /// returns owned data and keeps nothing open between calls. Calls block (up to the backend's
-/// timeout per round trip); the server runs them off its async runtime thread.
+/// timeout per round trip); the server runs them off its async runtime thread, one at a time.
 pub trait Backend: Send + Sync + fmt::Debug {
     /// The application's state. [`ErrorKind::NotRunning`] when Solid Edge is not running.
     ///
@@ -352,8 +398,10 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// Any [`BackendError`] that concerns the whole connection; unanswered fields are `None`.
     fn status(&self) -> Result<AppStatus, BackendError>;
 
-    /// The open documents: the total and the first `options.limit`, with their full paths when
-    /// `options.with_paths`.
+    /// The window `options.offset..options.offset + options.limit` of the open documents and
+    /// their total, with full paths when `options.with_paths`. A document is marked active only
+    /// when that is proven: by equal full paths, or, for documents never saved, by a name no
+    /// other open document could share; otherwise its `active` is `None`.
     ///
     /// # Errors
     ///
@@ -366,6 +414,14 @@ pub trait Backend: Send + Sync + fmt::Debug {
     ///
     /// Any [`BackendError`].
     fn active_document(&self) -> Result<Option<DocumentInfo>, BackendError>;
+
+    /// What Solid Edge's main window is doing. Must answer at once, also while another call of
+    /// this backend is stuck: it explains such calls.
+    fn dialog(&self) -> DialogInfo;
+
+    /// The timeout of one call to Solid Edge; the server bounds how long a request waits for
+    /// its turn with it.
+    fn call_timeout(&self) -> Duration;
 }
 
 #[cfg(test)]
@@ -430,11 +486,13 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Timeout);
         assert_eq!(
             e.to_string(),
-            "Solid Edge did not answer Documents.Count within 100 ms (SE_MCP_TIMEOUT_MS). It may \
-             be busy or showing a dialog; try again when it is idle."
+            "Solid Edge did not answer Documents.Count within 100 ms (SE_MCP_TIMEOUT_MS)."
         );
+        assert!(e.is_unresponsive());
+        assert!(BackendError::Busy { detail: "x".into() }.is_unresponsive());
         let e = BackendError::NotRunning { detail: "no running Solid Edge to attach to".into() };
         assert_eq!(e.kind(), ErrorKind::NotRunning);
+        assert!(!e.is_unresponsive());
         assert!(e.to_string().contains("this server never starts it"), "{e}");
     }
 }

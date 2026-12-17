@@ -5,12 +5,13 @@
 //! `cargo test -p solidedge-mcp --test live_real -- --ignored --nocapture`
 //!
 //! It never starts Solid Edge and only reads: property gets of the application (`Name`,
-//! `Version`, `Visible`, `ActiveDocument`, `ActiveDocumentType`, `Documents`), of the documents
-//! collection (`Count`, and `Item(index)`, read as a property and only called as a method when
-//! that is refused) and of each document (`Name`, `FullName`, `Path`, `Type`, `Dirty`,
-//! `ReadOnly`). No
-//! put, no other method. It prints whether it attached, the application's name and version, the
-//! document count, and per document its type and flags with the LENGTH of its name and path,
+//! `Version`, `Visible`, `ActiveDocument`, `Documents`, and `hWnd`, which `se-com` reads once at
+//! attach for its dialog probe), of the documents collection (`Count`, and `Item(index)`, read
+//! as a property and only called as a method when that is refused) and of each document
+//! (`Name`, `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`). No put, no other method; the
+//! dialog probe only asks the window manager. It prints whether it attached, the application's
+//! name and version, the document count, the dialog state (for a dialog only the lengths of its
+//! title and class), and per document its type and flags with the LENGTH of its name and path,
 //! never the name or path. Each COM call times out after 5 s; on a timeout or a busy Solid Edge
 //! the test stops at once without retrying. When Solid Edge is not running it says so and
 //! passes. After every backend call the session must hold no object handle.
@@ -18,7 +19,8 @@
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
-    ActiveDocument, Backend, BackendError, ComBackend, DocumentInfo, ErrorKind, ListOptions,
+    ActiveDocument, Backend, BackendError, ComBackend, DialogInfo, DocumentInfo, ErrorKind,
+    ListOptions,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,6 +80,14 @@ fn the_backend_reads_the_running_solid_edge_and_releases_every_handle() {
     println!("  application: {:?}, version {:?}", status.name, status.version);
     println!("  visible: {:?}", status.visible);
     println!("  documents open: {:?}", status.document_count);
+    // Only the kind of dialog state, never a dialog's title (it may name a document).
+    let dialog = match &status.dialog {
+        DialogInfo::Modal { title, class, .. } => {
+            format!("modal (title length {}, class length {})", title.chars().count(), class.len())
+        }
+        other => format!("{other:?}"),
+    };
+    println!("  dialog: {dialog}");
     match &status.active {
         ActiveDocument::Some { name, kind } => println!(
             "  active document: type {:?}, name length {:?}",
@@ -89,9 +99,15 @@ fn the_backend_reads_the_running_solid_edge_and_releases_every_handle() {
     assert_eq!(backend.live_handles().unwrap(), Some(0), "status left handles behind");
 
     let started = Instant::now();
-    let list = backend.documents(ListOptions { limit: 50, with_paths: true });
+    let list = backend.documents(ListOptions { offset: 0, limit: 50, with_paths: true });
     let Some(list) = stop_on("documents", started.elapsed(), list) else { return };
-    println!("  total {}, read {}", list.total, list.items.len());
+    println!(
+        "  total {}, read {}, unreadable {}, complete {}",
+        list.total,
+        list.items.len(),
+        list.unreadable,
+        list.is_complete()
+    );
     for (i, doc) in list.items.iter().enumerate() {
         println!("  document {}: {}", i.saturating_add(1), flags(doc));
     }

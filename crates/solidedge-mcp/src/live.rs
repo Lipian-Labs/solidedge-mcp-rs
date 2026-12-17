@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::backend::{
-    ActiveDocument, AppStatus, BackendError, DocumentInfo, DocumentKind, DocumentList,
+    ActiveDocument, AppStatus, BackendError, DialogInfo, DocumentInfo, DocumentKind, DocumentList,
 };
 use crate::mode::Mode;
 
@@ -123,7 +123,68 @@ fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
     let _ = writeln!(out, "API index: {index}");
 }
 
-/// `se_status`. `Err` (an error result) only for failures that are not a state of Solid Edge.
+/// How a dialog shows in a successful `se_status`.
+fn dialog_line(dialog: &DialogInfo) -> String {
+    match dialog {
+        DialogInfo::None => "none open".to_owned(),
+        DialogInfo::Modal { .. } => {
+            format!("{} is open; Solid Edge waits until it is closed", dialog_name(dialog))
+        }
+        DialogInfo::Disabled => "none found, but the main window is disabled".to_owned(),
+        DialogInfo::Hung => "unknown; the main window is not responding".to_owned(),
+        DialogInfo::Unknown { reason } => format!("unknown ({})", safe_text(reason, 200)),
+    }
+}
+
+/// A modal dialog as `"title" (window class C)`; the strings come from another program.
+fn dialog_name(dialog: &DialogInfo) -> String {
+    match dialog {
+        DialogInfo::Modal { title, title_cut, class } => format!(
+            "a dialog titled \"{}{}\" (window class {})",
+            safe_text(title, MAX_NAME_CHARS),
+            if *title_cut { "..." } else { "" },
+            safe_text(class, 64)
+        ),
+        _ => "no dialog".to_owned(),
+    }
+}
+
+/// What to tell after Solid Edge was busy or did not answer, from what the dialog probe found.
+/// It never claims a dialog the probe did not see.
+#[must_use]
+pub fn dialog_advice(dialog: &DialogInfo) -> String {
+    match dialog {
+        DialogInfo::Modal { .. } => {
+            format!("Solid Edge is showing {}; close it, then try again.", dialog_name(dialog))
+        }
+        DialogInfo::Disabled => "Its main window is disabled, though no dialog of it was found; \
+                                 finish what is open in Solid Edge, then try again."
+            .to_owned(),
+        DialogInfo::Hung => {
+            "Its main window is not responding; wait until it responds, then try again.".to_owned()
+        }
+        DialogInfo::None => "No dialog was detected; it may be busy with a long operation. Try \
+                             again when it is idle."
+            .to_owned(),
+        DialogInfo::Unknown { reason } => format!(
+            "Whether a dialog is open is unknown ({}). Try again when it is idle.",
+            safe_text(reason, 200)
+        ),
+    }
+}
+
+/// The text of an error result for a failed live call: the error, and for a busy or silent
+/// Solid Edge what the dialog probe (`dialog`, taken after the failure) found.
+#[must_use]
+pub fn error_text(error: &BackendError, dialog: Option<&DialogInfo>) -> String {
+    match dialog {
+        Some(dialog) if error.is_unresponsive() => format!("{error} {}", dialog_advice(dialog)),
+        _ => error.to_string(),
+    }
+}
+
+/// `se_status`. `dialog` is the probe taken after a failed call (busy or timeout). `Err` (an
+/// error result) only for failures that are not a state of Solid Edge.
 ///
 /// # Errors
 ///
@@ -131,9 +192,11 @@ fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
 /// and [`BackendError::Failed`].
 pub fn status(
     result: &Result<AppStatus, BackendError>,
+    dialog: Option<&DialogInfo>,
     facts: &ServerFacts<'_>,
 ) -> Result<String, String> {
     let mut out = String::new();
+    let advice = || dialog.map_or_else(|| "Try again when it is idle.".to_owned(), dialog_advice);
     match result {
         Ok(app) => {
             out.push_str("Solid Edge: running, attached.\n");
@@ -157,6 +220,7 @@ pub fn status(
             let _ = writeln!(out, "Active document: {active}");
             let count = app.document_count.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
             let _ = writeln!(out, "Open documents: {count}");
+            let _ = writeln!(out, "Dialog: {}", dialog_line(&app.dialog));
             facts_lines(&mut out, facts);
             out.push_str(
                 "Next: se_documents lists the open documents; se_document shows one (the active \
@@ -172,10 +236,7 @@ pub fn status(
         }
         Err(BackendError::Busy { detail }) => {
             let _ = writeln!(out, "Solid Edge: busy ({detail}).");
-            out.push_str(
-                "It may be working or showing a dialog. Finish or close what is open in Solid \
-                 Edge, then call se_status again.\n",
-            );
+            let _ = writeln!(out, "{}", advice());
             facts_lines(&mut out, facts);
         }
         Err(BackendError::Timeout { what, waited }) => {
@@ -185,9 +246,7 @@ pub fn status(
                 waited.as_millis(),
                 crate::backend::TIMEOUT_ENV
             );
-            out.push_str(
-                "It may be busy or showing a dialog; call se_status again when it is idle.\n",
-            );
+            let _ = writeln!(out, "{}", advice());
             facts_lines(&mut out, facts);
         }
         Err(BackendError::Disconnected { detail }) => {
@@ -223,40 +282,75 @@ fn document_line(doc: &DocumentInfo) -> String {
     line
 }
 
-/// `se_documents`: one line per document, a note when the list was cut at `limit` (whose
-/// largest value is `max_limit`).
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// `se_documents`: the documents of `list` (a window starting at `list.offset`), one per line,
+/// as many as fit in `max_chars` characters with the header and footer, which always fit. The
+/// footer gives the `offset` of the next document not shown.
 #[must_use]
-pub fn documents(list: &DocumentList, max_limit: usize) -> String {
-    if list.total == 0 {
+pub fn documents(list: &DocumentList, max_chars: usize) -> String {
+    let total = list.total;
+    if total == 0 {
         return "No documents are open in Solid Edge.\n".to_owned();
     }
-    let mut out = if list.total == 1 {
-        "1 open document:\n".to_owned()
-    } else {
-        format!("{} open documents:\n", list.total)
-    };
-    for doc in &list.items {
-        out.push_str(&document_line(doc));
-        out.push('\n');
+    let offset = list.offset;
+    if list.items.is_empty() {
+        return format!(
+            "{total} open document{}; none at offset {offset} (offsets run from 0 to {}).\n",
+            plural(total),
+            total.saturating_sub(1)
+        );
     }
-    let shown = list.items.len();
-    if shown < list.total {
-        if shown < max_limit {
-            let _ = writeln!(
-                out,
-                "Showing the first {shown} of {}. Call again with a larger `limit` (at most \
-                 {max_limit}) to see more.",
-                list.total
-            );
+    let header = |shown: usize| {
+        let first = offset.saturating_add(1);
+        let last = offset.saturating_add(shown);
+        if offset == 0 && shown == total {
+            format!("{total} open document{}:\n", plural(total))
+        } else if shown == 1 {
+            format!("{total} open documents; document {first} (offset {offset}):\n")
         } else {
+            format!("{total} open documents; documents {first} to {last} (offset {offset}):\n")
+        }
+    };
+    let footer = |shown: usize, cut: bool| {
+        let next = offset.saturating_add(shown);
+        let mut text = String::new();
+        if next < total {
             let _ = writeln!(
-                out,
-                "Showing the first {shown} of {}; that is the most one call lists.",
-                list.total
+                text,
+                "More: documents {} to {total} are not shown{}; call again with offset={next}.",
+                next.saturating_add(1),
+                if cut { " (this answer reached its size limit)" } else { "" }
             );
         }
+        text.push_str("Next: se_document with `name` shows one document with its full path.\n");
+        text
+    };
+    let rows: Vec<String> = list.items.iter().map(|d| format!("{}\n", document_line(d))).collect();
+    let chars = |s: &str| s.chars().count();
+    // As many rows as fit with their header and footer; at least one.
+    let mut shown = 1usize;
+    let mut body = chars(rows.first().map_or("", String::as_str));
+    for row in rows.iter().skip(1) {
+        let more = shown.saturating_add(1);
+        let body_more = body.saturating_add(chars(row));
+        let cut = more < rows.len();
+        let size = chars(&header(more))
+            .saturating_add(body_more)
+            .saturating_add(chars(&footer(more, cut)));
+        if size > max_chars {
+            break;
+        }
+        shown = more;
+        body = body_more;
     }
-    out.push_str("Next: se_document with `name` shows one document with its full path.\n");
+    let mut out = header(shown);
+    for row in rows.iter().take(shown) {
+        out.push_str(row);
+    }
+    out.push_str(&footer(shown, shown < rows.len()));
     out
 }
 
@@ -268,36 +362,60 @@ pub fn document(doc: &DocumentInfo) -> String {
     let _ = writeln!(out, "Active: {}", yes_no(doc.active));
     let _ = writeln!(out, "Modified: {}", yes_no(doc.modified));
     let _ = writeln!(out, "Read-only: {}", yes_no(doc.read_only));
-    let path = match doc.full_path.as_deref() {
-        None => "unknown".to_owned(),
-        Some("") => "none (never saved)".to_owned(),
-        Some(p) => safe_text(p, MAX_PATH_CHARS),
-    };
-    let _ = writeln!(out, "Full path: {path}");
+    let _ = writeln!(out, "Full path: {}", shown_path(doc.full_path.as_deref()));
     out
 }
 
+fn shown_path(path: Option<&str>) -> String {
+    match path {
+        None => "unknown".to_owned(),
+        Some("") => "none (never saved)".to_owned(),
+        Some(p) => safe_text(p, MAX_PATH_CHARS),
+    }
+}
+
+/// "3 of the 5 open documents were searched (1 could not be read)", for a search over `read`
+/// documents whose field was known, of `list`.
+fn searched_note(list: &DocumentList, read: usize, unread: usize) -> String {
+    let mut note = format!("{read} of the {} open documents were searched", list.total);
+    if unread > 0 {
+        let _ = write!(note, " ({unread} could not be read)");
+    }
+    note
+}
+
 /// The one document `name` names: a file name, or a full path when it holds `\` or `/`,
-/// compared by [`same_file_name`]. `Err` is the text of an error result naming the open
-/// documents (or, when the name is ambiguous, the matches' full paths), capped at
-/// [`MAX_LISTED`].
+/// compared by [`same_file_name`]. A full path names one document (Solid Edge does not open a
+/// file twice); a bare name is unique only when no document went unsearched: when `list` is
+/// incomplete (cut, or with documents or names that could not be read) a single match is
+/// refused with the number searched and its full path to use instead. `Err` is the text of an
+/// error result, listing at most [`MAX_LISTED`] names or paths.
 ///
 /// # Errors
 ///
-/// When no document or more than one matches.
+/// When no document, more than one, or one of an incomplete list matches.
 pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo, String> {
     let by_path = name.contains(['\\', '/']);
+    let field = |doc: &'a DocumentInfo| {
+        if by_path { doc.full_path.as_deref() } else { doc.name.as_deref() }
+    };
     let matches: Vec<&DocumentInfo> = list
         .items
         .iter()
-        .filter(|doc| {
-            let field = if by_path { doc.full_path.as_deref() } else { doc.name.as_deref() };
-            field.is_some_and(|f| same_file_name(f, name))
-        })
+        .filter(|doc| field(doc).is_some_and(|f| same_file_name(f, name)))
         .collect();
+    let unread = list.items.iter().filter(|doc| field(doc).is_none()).count();
+    let read = list.items.len().saturating_sub(unread);
+    let complete = list.is_complete() && unread == 0;
     let shown_name = safe_text(name, MAX_NAME_CHARS);
     match matches.as_slice() {
-        [one] => Ok(one),
+        [one] if complete || by_path => Ok(one),
+        [one] => Err(format!(
+            "\"{shown_name}\" matches one open document, but only {}, so another may have the \
+             same name. Call again with `name` set to its full path: {}",
+            searched_note(list, read, unread),
+            shown_path(one.full_path.as_deref())
+        )),
         [] => {
             if list.total == 0 {
                 return Err(format!(
@@ -319,13 +437,8 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
                 let _ = write!(out, " and {rest} more");
             }
             out.push('.');
-            if list.items.len() < list.total {
-                let _ = write!(
-                    out,
-                    " Only the first {} of {} open documents were searched.",
-                    list.items.len(),
-                    list.total
-                );
+            if !complete {
+                let _ = write!(out, " Only {}.", searched_note(list, read, unread));
             }
             out.push_str(" Names are compared whole, ignoring case; se_documents lists them.");
             Err(out)
@@ -339,7 +452,10 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
             for doc in many.iter().take(MAX_LISTED) {
                 let path = match doc.full_path.as_deref() {
                     Some(p) if !p.is_empty() => safe_text(p, MAX_PATH_CHARS),
-                    _ => "(full path unknown)".to_owned(),
+                    Some(_) => "(never saved: no full path; close or save one to tell them \
+                                apart)"
+                        .to_owned(),
+                    None => "(full path unknown)".to_owned(),
                 };
                 let _ = writeln!(out, "- {path}");
             }

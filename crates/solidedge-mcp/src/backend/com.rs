@@ -2,9 +2,17 @@
 //! [`ComBackend`]: the [`Backend`] over `se_com::automation::Session`.
 //!
 //! The session is started on the first call, never earlier, so a server with no Solid Edge
-//! answers its lookup tools; it then lives as long as the backend. Calls are serialised by one
-//! lock (the session's worker runs one COM call at a time anyway), which also keeps one call's
-//! handle bookkeeping apart from another's.
+//! answers its lookup tools; it then lives as long as the backend.
+//!
+//! # Locking
+//!
+//! Two locks, never held together for long. `session` guards only the creation of the session
+//! and is held just long enough to clone it (a `Session` is a cheap handle to its worker).
+//! `calls` serialises the reads (the session's worker runs one COM call at a time anyway) and
+//! keeps one call's handle bookkeeping apart from another's; it is held for a whole call.
+//! [`Backend::dialog`] takes only `session`, so it answers while a call holds `calls` and is
+//! stuck in Solid Edge, which is the moment it exists for; `Session::dialog_state` itself never
+//! waits for the worker.
 //!
 //! # Handles
 //!
@@ -15,25 +23,36 @@
 //! handles are kept and released at the start of the next call. Released or stale handles (after
 //! a disconnect the worker has dropped them all) count as released.
 //!
+//! # Which document is active
+//!
+//! The `se_com` API offers no object identity: the same object returned twice gets two
+//! unrelated handles, and no member compares two objects. So the active document is told from
+//! the others by what can be compared: equal full paths (Solid Edge does not open one file
+//! twice); for a document never saved, its name, but only when no other document in a list
+//! that covers every open document could have that name. Anything less proves nothing, and the
+//! document's `active` is unknown.
+//!
 //! # Members read
 //!
 //! Only property gets, plus `Documents.Item(index)`: read as a property first, and only when
 //! that is refused as a property (`MemberNotFound` or `BadArgumentCount`) as a method; which
 //! one worked is remembered ([`ComBackend::item_access`]). Application: `Name`, `Version`,
-//! `Visible`, `ActiveDocument`, `ActiveDocumentType`, `Documents`. Documents: `Count`, `Item`.
-//! Document: `Name`, `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`.
+//! `Visible`, `ActiveDocument`, `Documents` (and `hWnd`, read by `se-com` itself once per attach
+//! for its dialog probe). Documents: `Count`, `Item`. Document: `Name`,
+//! `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`. The active document's name and type come
+//! from the one document object `ActiveDocument` returned, so they always belong together.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use se_com::automation::{
-    ActiveObject, AutomationError, Handle, SOLID_EDGE_PROG_ID, Session, SessionOptions, Target,
-    Value,
+    ActiveObject, AutomationError, DialogState, Handle, SOLID_EDGE_PROG_ID, Session,
+    SessionOptions, Target, Value,
 };
 
 use super::{
-    ActiveDocument, AppStatus, Backend, BackendError, DocumentInfo, DocumentKind, DocumentList,
-    ListOptions,
+    ActiveDocument, AppStatus, Backend, BackendError, DialogInfo, DocumentInfo, DocumentKind,
+    DocumentList, ListOptions,
 };
 
 /// `RPC_E_CALL_REJECTED`: the server's message filter rejected the call (it is busy).
@@ -49,6 +68,8 @@ pub(super) trait Automation {
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
     /// Gives an object back.
     fn release(&self, handle: Handle) -> Result<(), AutomationError>;
+    /// The dialog probe; must not wait for a running call.
+    fn dialog(&self) -> DialogInfo;
 }
 
 impl Automation for Session {
@@ -63,6 +84,24 @@ impl Automation for Session {
     fn release(&self, handle: Handle) -> Result<(), AutomationError> {
         Session::release(self, handle)
     }
+
+    fn dialog(&self) -> DialogInfo {
+        dialog_info(self.dialog_state())
+    }
+}
+
+/// `se_com`'s dialog state in this crate's terms.
+pub(super) fn dialog_info(state: DialogState) -> DialogInfo {
+    match state {
+        DialogState::None => DialogInfo::None,
+        DialogState::Modal { title, title_truncated, class } => {
+            DialogInfo::Modal { title, title_cut: title_truncated, class }
+        }
+        DialogState::Disabled => DialogInfo::Disabled,
+        DialogState::Hung => DialogInfo::Hung,
+        DialogState::Unknown { why } => DialogInfo::Unknown { reason: why.to_string() },
+        other => DialogInfo::Unknown { reason: format!("the probe answered {other}") },
+    }
 }
 
 /// How `Documents.Item(index)` was answered.
@@ -74,9 +113,9 @@ pub enum ItemAccess {
     MethodCall,
 }
 
+/// What one call at a time works with.
 #[derive(Debug, Default)]
-struct State {
-    session: Option<Session>,
+struct CallState {
     /// Handles whose release failed (the worker was busy); released at the next call.
     leftover: Vec<Handle>,
     item: Option<ItemAccess>,
@@ -87,7 +126,10 @@ struct State {
 pub struct ComBackend {
     prog_id: String,
     timeout: Duration,
-    state: Mutex<State>,
+    /// Held only to create or clone the session, never during a call.
+    session: Mutex<Option<Session>>,
+    /// Held for a whole call.
+    calls: Mutex<CallState>,
 }
 
 impl ComBackend {
@@ -102,7 +144,12 @@ impl ComBackend {
     /// is checked on the first call.
     #[must_use]
     pub fn with_prog_id(prog_id: &str, timeout: Duration) -> Self {
-        Self { prog_id: prog_id.to_owned(), timeout, state: Mutex::default() }
+        Self {
+            prog_id: prog_id.to_owned(),
+            timeout,
+            session: Mutex::default(),
+            calls: Mutex::default(),
+        }
     }
 
     /// The timeout of each COM call.
@@ -111,14 +158,33 @@ impl ComBackend {
         self.timeout
     }
 
+    /// The session, `None` before the first call started it.
+    fn existing_session(&self) -> Option<Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The session, started first when needed.
+    fn session(&self) -> Result<Session, BackendError> {
+        let mut slot = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = slot.as_ref() {
+            return Ok(session.clone());
+        }
+        let connector = ActiveObject::new(&self.prog_id)
+            .map_err(|e| BackendError::Failed { cause: e.to_string() })?;
+        let options = SessionOptions::default().with_call_timeout(self.timeout);
+        let session = Session::start(connector, options)
+            .map_err(|e| BackendError::Failed { cause: e.to_string() })?;
+        *slot = Some(session.clone());
+        Ok(session)
+    }
+
     /// The session's live handles, `None` before the first call started it.
     ///
     /// # Errors
     ///
     /// The session's own errors (busy, timeout, worker gone) as a [`BackendError`].
     pub fn live_handles(&self) -> Result<Option<usize>, BackendError> {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match &state.session {
+        match self.existing_session() {
             None => Ok(None),
             Some(session) => session
                 .status()
@@ -130,7 +196,7 @@ impl ComBackend {
     /// How `Documents.Item` was answered so far, `None` before it was read.
     #[must_use]
     pub fn item_access(&self) -> Option<ItemAccess> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).item
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner).item
     }
 
     /// Run `read` with a [`Reader`] on the session, starting it first when needed. Every handle
@@ -139,22 +205,11 @@ impl ComBackend {
         &self,
         read: impl FnOnce(&mut Reader<'_, Session>) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let State { session, leftover, item } = &mut *guard;
-        if session.is_none() {
-            let connector = ActiveObject::new(&self.prog_id)
-                .map_err(|e| BackendError::Failed { cause: e.to_string() })?;
-            let options = SessionOptions::default().with_call_timeout(self.timeout);
-            *session = Some(
-                Session::start(connector, options)
-                    .map_err(|e| BackendError::Failed { cause: e.to_string() })?,
-            );
-        }
-        let Some(session) = session.as_ref() else {
-            return Err(BackendError::Failed { cause: "the COM session did not start".to_owned() });
-        };
-        retry_releases(session, leftover);
-        let mut reader = Reader::new(session, leftover, item);
+        let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = self.session()?;
+        let CallState { leftover, item } = &mut *calls;
+        retry_releases(&session, leftover);
+        let mut reader = Reader::new(&session, leftover, item);
         read(&mut reader)
         // `reader` is dropped here, releasing what it still holds.
     }
@@ -180,6 +235,19 @@ impl Backend for ComBackend {
     fn active_document(&self) -> Result<Option<DocumentInfo>, BackendError> {
         self.run(read_active_document)
     }
+
+    fn dialog(&self) -> DialogInfo {
+        match self.existing_session() {
+            Some(session) => session.dialog(),
+            None => {
+                DialogInfo::Unknown { reason: "no call has attached to Solid Edge yet".to_owned() }
+            }
+        }
+    }
+
+    fn call_timeout(&self) -> Duration {
+        self.timeout
+    }
 }
 
 /// An error that concerns the whole connection, as a [`BackendError`]; every other error is
@@ -198,6 +266,9 @@ fn fatal(error: AutomationError, what: &str) -> BackendError {
                 running_for.as_millis()
             ),
         },
+        AutomationError::ServerBusy { waited, .. } => BackendError::Busy {
+            detail: format!("it refused {what} for {} ms", waited.as_millis()),
+        },
         AutomationError::QueueFull { capacity } => {
             BackendError::Busy { detail: format!("{capacity} calls are already waiting for it") }
         }
@@ -210,13 +281,14 @@ fn fatal(error: AutomationError, what: &str) -> BackendError {
         AutomationError::StaleHandle { .. } => {
             BackendError::Disconnected { detail: format!("while reading {what}") }
         }
+        // A busy refusal that reached us some other way (inside an exception, say).
         other
             if matches!(
                 other.hresult(),
                 Some(RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER)
             ) =>
         {
-            BackendError::Busy { detail: format!("it refused {what} for now") }
+            BackendError::Busy { detail: format!("it refused {what}") }
         }
         other => BackendError::Failed { cause: format!("reading {what}: {other}") },
     }
@@ -225,7 +297,9 @@ fn fatal(error: AutomationError, what: &str) -> BackendError {
 /// Whether `error` is about one member only (missing, refused, an exception, an unexpected
 /// value), so the field becomes unknown instead of failing the call.
 fn degrades(error: &AutomationError) -> bool {
-    if matches!(error.hresult(), Some(RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER)) {
+    if error.is_unresponsive()
+        || matches!(error.hresult(), Some(RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER))
+    {
         return false;
     }
     matches!(
@@ -406,20 +480,29 @@ impl<'a, A: Automation> Reader<'a, A> {
         }
     }
 
-    /// One document's fields, its full path included (read always, to tell the active
-    /// document; the caller drops it when not asked for).
-    fn document(&mut self, doc: Handle) -> Result<DocumentInfo, BackendError> {
+    /// A document's name and full path: `FullName`, or `Some("")` when `Path` is empty (a
+    /// document never saved answers `FullName` with its title, measured on Solid Edge 2026).
+    fn identity(
+        &mut self,
+        doc: Handle,
+        what: &str,
+    ) -> Result<(Option<String>, Option<String>), BackendError> {
         let target = Target::from(doc);
-        let name = self.string(target, "Name", "Document.Name")?;
-        let full = self.string(target, "FullName", "Document.FullName")?;
+        let name = self.string(target, "Name", &format!("{what}.Name"))?;
+        let full = self.string(target, "FullName", &format!("{what}.FullName"))?;
+        let folder = self.string(target, "Path", &format!("{what}.Path"))?;
+        let full = if folder.as_deref() == Some("") { Some(String::new()) } else { full };
+        Ok((name, full))
+    }
+
+    /// One document's fields, its full path included (the caller drops it when not asked for).
+    fn document(&mut self, doc: Handle) -> Result<DocumentInfo, BackendError> {
+        let (name, full_path) = self.identity(doc, "Document")?;
+        let target = Target::from(doc);
         let kind = self.integer(target, "Type", "Document.Type")?.map(DocumentKind::from_raw);
         let modified = self.boolean(target, "Dirty", "Document.Dirty")?;
         let read_only = self.boolean(target, "ReadOnly", "Document.ReadOnly")?;
-        // A document never saved answers `FullName` with its title (measured) and `Path` with
-        // an empty string: shown as "never saved", not as a path.
-        let folder = self.string(target, "Path", "Document.Path")?;
-        let full = if folder.as_deref() == Some("") { Some(String::new()) } else { full };
-        Ok(DocumentInfo { name, kind, modified, read_only, active: None, full_path: full })
+        Ok(DocumentInfo { name, kind, modified, read_only, active: None, full_path })
     }
 }
 
@@ -435,31 +518,63 @@ impl<A: Automation> Drop for Reader<'_, A> {
 }
 
 /// Which document is active, as far as can be told.
-enum ActiveKey {
+#[derive(Debug)]
+pub(super) enum ActiveKey {
     /// None is.
     None,
     /// Solid Edge did not say.
     Unknown,
-    /// This one: its name and full path, as read.
+    /// This one: its name and full path (`Some("")`: never saved), as read.
     Some { name: Option<String>, full: Option<String> },
 }
 
-impl ActiveKey {
-    /// Whether `doc` is the active document: by full path when both have one, else by name.
-    fn matches(&self, doc: &DocumentInfo) -> Option<bool> {
-        match self {
-            Self::None => Some(false),
-            Self::Unknown => None,
-            Self::Some { name, full } => {
-                let nonempty = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
-                match (nonempty(full), nonempty(&doc.full_path)) {
-                    (Some(a), Some(b)) => Some(crate::live::same_file_name(&a, &b)),
-                    _ => match (name, &doc.name) {
-                        (Some(a), Some(b)) => Some(crate::live::same_file_name(a, b)),
-                        _ => None,
-                    },
-                }
-            }
+/// Mark the active document among `items`, a window of the open documents that covers all of
+/// them when `whole`. See the module notes for what counts as proof.
+pub(super) fn mark_active(items: &mut [DocumentInfo], active: &ActiveKey, whole: bool) {
+    let (name, full) = match active {
+        ActiveKey::None => {
+            items.iter_mut().for_each(|d| d.active = Some(false));
+            return;
+        }
+        ActiveKey::Unknown => {
+            items.iter_mut().for_each(|d| d.active = None);
+            return;
+        }
+        ActiveKey::Some { name, full } => (name.as_deref(), full.as_deref()),
+    };
+    let same = crate::live::same_file_name;
+    // Saved and with a known path: equal paths prove it, unequal ones disprove it. A "full
+    // name" without a separator is a title, not a path (the `Path` read failed).
+    if let Some(path) = full.filter(|p| p.contains(['\\', '/'])) {
+        for doc in items.iter_mut() {
+            doc.active = match doc.full_path.as_deref() {
+                Some("") => Some(false),
+                Some(other) => Some(same(path, other)),
+                None => None,
+            };
+        }
+        return;
+    }
+    // Never saved, or path unknown: only the name is left.
+    let never_saved = full == Some("");
+    let mut candidates = Vec::new();
+    for (at, doc) in items.iter_mut().enumerate() {
+        let saved = matches!(doc.full_path.as_deref(), Some(p) if !p.is_empty());
+        let names_differ = matches!((name, doc.name.as_deref()), (Some(a), Some(b)) if !same(a, b));
+        if names_differ || (never_saved && saved) {
+            doc.active = Some(false);
+        } else {
+            doc.active = None;
+            candidates.push(at);
+        }
+    }
+    if let ([only], true) = (candidates.as_slice(), whole)
+        && let Some(doc) = items.get_mut(*only)
+    {
+        let named = name.is_some() && doc.name.is_some();
+        let unsaved_too = !never_saved || doc.full_path.as_deref() == Some("");
+        if named && unsaved_too {
+            doc.active = Some(true);
         }
     }
 }
@@ -469,8 +584,7 @@ fn read_active_key<A: Automation>(reader: &mut Reader<'_, A>) -> Result<ActiveKe
         Object::Nothing => ActiveKey::None,
         Object::Unknown => ActiveKey::Unknown,
         Object::Some(doc) => {
-            let name = reader.string(doc.into(), "Name", "ActiveDocument.Name")?;
-            let full = reader.string(doc.into(), "FullName", "ActiveDocument.FullName")?;
+            let (name, full) = reader.identity(doc, "ActiveDocument")?;
             reader.release(doc);
             ActiveKey::Some { name, full }
         }
@@ -499,16 +613,18 @@ pub(super) fn read_status<A: Automation>(
             Object::Nothing => ActiveDocument::None,
             Object::Unknown => ActiveDocument::Unknown,
             Object::Some(doc) => {
+                // Name and type from the same object, so they cannot belong to two documents.
                 let name = reader.string(doc.into(), "Name", "ActiveDocument.Name")?;
-                reader.release(doc);
                 let kind = reader
-                    .integer(Target::Root, "ActiveDocumentType", "Application.ActiveDocumentType")?
+                    .integer(doc.into(), "Type", "ActiveDocument.Type")?
                     .map(DocumentKind::from_raw);
+                reader.release(doc);
                 ActiveDocument::Some { name, kind }
             }
         }
     };
-    Ok(AppStatus { name, version, visible, document_count, active })
+    let dialog = reader.auto.dialog();
+    Ok(AppStatus { name, version, visible, document_count, active, dialog })
 }
 
 pub(super) fn read_documents<A: Automation>(
@@ -519,26 +635,32 @@ pub(super) fn read_documents<A: Automation>(
     let total = reader
         .count(documents)?
         .ok_or_else(|| BackendError::Unsupported { what: "Documents.Count".to_owned() })?;
-    let active = if total == 0 { ActiveKey::None } else { read_active_key(reader)? };
-    let shown = total.min(options.limit);
-    let mut items = Vec::with_capacity(shown);
-    for index in 1..=shown {
-        let mut info = match reader.item(documents, index)? {
+    let start = options.offset.min(total);
+    let end = start.saturating_add(options.limit).min(total);
+    let active = if start == end { ActiveKey::None } else { read_active_key(reader)? };
+    let mut items = Vec::with_capacity(end.saturating_sub(start));
+    let mut unreadable = 0usize;
+    for index in start..end {
+        let info = match reader.item(documents, index.saturating_add(1))? {
             Some(doc) => {
                 let info = reader.document(doc)?;
                 reader.release(doc);
                 info
             }
-            None => DocumentInfo::default(),
+            None => {
+                unreadable = unreadable.saturating_add(1);
+                DocumentInfo::default()
+            }
         };
-        info.active = active.matches(&info);
-        if !options.with_paths {
-            info.full_path = None;
-        }
         items.push(info);
     }
     reader.release(documents);
-    Ok(DocumentList { total, items })
+    let whole = start == 0 && end == total;
+    mark_active(&mut items, &active, whole);
+    if !options.with_paths {
+        items.iter_mut().for_each(|d| d.full_path = None);
+    }
+    Ok(DocumentList { total, offset: options.offset, items, unreadable })
 }
 
 pub(super) fn read_active_document<A: Automation>(

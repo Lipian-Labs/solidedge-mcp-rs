@@ -17,8 +17,8 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::{
-    ActiveDocument, AppStatus, Backend, BackendError, DocumentInfo, DocumentKind, DocumentList,
-    ListOptions,
+    ActiveDocument, AppStatus, Backend, BackendError, DialogInfo, DocumentInfo, DocumentKind,
+    DocumentList, ListOptions,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -39,10 +39,16 @@ mod support {
         pub(crate) fail: Option<BackendError>,
         /// Returned once each, before anything else.
         pub(crate) fail_once: VecDeque<BackendError>,
-        /// When set, `status` signals `entered` and waits for `release`.
+        /// When set, the next call signals `entered` and waits for `release`.
         pub(crate) gate: Option<(Sender<()>, Receiver<()>)>,
-        /// The `limit` and `with_paths` of each `documents` call.
+        /// The `offset`, `limit` and `with_paths` of each `documents` call.
         pub(crate) asked: Vec<ListOptions>,
+        /// What the dialog probe answers (no dialog when unset).
+        pub(crate) dialog: Option<DialogInfo>,
+        /// The call timeout (10 s when unset).
+        pub(crate) timeout: Option<Duration>,
+        /// Documents `documents` reports as unreadable, by position.
+        pub(crate) unreadable: Vec<usize>,
     }
 
     /// A [`Backend`] with scripted answers and failures.
@@ -50,7 +56,13 @@ mod support {
     pub(crate) struct StandIn(pub(crate) Mutex<Script>);
 
     impl StandIn {
-        fn failure(&self) -> Option<BackendError> {
+        /// Wait at the gate when one is set, then return the scripted failure, if any.
+        fn enter(&self) -> Option<BackendError> {
+            let gate = self.0.lock().unwrap().gate.take();
+            if let Some((entered, release)) = gate {
+                entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(20)).unwrap();
+            }
             let mut s = self.0.lock().unwrap();
             s.fail_once.pop_front().or_else(|| s.fail.clone())
         }
@@ -58,43 +70,53 @@ mod support {
 
     impl Backend for StandIn {
         fn status(&self) -> Result<AppStatus, BackendError> {
-            let gate = self.0.lock().unwrap().gate.take();
-            if let Some((entered, release)) = gate {
-                entered.send(()).unwrap();
-                release.recv_timeout(Duration::from_secs(20)).unwrap();
-            }
-            if let Some(e) = self.failure() {
+            if let Some(e) = self.enter() {
                 return Err(e);
             }
             Ok(self.0.lock().unwrap().app.clone().unwrap())
         }
 
         fn documents(&self, options: ListOptions) -> Result<DocumentList, BackendError> {
-            if let Some(e) = self.failure() {
+            if let Some(e) = self.enter() {
                 return Err(e);
             }
             let mut s = self.0.lock().unwrap();
             s.asked.push(options);
+            let mut unreadable = 0;
             let items = s
                 .docs
                 .iter()
+                .enumerate()
+                .skip(options.offset)
                 .take(options.limit)
-                .cloned()
-                .map(|mut d| {
+                .map(|(at, d)| {
+                    if s.unreadable.contains(&at) {
+                        unreadable = usize::saturating_add(unreadable, 1);
+                        return DocumentInfo::default();
+                    }
+                    let mut d = d.clone();
                     if !options.with_paths {
                         d.full_path = None;
                     }
                     d
                 })
                 .collect();
-            Ok(DocumentList { total: s.docs.len(), items })
+            Ok(DocumentList { total: s.docs.len(), offset: options.offset, items, unreadable })
         }
 
         fn active_document(&self) -> Result<Option<DocumentInfo>, BackendError> {
-            if let Some(e) = self.failure() {
+            if let Some(e) = self.enter() {
                 return Err(e);
             }
             Ok(self.0.lock().unwrap().docs.iter().find(|d| d.active == Some(true)).cloned())
+        }
+
+        fn dialog(&self) -> DialogInfo {
+            self.0.lock().unwrap().dialog.clone().unwrap_or(DialogInfo::None)
+        }
+
+        fn call_timeout(&self) -> Duration {
+            self.0.lock().unwrap().timeout.unwrap_or(Duration::from_secs(10))
         }
     }
 
@@ -125,6 +147,7 @@ mod support {
                 name: Some("Frame.asm".to_owned()),
                 kind: Some(DocumentKind::Assembly),
             },
+            dialog: DialogInfo::None,
         };
         Arc::new(StandIn(Mutex::new(Script {
             app: Some(app),
@@ -256,6 +279,7 @@ async fn status_documents_and_document_answer() {
          Visible: yes\n\
          Active document: \"Frame.asm\" (assembly)\n\
          Open documents: 3\n\
+         Dialog: none open\n\
          Permission mode: readonly\n\
          API index: not built yet; build it with: solidedge-mcp index build\n\
          Next: se_documents lists the open documents; se_document shows one (the active one by \
@@ -322,42 +346,69 @@ async fn not_running_is_a_status_and_an_error_for_the_document_tools() {
 }
 
 #[tokio::test]
-async fn busy_and_timeout_are_said_plainly() {
+async fn busy_and_timeout_say_what_the_dialog_probe_found() {
     let backend = three_documents();
-    backend.0.lock().unwrap().fail = Some(BackendError::Busy {
-        detail: "an earlier call (Name) did not return and has been running for 12000 ms".into(),
-    });
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.fail =
+            Some(BackendError::Busy { detail: "it refused Application.Name for 9000 ms".into() });
+        s.dialog = Some(DialogInfo::Modal {
+            title: "Unsaved\u{7} changes".into(),
+            title_cut: false,
+            class: "#32770".into(),
+        });
+    }
     let client = connect("busy", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
     let status = ok(&client, "se_status", json!({})).await;
     assert!(
         status.starts_with(
-            "Solid Edge: busy (an earlier call (Name) did not return and has been running for \
-             12000 ms).\nIt may be working or showing a dialog."
+            "Solid Edge: busy (it refused Application.Name for 9000 ms).\nSolid Edge is showing a \
+             dialog titled \"Unsaved\\u{7} changes\" (window class #32770); close it, then try \
+             again.\n"
         ),
         "{status}"
     );
     assert_eq!(
         err(&client, "se_documents", json!({})).await,
-        "Solid Edge is busy (an earlier call (Name) did not return and has been running for \
-         12000 ms). It may be working or showing a dialog; finish or close what is open in Solid \
-         Edge, then try again."
+        "Solid Edge is busy (it refused Application.Name for 9000 ms). Solid Edge is showing a \
+         dialog titled \"Unsaved\\u{7} changes\" (window class #32770); close it, then try again."
     );
-    backend.0.lock().unwrap().fail = Some(BackendError::Timeout {
-        what: "Documents.Count".into(),
-        waited: Duration::from_millis(10_000),
-    });
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.fail = Some(BackendError::Timeout {
+            what: "Documents.Count".into(),
+            waited: Duration::from_millis(10_000),
+        });
+        s.dialog = Some(DialogInfo::None);
+    }
     let status = ok(&client, "se_status", json!({})).await;
     assert!(
         status.starts_with(
-            "Solid Edge: no answer to Documents.Count within 10000 ms (SE_MCP_TIMEOUT_MS).\n"
+            "Solid Edge: no answer to Documents.Count within 10000 ms (SE_MCP_TIMEOUT_MS).\nNo \
+             dialog was detected; it may be busy with a long operation. Try again when it is \
+             idle.\n"
         ),
         "{status}"
     );
     assert_eq!(
         err(&client, "se_document", json!({})).await,
-        "Solid Edge did not answer Documents.Count within 10000 ms (SE_MCP_TIMEOUT_MS). It may \
-         be busy or showing a dialog; try again when it is idle."
+        "Solid Edge did not answer Documents.Count within 10000 ms (SE_MCP_TIMEOUT_MS). No dialog \
+         was detected; it may be busy with a long operation. Try again when it is idle."
     );
+    backend.0.lock().unwrap().dialog = Some(DialogInfo::Disabled);
+    assert!(
+        err(&client, "se_document", json!({"name": "x.par"}))
+            .await
+            .ends_with("Its main window is disabled, though no dialog of it was found; finish what is open in Solid Edge, then try again.")
+    );
+    // A successful status shows the probe too.
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.fail = None;
+        s.app.as_mut().unwrap().dialog = DialogInfo::Hung;
+    }
+    let status = ok(&client, "se_status", json!({})).await;
+    assert!(status.contains("\nDialog: unknown; the main window is not responding\n"), "{status}");
     client.cancel().await.unwrap();
 }
 
@@ -436,17 +487,18 @@ async fn the_list_is_capped_and_says_so() {
         (0..250).map(|i| doc(&format!("Part{i}.par"), DocumentKind::Part, false, "")).collect();
     let client = connect("cap", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
     let text = ok(&client, "se_documents", json!({})).await;
-    assert!(text.starts_with("250 open documents:\n"), "{text}");
+    assert!(text.starts_with("250 open documents; documents 1 to 200 (offset 0):\n"), "{text}");
     assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 200);
     assert!(text.contains("- \"Part199.par\": part\n"), "{text}");
     assert!(!text.contains("Part200.par"), "{text}");
     assert!(
-        text.contains(
-            "Showing the first 200 of 250. Call again with a larger `limit` (at most 1000) to see \
-             more.\n"
-        ),
+        text.contains("More: documents 201 to 250 are not shown; call again with offset=200.\n"),
         "{text}"
     );
+    let text = ok(&client, "se_documents", json!({"offset": 200})).await;
+    assert!(text.starts_with("250 open documents; documents 201 to 250 (offset 200):\n"), "{text}");
+    assert!(text.contains("- \"Part200.par\": part\n"), "{text}");
+    assert!(!text.contains("More:"), "{text}");
     let text = ok(&client, "se_documents", json!({"limit": 5000})).await;
     assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 250);
     let text = ok(&client, "se_documents", json!({"limit": 0})).await;
@@ -457,11 +509,110 @@ async fn the_list_is_capped_and_says_so() {
     assert_eq!(
         asked,
         [
-            ListOptions { limit: 200, with_paths: false },
-            ListOptions { limit: 1000, with_paths: false },
-            ListOptions { limit: 1, with_paths: false },
-            ListOptions { limit: 1000, with_paths: true },
+            ListOptions { offset: 0, limit: 200, with_paths: false },
+            ListOptions { offset: 200, limit: 200, with_paths: false },
+            ListOptions { offset: 0, limit: 1000, with_paths: false },
+            ListOptions { offset: 0, limit: 1, with_paths: false },
+            ListOptions { offset: 0, limit: 1000, with_paths: true },
         ]
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn long_names_page_by_offset_on_row_boundaries() {
+    let backend = three_documents();
+    let names: Vec<String> = (0..200).map(|i| format!("{i:03}{}", "W".repeat(197))).collect();
+    backend.0.lock().unwrap().docs =
+        names.iter().map(|n| doc(n, DocumentKind::Part, false, "")).collect();
+    let client = connect("pages", Mode::ReadOnly, backend).await;
+    let mut seen = Vec::new();
+    let mut offset = 0usize;
+    let mut pages = 0;
+    loop {
+        let text = ok(&client, "se_documents", json!({"offset": offset})).await;
+        pages += 1;
+        assert!(text.chars().count() <= 24_000, "page {pages}: {}", text.chars().count());
+        assert!(!text.contains("[Result cut"), "the generic cap must not cut it");
+        let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
+        assert!(rows.iter().all(|r| r.ends_with("\": part")), "a row was cut");
+        let first = offset + 1;
+        let last = offset + rows.len();
+        assert!(
+            text.starts_with(&format!(
+                "200 open documents; documents {first} to {last} (offset {offset}):\n"
+            )),
+            "{}",
+            text.lines().next().unwrap()
+        );
+        seen.extend(rows.iter().map(|r| r[3..203].to_owned()));
+        assert!(
+            text.ends_with(
+                "Next: se_document with `name` shows one document with its full path.\n"
+            )
+        );
+        if last == 200 {
+            assert!(!text.contains("More:"));
+            break;
+        }
+        assert!(
+            text.contains(&format!(
+                "More: documents {} to 200 are not shown (this answer reached its size limit); \
+                 call again with offset={last}.\n",
+                last + 1
+            )),
+            "{text}"
+        );
+        offset = last;
+    }
+    assert!(pages >= 2, "{pages}");
+    assert_eq!(seen, names, "every document exactly once, in order");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bare_name_needs_a_complete_search() {
+    let backend = three_documents();
+    {
+        let mut s = backend.0.lock().unwrap();
+        for i in 0..1002 {
+            s.docs.push(doc(
+                &format!("P{i}.par"),
+                DocumentKind::Part,
+                false,
+                &format!("C:\\P\\P{i}.par"),
+            ));
+        }
+    }
+    let client =
+        connect("incomplete", Mode::ReadOnly, Arc::clone(&backend) as Arc<dyn Backend>).await;
+    assert_eq!(
+        err(&client, "se_document", json!({"name": "widget.par"})).await,
+        "\"widget.par\" matches one open document, but only 1000 of the 1005 open documents were \
+         searched, so another may have the same name. Call again with `name` set to its full \
+         path: C:\\Work\\Widget.par"
+    );
+    let one = ok(&client, "se_document", json!({"name": "C:\\Work\\Widget.par"})).await;
+    assert!(one.starts_with("Document \"Widget.par\"\n"), "{one}");
+    let none = err(&client, "se_document", json!({"name": "P1001.par"})).await;
+    assert!(none.contains(" Only 1000 of the 1005 open documents were searched."), "{none}");
+    // A complete list with an unreadable document is incomplete too.
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.docs.truncate(3);
+        s.unreadable = vec![2];
+    }
+    assert_eq!(
+        err(&client, "se_document", json!({"name": "Frame.asm"})).await,
+        "\"Frame.asm\" matches one open document, but only 2 of the 3 open documents were \
+         searched (1 could not be read), so another may have the same name. Call again with \
+         `name` set to its full path: C:\\Work\\Frame.asm"
+    );
+    backend.0.lock().unwrap().unreadable.clear();
+    assert!(
+        ok(&client, "se_document", json!({"name": "Frame.asm"}))
+            .await
+            .starts_with("Document \"Frame.asm\"")
     );
     client.cancel().await.unwrap();
 }
@@ -537,16 +688,89 @@ async fn a_slow_backend_call_does_not_stall_the_server() {
         .await
         .unwrap()
         .unwrap();
-    // The server answers other requests meanwhile, also another live tool.
+    // The server answers other requests meanwhile.
     assert_eq!(client.list_all_tools().await.unwrap().len(), 9);
     let search = ok(&client, "se_api_search", json!({"query": "Widget"})).await;
     assert!(search.contains("has not been built yet"), "{search}");
-    let list = ok(&client, "se_documents", json!({})).await;
-    assert!(list.starts_with("3 open documents:"), "{list}");
+    // Another live call waits for its turn (live calls run one at a time) ...
+    let queued = {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { ok(&client, "se_documents", json!({})).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!queued.is_finished(), "a second live call must wait for the first");
     assert!(!slow.is_finished(), "the slow call must still be running");
+    // ... and runs once the first is done.
     release_tx.send(()).unwrap();
     let status = slow.await.unwrap();
     assert!(status.starts_with("Solid Edge: running, attached."), "{status}");
+    assert!(queued.await.unwrap().starts_with("3 open documents:"));
+    Arc::try_unwrap(client).ok().unwrap().cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn overlapping_live_calls_are_bounded_and_the_rest_answer_busy() {
+    let backend = three_documents();
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    {
+        let mut s = backend.0.lock().unwrap();
+        s.gate = Some((entered_tx, release_rx));
+        s.timeout = Some(Duration::from_millis(1500));
+        s.dialog = Some(DialogInfo::Modal {
+            title: "Options".into(),
+            title_cut: false,
+            class: "#32770".into(),
+        });
+    }
+    let client = Arc::new(connect("admission", Mode::Engineer, backend).await);
+    let first = {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { ok(&client, "se_status", json!({})).await })
+    };
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(20)))
+        .await
+        .unwrap()
+        .unwrap();
+    // Four more live calls while the first is stuck.
+    let more: Vec<_> = (0..4)
+        .map(|_| {
+            let client = Arc::clone(&client);
+            tokio::spawn(async move { err(&client, "se_documents", json!({})).await })
+        })
+        .collect();
+    // The lookup tools and the install tool (blocking pool) still answer at once.
+    let search = ok(&client, "se_api_search", json!({"query": "Widget"})).await;
+    assert!(search.contains("has not been built yet"), "{search}");
+    let install =
+        call(&client, "se_sdk_install", json!({"sources": ["C:\\se-mcp-test-missing\\sdk.zip"]}))
+            .await;
+    assert!(!text(&install).is_empty());
+    // Two are refused at once, two wait for the call timeout; all four say busy and what the
+    // dialog probe found, while the first call still holds Solid Edge.
+    let mut answers = Vec::new();
+    for task in more {
+        answers.push(tokio::time::timeout(Duration::from_secs(10), task).await.unwrap().unwrap());
+    }
+    assert!(!first.is_finished());
+    let probe = "Solid Edge is showing a dialog titled \"Options\" (window class #32770); close \
+                 it, then try again.";
+    let refused = format!(
+        "Solid Edge is busy (this server is already reading it for another request and 2 more \
+         are waiting). {probe}"
+    );
+    let waited = format!(
+        "Solid Edge is busy (this server's read for another request was still running after \
+         1500 ms). {probe}"
+    );
+    assert_eq!(answers.iter().filter(|a| **a == refused).count(), 2, "{answers:#?}");
+    assert_eq!(answers.iter().filter(|a| **a == waited).count(), 2, "{answers:#?}");
+    release_tx.send(()).unwrap();
+    assert!(first.await.unwrap().starts_with("Solid Edge: running, attached."));
+    // Every slot was given back.
+    for _ in 0..3 {
+        assert!(ok(&client, "se_documents", json!({})).await.starts_with("3 open documents:"));
+    }
     Arc::try_unwrap(client).ok().unwrap().cancel().await.unwrap();
 }
 
