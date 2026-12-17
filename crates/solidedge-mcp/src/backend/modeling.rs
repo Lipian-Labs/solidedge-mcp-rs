@@ -542,7 +542,7 @@ pub struct NewPart {
 }
 
 /// A sketch `se_sketch` created.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SketchDone {
     /// Its id, `None` when `Profile.End` refused the profile (it was not registered).
     pub id: Option<SketchId>,

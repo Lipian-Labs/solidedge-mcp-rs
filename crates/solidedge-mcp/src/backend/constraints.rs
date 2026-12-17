@@ -296,7 +296,10 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
     let reference: Option<(Ref, (f64, f64))> = match axis_dir {
         Some(d) if slanted(d) => Some((Ref::Axis, d)),
         _ => elements.iter().enumerate().find_map(|(i, e)| {
-            line_ends(e).map(|(a, b)| direction(a, b)).filter(|d| slanted(*d)).map(|d| (Ref::Element(i), d))
+            line_ends(e)
+                .map(|(a, b)| direction(a, b))
+                .filter(|d| slanted(*d))
+                .map(|d| (Ref::Element(i), d))
         }),
     };
     let mut classes: Vec<Option<Class>> = vec![None; elements.len()];
@@ -372,10 +375,12 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
     for l in 0..loops {
         let members: Vec<usize> =
             (0..elements.len()).filter(|&i| spec.loop_of.get(i) == Some(&l)).collect();
-        let only_lines = members.iter().all(|&i| matches!(elements.get(i), Some(Element::Line { .. })));
+        let only_lines =
+            members.iter().all(|&i| matches!(elements.get(i), Some(Element::Line { .. })));
         let mut skipped: Vec<usize> = Vec::new();
         if only_lines {
-            for class in [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular] {
+            for class in [Class::Horizontal, Class::Vertical, Class::Parallel, Class::Perpendicular]
+            {
                 let of_class: Vec<usize> = members
                     .iter()
                     .copied()
@@ -398,7 +403,9 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
                 }
             }
         }
-        if !only_lines && members.iter().any(|&i| matches!(elements.get(i), Some(Element::Line { .. }))) {
+        if !only_lines
+            && members.iter().any(|&i| matches!(elements.get(i), Some(Element::Line { .. })))
+        {
             plan.free.push(format!(
                 "loop {} mixes lines and arcs: every line length is dimensioned, and Solid Edge \
                  may report one as redundant",
@@ -583,10 +590,9 @@ mod tests {
         let (t, u) = ((-c, c), (c, c));
         let e = (1.5 * c, 1.5 * c);
         let pt = |s: f64, n: f64| (e.0 + s * t.0 + n * u.0, e.1 + s * t.1 + n * u.1);
-        let pts = [pt(0.0, 0.6), pt(1.0, 0.6), pt(1.0, 0.8), pt(0.4, 0.8), pt(0.4, 0.65), pt(0.0, 0.65)];
-        let lines: Vec<Element> = (0..6)
-            .map(|i| line(pts[i], pts[(i + 1) % 6]))
-            .collect();
+        let pts =
+            [pt(0.0, 0.6), pt(1.0, 0.6), pt(1.0, 0.8), pt(0.4, 0.8), pt(0.4, 0.65), pt(0.0, 0.65)];
+        let lines: Vec<Element> = (0..6).map(|i| line(pts[i], pts[(i + 1) % 6])).collect();
         let axis = Some((p(pt(0.0, 0.0).0, pt(0.0, 0.0).1), p(pt(1.0, 0.0).0, pt(1.0, 0.0).1)));
         let plan = plan(&SketchSpec::new(DocId(1), 1, lines, axis).unwrap());
         let r = &plan.relations;
@@ -619,10 +625,17 @@ mod tests {
         // Mixed loop: both lines dimensioned, flagged as possibly redundant.
         assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Length(_))), 2);
         assert!(plan.free.iter().any(|f| f.contains("mixes lines and arcs")));
-        assert!(SketchSpec::new(DocId(1), 1, vec![Element::Circle { centre: p(0.0, 0.0), radius: 1.0 }], None)
+        assert!(
+            SketchSpec::new(
+                DocId(1),
+                1,
+                vec![Element::Circle { centre: p(0.0, 0.0), radius: 1.0 }],
+                None
+            )
             .unwrap()
             .with_equal(&[[1, 1]])
-            .is_err());
+            .is_err()
+        );
     }
 
     #[test]

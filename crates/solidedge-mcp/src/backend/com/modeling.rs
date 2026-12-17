@@ -46,8 +46,8 @@ use crate::backend::constraints::{
 };
 use crate::backend::features::FeatureInfo;
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, Point, FeatureDone, MAX_DOCUMENTS, MAX_SKETCHES, NewPart, PART_PROG_ID,
-    Registered, RevolveSpec, SketchDone, SketchId, SketchSpec,
+    DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_SKETCHES, NewPart, PART_PROG_ID,
+    Point, Registered, RevolveSpec, SketchDone, SketchId, SketchSpec,
 };
 
 /// `ModelingModeConstants`: synchronous and ordered.
@@ -544,7 +544,9 @@ fn constrain<A: Automation>(
                     Relation::Concentric(a, b) => ("AddConcentric", vec![o(a)?, o(b)?]),
                     Relation::Tangent(a, b) => ("AddTangent", vec![o(a)?, o(b)?]),
                     Relation::Equal(a, b) => ("AddEqual", vec![o(a)?, o(b)?]),
-                    Relation::PointOn(a, k, on) => ("AddPointOn", vec![o(a)?, Value::Int(k), o(on)?]),
+                    Relation::PointOn(a, k, on) => {
+                        ("AddPointOn", vec![o(a)?, Value::Int(k), o(on)?])
+                    }
                     Relation::Colinear(a, b) => ("AddColinear", vec![o(a)?, o(b)?]),
                 })
             })();
@@ -610,15 +612,17 @@ fn constrain<A: Automation>(
             match reader.act(Act::Call, dimensions.into(), member, &args, &what) {
                 Ok(Value::Object(dim)) => {
                     let t = Target::from(dim);
-                    let variable = reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
-                    let status = reader.integer(t, "StatusOfDimension", "Dimension.StatusOfDimension")?;
+                    let variable =
+                        reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
+                    let status =
+                        reader.integer(t, "StatusOfDimension", "Dimension.StatusOfDimension")?;
                     let value = reader.float(t, "Value", "Dimension.Value")?;
                     reader.release(dim);
                     report.dimensions.push(DimensionDone { label, variable, status, value });
                 }
-                Ok(_) => report
-                    .dimensions_refused
-                    .push((label, format!("{what} returned no dimension"))),
+                Ok(_) => {
+                    report.dimensions_refused.push((label, format!("{what} returned no dimension")))
+                }
                 Err(e) => report.dimensions_refused.push((label, refusal(e)?)),
             }
         }

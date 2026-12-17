@@ -1279,7 +1279,7 @@ impl SolidEdgeServer {
         }
         if args.dry_run == Some(true) {
             return text_result(
-                live::modeling::dry_run_text("a new part document would be created"),
+                live::modeling::dry_run_text("a new part document would be created."),
                 "",
             );
         }
@@ -1290,10 +1290,12 @@ impl SolidEdgeServer {
 
     /// Draw a closed profile on a base reference plane (1, 2 or 3) of a document se_part_new
     /// created: lines, arcs and circles in `units` ("in" or "mm"), each line or arc end
-    /// meeting exactly one other, with an optional `axis` of revolution for se_revolve. The
-    /// ends are tied with key-point relations and the profile is ended with closed-profile
-    /// validation; a valid one gets an id (`sketch-1`, ...). `dry_run: true` checks the
-    /// geometry only. `full` mode only.
+    /// meeting exactly one other, with an optional `axis` of revolution for se_revolve and
+    /// optional `equal` pairs. Relations (key points, horizontal, vertical, parallel,
+    /// perpendicular, concentric, tangent) and driving dimensions are derived from the geometry
+    /// and each is reported as added or refused. The profile is ended with closed-profile
+    /// validation; a valid one gets an id (`sketch-1`, ...). `dry_run: true` checks the geometry
+    /// and lists what would be added. `full` mode only.
     #[tool(annotations(
         title = "Sketch a closed profile in a Solid Edge part",
         read_only_hint = false,
@@ -1344,7 +1346,7 @@ impl SolidEdgeServer {
         };
         if args.dry_run == Some(true) {
             let what = format!(
-                "{} would be extruded {} m to the {} side in {}",
+                "{} would be extruded {} m to the {} side in {}.",
                 spec.sketch,
                 spec.distance,
                 spec.side.label(),
@@ -1383,7 +1385,7 @@ impl SolidEdgeServer {
         };
         if args.dry_run == Some(true) {
             let what = format!(
-                "{} would be revolved {} degrees to the {} side in {}",
+                "{} would be revolved {} degrees to the {} side in {}.",
                 spec.sketch,
                 args.angle_deg,
                 spec.side.label(),

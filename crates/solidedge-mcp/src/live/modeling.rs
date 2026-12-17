@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use super::safe_text;
 use super::selection::type_text;
+use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
     DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, NewPart, Point,
     Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle, length,
@@ -141,6 +142,10 @@ pub struct SketchArgs {
     pub elements: Vec<ElementArg>,
     /// An axis of revolution, for a later se_revolve: two points in the plane.
     pub axis: Option<AxisArg>,
+    /// Pairs of elements to make equal, numbered from 1 in the order given: two lines (equal
+    /// length) or two circles or arcs (equal radius), e.g. [[1, 3]].
+    #[schemars(length(max = 64))]
+    pub equal: Option<Vec<[usize; 2]>>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
 }
@@ -270,7 +275,14 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
         })
         .collect();
     let axis = args.axis.map(|a| (p(a.x1, a.y1), p(a.x2, a.y2)));
-    SketchSpec::new(doc, args.plane, elements, axis)
+    let equal = args.equal.as_deref().unwrap_or_default();
+    if equal.len() > MAX_ELEMENTS {
+        return Err(format!(
+            "{} `equal` pairs given; a sketch takes at most {MAX_ELEMENTS}.",
+            equal.len()
+        ));
+    }
+    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)
 }
 
 /// `se_extrude`'s checks.
@@ -307,7 +319,7 @@ pub fn prepare_revolve(args: &RevolveArgs, registered: &Registered) -> Result<Re
 /// The text of a dry run.
 #[must_use]
 pub fn dry_run_text(what: &str) -> String {
-    format!("Dry run: {what}. Nothing was sent to Solid Edge and nothing changed.\n")
+    format!("Dry run: {what}\nNothing was sent to Solid Edge and nothing changed.\n")
 }
 
 /// The dry-run summary of a sketch.
@@ -325,17 +337,72 @@ pub fn sketch_summary(spec: &SketchSpec) -> String {
         }
     }
     let [lines, arcs, circles] = counts;
-    format!(
+    let plan = constraints::plan(spec);
+    let mut out = format!(
         "{} on reference plane {} would get {lines} line(s), {arcs} arc(s) and {circles} \
-         circle(s) in {} closed loop(s), {} key-point relation(s){}, and end with validation \
-         flags {}",
+         circle(s) in {} closed loop(s), {} relation(s) and {} driving dimension(s){}, and end \
+         with validation flags {}.",
         spec.document,
         spec.plane,
         spec.loops,
-        spec.joints.len(),
+        plan.relations.len(),
+        plan.dimensions.len(),
         if spec.axis.is_some() { " and an axis of revolution" } else { "" },
         spec.validation()
-    )
+    );
+    section(&mut out, "Relations", plan.relations.iter().map(|r| r.label(spec)));
+    section(
+        &mut out,
+        "Driving dimensions",
+        plan.dimensions.iter().map(constraints::Dimension::label),
+    );
+    section(&mut out, "Left open by the rules", plan.free.iter().cloned());
+    out
+}
+
+/// A heading with its count and one line per item; nothing for no items.
+fn section(out: &mut String, heading: &str, items: impl ExactSizeIterator<Item = String>) {
+    if items.len() == 0 {
+        return;
+    }
+    let _ = write!(out, "\n{heading} ({}):", items.len());
+    for item in items {
+        let _ = write!(out, "\n- {item}");
+    }
+}
+
+/// What was added and refused, in words. Never claims a fully defined sketch: the API has no
+/// member that proves it.
+fn constraint_text(report: &ConstraintReport) -> String {
+    let refused = |(label, why): &(String, String)| format!("{label}: {}", safe_text(why, 300));
+    let mut out = String::new();
+    section(&mut out, "Relations added", report.relations.iter().cloned());
+    section(&mut out, "Relations refused", report.relations_refused.iter().map(refused));
+    section(
+        &mut out,
+        "Dimensions added",
+        report.dimensions.iter().map(|d| {
+            let variable = d
+                .variable
+                .as_deref()
+                .map_or_else(|| "variable unknown".to_owned(), |v| safe_text(v, 100));
+            let status = match d.status {
+                Some(DIM_DRIVING) => "driving".to_owned(),
+                Some(DIM_DRIVEN) => "driven, not driving".to_owned(),
+                Some(n) => format!("status {n}, not driving"),
+                None => "status unknown".to_owned(),
+            };
+            let value = d.value.map(|v| format!(" = {v:.9} (m or rad)")).unwrap_or_default();
+            format!("{}: {variable}{value}, {status}", d.label)
+        }),
+    );
+    section(&mut out, "Dimensions refused", report.dimensions_refused.iter().map(refused));
+    section(&mut out, "Left open by the rules", report.free.iter().cloned());
+    out.push_str(
+        "\nWhether the sketch is fully defined is not known: the Solid Edge API offers no member \
+         that reports it.",
+    );
+    out
 }
 
 /// `se_part_new`'s text.
@@ -371,23 +438,25 @@ pub fn sketch_text(spec: &SketchSpec, done: &SketchDone) -> Result<String, Strin
         .map(|n| format!(" (\"{}\")", safe_text(n, 100)))
         .unwrap_or_default();
     let body = format!(
-        "reference plane {}{plane} of {}: {} element(s), {} key-point relation(s){}. \
+        "reference plane {}{plane} of {}: {} element(s), {} relation(s) and {} dimension(s){}. \
          Profile.End(validation flags {}) returned {}",
         spec.plane,
         spec.document,
         done.elements,
-        done.joints,
+        done.constraints.relations.len(),
+        done.constraints.dimensions.len(),
         if done.axis { ", axis of revolution set" } else { "" },
         done.validation,
         done.status
     );
+    let constraints = constraint_text(&done.constraints);
     match done.id {
         Some(id) => Ok(format!(
-            "Sketch {id} on {body} (valid).\nNext: se_extrude or se_revolve with sketch \"{id}\".\n"
+            "Sketch {id} on {body} (valid).{constraints}\nNext: se_extrude or se_revolve with sketch \"{id}\".\n"
         )),
         None => Err(format!(
             "The profile on {body}: Solid Edge did not accept it as a valid closed profile. \
-             It was not registered; the unfinished profile stays in the document.\n"
+             It was not registered; the unfinished profile stays in the document.{constraints}\n"
         )),
     }
 }
@@ -479,6 +548,7 @@ mod tests {
             units: UnitsArg::In,
             elements,
             axis: None,
+            equal: None,
             dry_run: Some(true),
         }
     }

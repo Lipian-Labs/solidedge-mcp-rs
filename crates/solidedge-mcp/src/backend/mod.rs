@@ -26,8 +26,8 @@ use std::time::Duration;
 
 pub use com::ComBackend;
 
-mod document_ref;
 pub mod constraints;
+mod document_ref;
 pub mod features;
 pub mod modeling;
 pub mod occurrences;
