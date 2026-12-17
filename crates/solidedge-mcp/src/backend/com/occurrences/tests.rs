@@ -31,6 +31,19 @@ fn timeout() -> AutomationError {
     AutomationError::Timeout { member: "x".to_owned(), waited: Duration::from_millis(250) }
 }
 
+fn object_gone() -> AutomationError {
+    AutomationError::ObjectGone { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
+}
+
+/// What an object that went away partway through a read reports as `what`.
+fn went_away(what: &str) -> BackendError {
+    BackendError::NotFound {
+        what: format!(
+            "the object behind {what} went away (closed?) while it was read; read it again"
+        ),
+    }
+}
+
 fn exception() -> AutomationError {
     AutomationError::Exception {
         member: "x".to_owned(),
@@ -685,6 +698,24 @@ fn a_failure_partway_fails_the_call_and_releases_every_handle() {
     assert_eq!(
         bom_of(&fake, &bom_options(BomLevels::All, 5000)).unwrap_err().kind(),
         ErrorKind::Timeout
+    );
+}
+
+/// An object that went away partway through the tree or the bill of materials is not found,
+/// never disconnected; `tree_at` and `bom_at` check that every handle was released.
+#[test]
+fn an_object_gone_partway_is_not_found_and_releases_every_handle() {
+    let mut fake = Fake::new(vec![frame_doc()], Some(0));
+    fake.fail_on("d0:3/2/3/2", "Visible", object_gone);
+    assert_eq!(
+        tree_of(&fake, &options(4, &[], 1000)).unwrap_err(),
+        went_away("SubOccurrence.Visible")
+    );
+    let mut fake = Fake::new(vec![frame_doc()], Some(0));
+    fake.fail_on("subs:d0:6", "Count", object_gone);
+    assert_eq!(
+        bom_of(&fake, &bom_options(BomLevels::All, 5000)).unwrap_err().kind(),
+        ErrorKind::NotFound
     );
 }
 
