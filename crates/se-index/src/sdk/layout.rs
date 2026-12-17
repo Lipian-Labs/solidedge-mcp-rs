@@ -332,16 +332,20 @@ impl SdkHome {
         Self::inspect_with(path, PagesRule::WhenAlone)
     }
 
-    /// [`SdkHome::inspect`] for a home found as `source`. A home named explicitly
+    /// [`SdkHome::inspect`] for a home found as `source`. A folder named explicitly
     /// ([`SdkSource::Explicit`]) takes help pages alone as extracted help whatever else it holds
-    /// (such as `API_Samples` next to topic pages): the user pointed at it on purpose. Homes the
-    /// default lookup found keep the rules of [`SdkHome::inspect`], so a readme page in the
-    /// installation's SDK folder is never taken for the help.
+    /// (such as `API_Samples` next to topic pages): the user pointed at it on purpose. A help file
+    /// named explicitly does not extend that to its folder, whose other pages were not pointed
+    /// at; it keeps the rules of [`SdkHome::inspect`], as do homes the default lookup found, so a
+    /// readme page next to the help file or in the installation's SDK folder is never taken for
+    /// the help.
     #[must_use]
     pub fn inspect_as(path: &Path, source: SdkSource) -> SdkStatus {
         let rule = match source {
-            SdkSource::Explicit => PagesRule::Always,
-            SdkSource::InstallRoot | SdkSource::UserFallback => PagesRule::WhenAlone,
+            SdkSource::Explicit if !path.is_file() => PagesRule::Always,
+            SdkSource::Explicit | SdkSource::InstallRoot | SdkSource::UserFallback => {
+                PagesRule::WhenAlone
+            }
         };
         Self::inspect_with(path, rule)
     }

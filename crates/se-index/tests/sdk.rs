@@ -332,6 +332,17 @@ fn an_explicit_folder_of_topic_pages_next_to_a_part_is_extracted_help() {
     assert_eq!(SdkHome::inspect(&home), without_pages);
     assert_eq!(SdkHome::inspect_as(&home, SdkSource::InstallRoot), without_pages);
     assert_eq!(SdkHome::inspect_as(&home, SdkSource::UserFallback), without_pages);
+    // A help file named explicitly does not make its folder's topic pages help: the strict
+    // rule applies to the folder (the help file is found, so pages alone do not count).
+    put(&home, "sesdk.chm", "invented");
+    let chm = home.join("sesdk.chm");
+    assert_eq!(
+        SdkHome::inspect_as(&chm, SdkSource::Explicit),
+        status(
+            &home,
+            &[(SdkPart::HelpFile, chm.clone()), (SdkPart::ApiSamples, home.join("API_Samples")),]
+        )
+    );
     // A chm_extract folder still comes first for an explicit folder.
     let pages = home.join("chm_extract");
     put(&pages, "FixtureLib~Widget.html", "<html></html>");

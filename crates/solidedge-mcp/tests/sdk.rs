@@ -680,6 +680,55 @@ fn an_explicit_folder_of_topic_pages_next_to_the_api_samples_is_indexed_with_its
 }
 
 #[test]
+fn a_help_file_named_explicitly_does_not_make_its_folders_pages_help() {
+    let p = Place::new("sdk-explicit-chm-topics");
+    let src = sources(&p.dir);
+    let home = p.dir.join("named sdk");
+    sdk_home(&home, true, true, false, false);
+    for name in ["Intro.html", "Getting_Started.html", "Wobble_Guide.htm"] {
+        common::put(&home, name, b"<html><head><title>Invented</title></head></html>");
+    }
+    let missing_tool = |_: &Path, _: &Path| -> Result<PathBuf, SdkError> {
+        Err(SdkError::HelpToolMissing { path: PathBuf::from(r"C:\Example\hh.exe") })
+    };
+    let failing = Hooks { decompile: &missing_tool, writable: None };
+    let build = |sdk: &Path, index: &Path| {
+        run_in(
+            &["index", "build", "--idl", s(&src.idl), "--index", s(index), "--sdk", s(sdk)],
+            &p.vars(),
+            failing,
+        )
+    };
+
+    // The help file named: it cannot be decompiled, and the pages next to it are not taken for
+    // the help; the build still succeeds and says why.
+    let ran = build(&home.join("sesdk.chm"), &p.dir.join("file.db"));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(
+        out.contains(
+            "The compiled help file could not be decompiled: the Windows help tool is missing: \
+             C:\\Example\\hh.exe. The Windows help tool hh.exe is missing; it is part of Windows \
+             (HTML Help), so restore it and run `solidedge-mcp index build` again.\nHelp pages \
+             were not added.\n"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("SDK parts used: API_Samples\n"), "{out}");
+    assert!(out.contains("Help pages read: 0 (skipped 0)\n"), "{out}");
+
+    // The folder named: its pages are the help, used when the help file fails.
+    let ran = build(&home, &p.dir.join("folder.db"));
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    let out = &ran.out;
+    assert!(
+        out.contains("SDK parts used: chm_extract (extracted help pages), API_Samples\n"),
+        "{out}"
+    );
+    assert!(out.contains("Help pages read: 3 (skipped 0)\n"), "{out}");
+}
+
+#[test]
 fn the_per_user_sdk_is_found_after_the_readme_only_installation_folder() {
     let p = Place::new("sdk-readme-only");
     // What Solid Edge creates: an SDK folder holding only a readme, not writable.
