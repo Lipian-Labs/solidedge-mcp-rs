@@ -344,6 +344,13 @@ mod support {
         ) -> Result<solidedge_mcp::backend::ViewImage, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
+
+        fn drawing(
+            &self,
+            _: &solidedge_mcp::backend::DrawingSpec,
+        ) -> Result<solidedge_mcp::backend::DrawingDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
     }
 
     pub(crate) fn doc(name: &str, kind: DocumentKind, active: bool, path: &str) -> DocumentInfo {
@@ -488,7 +495,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_read_only_in_every_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 24)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 25)] {
         let client = connect("list", mode, workshop()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

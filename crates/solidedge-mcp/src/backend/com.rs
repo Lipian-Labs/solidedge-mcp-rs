@@ -400,6 +400,10 @@ impl Backend for ComBackend {
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
     }
+
+    fn drawing(&self, spec: &DrawingSpec) -> Result<DrawingDone, BackendError> {
+        self.run_model(|reader, registry| drawing::drawing(reader, registry, spec))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -934,6 +938,7 @@ pub(super) fn read_active_document<A: Automation>(
 mod tests;
 
 mod document;
+mod drawing;
 mod features;
 mod modeling;
 mod occurrences;
@@ -941,6 +946,7 @@ mod properties;
 mod selection;
 mod variables;
 mod view;
+use super::drawing::{DrawingDone, DrawingSpec};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

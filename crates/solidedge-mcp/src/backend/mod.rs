@@ -28,6 +28,7 @@ pub use com::ComBackend;
 
 pub mod constraints;
 mod document_ref;
+pub mod drawing;
 pub mod features;
 pub mod formula;
 pub mod modeling;
@@ -38,6 +39,9 @@ pub mod variable_set;
 pub mod variables;
 pub mod view;
 pub use document_ref::DocumentRef;
+pub use drawing::{
+    Background, DimensionsDone, DrawingDone, DrawingSpec, Placement, SheetSize, ViewDone, ViewKind,
+};
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
@@ -627,6 +631,18 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::sketch`]; [`ErrorKind::Failed`] also when the view or the fit is refused
     /// or the saved file is missing, too large or not a PNG file.
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError>;
+
+    /// Add a new draft document with the front, top, right and isometric views of a
+    /// registered part, on the sheet and at the scale of `spec` (the largest standard scale
+    /// that fits when none is given), retrieve the model's dimensions into the flat views when
+    /// asked, return a PNG picture of the sheet and write a PDF copy when asked. The draft is
+    /// never saved or closed; no handle of it is kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet. An
+    /// error after the draft was added says that it was added and is still open.
+    fn drawing(&self, spec: &DrawingSpec) -> Result<DrawingDone, BackendError>;
 }
 
 #[cfg(test)]
