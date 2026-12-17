@@ -194,6 +194,15 @@ mod support {
 
     /// Every file below `root` as `rel path -> content`, for comparing trees. The install lock
     /// file directly in `root` ([`INSTALL_LOCK`], install machinery, empty) is left out.
+    pub(crate) fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     pub(crate) fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];
@@ -274,8 +283,8 @@ mod support {
 }
 
 use support::{
-    dir_entry, fake_chm, file, folder, hostile, install_error, names, programs_entries, put,
-    scratch, sdk_entries, tree, write_zip,
+    dir_entry, fake_chm, file, folder, hostile, install_error, names, names_in, programs_entries,
+    put, scratch, sdk_entries, tree, write_zip,
 };
 #[cfg(unix)]
 use support::{mkfifo, within};
@@ -555,10 +564,11 @@ fn a_source_failing_midway_leaves_the_home_unchanged() {
     assert!(lied(&err, "SDK/Advanced/zz.txt", 4), "{err:?}");
     assert_eq!(tree(&home), before, "home changed");
 
-    // A refused source into a home that did not exist leaves no home behind.
+    // A source refused while unpacking, into a home that did not exist, leaves an empty home
+    // holding only the install lock (the home is never removed again: see install_sources).
     let fresh = dir.join("fresh");
     install_error(&archive, &fresh);
-    assert!(!fresh.exists());
+    assert_eq!(names_in(&fresh), [INSTALL_LOCK]);
 }
 
 #[test]
@@ -1086,7 +1096,7 @@ fn reserved_names_are_refused_where_they_would_land_in_the_home() {
         Some(("SDK/.se-mcp-staging-evil/x.txt", &UnsafeReason::ReservedName)),
         "{err:?}"
     );
-    assert!(!dir.join("home").exists());
+    assert_eq!(names_in(&dir.join("home")), [INSTALL_LOCK]);
 
     // The same in an SDK folder, with another reserved name and other letter case.
     let sdk = dir.join("unpacked").join("SDK");
@@ -1178,4 +1188,69 @@ fn overlapping_installs_into_one_home_place_a_part_once() {
     pairs.sort_unstable();
     assert_eq!(pairs, [(0, 4), (4, 0)]);
     assert!(home.join(INSTALL_LOCK).is_file());
+}
+
+#[test]
+fn a_source_refused_before_the_lock_stays_refused() {
+    let dir = scratch("install-preflight");
+    let progs = dir.join("progs");
+    put(&progs, "A/A.sln", "x");
+    put(&progs, "B/B.sln", "x");
+    // The home would lie inside the source: refused, and the home is never created.
+    let home = progs.join("inner").join("home");
+    let report = install_sources(std::slice::from_ref(&progs), &home, InstallOptions::default());
+    assert!(matches!(report.sources[0].error, Some(SdkError::Overlap { .. })), "{report:?}");
+    assert!(report.home_error.is_none());
+    assert!(!progs.join("inner").exists());
+    // With a valid source next to it the home is locked and created, and the refused source
+    // still carries its refusal from before the lock.
+    let archive = write_zip(&dir.join("a.zip"), &sdk_entries());
+    let report = install_sources(&[progs.clone(), archive], &home, InstallOptions::default());
+    assert!(matches!(report.sources[0].error, Some(SdkError::Overlap { .. })), "{report:?}");
+    assert!(report.sources[0].placed.is_empty());
+    assert_eq!(report.sources[1].placed.len(), 4);
+    assert!(!home.join("Sample_Programs").exists());
+}
+
+#[test]
+fn an_install_that_places_nothing_never_breaks_a_concurrent_one() {
+    let dir = scratch("install-race-empty-home");
+    let good = write_zip(&dir.join("good.zip"), &sdk_entries());
+    let mut entries = sdk_entries();
+    entries.push(file("SDK/.se-mcp-staging-evil/x.txt", b"x"));
+    let bad = write_zip(&dir.join("bad.zip"), &entries);
+    for round in 0..20 {
+        let home = dir.join(format!("home-{round}"));
+        let start = std::sync::Barrier::new(2);
+        let (failed, placed) = std::thread::scope(|scope| {
+            let failing = scope.spawn(|| {
+                start.wait();
+                install_sources(std::slice::from_ref(&bad), &home, InstallOptions::default())
+            });
+            let placing = scope.spawn(|| {
+                start.wait();
+                install_sources(std::slice::from_ref(&good), &home, InstallOptions::default())
+            });
+            (failing.join().unwrap(), placing.join().unwrap())
+        });
+        assert!(!failed.is_ok());
+        assert!(placed.is_ok(), "round {round}: {placed:?}");
+        assert_eq!(placed.sources[0].placed.len(), 4, "round {round}");
+    }
+}
+
+#[test]
+fn a_home_that_cannot_be_locked_fails_the_report() {
+    let dir = scratch("install-lock-fails");
+    let home = dir.join("home");
+    // A folder where the lock file belongs: the lock cannot be opened.
+    fs::create_dir_all(home.join(INSTALL_LOCK)).unwrap();
+    let report = install_sources(&[], &home, InstallOptions::default());
+    assert!(report.sources.is_empty());
+    assert!(matches!(report.home_error, Some(SdkError::HomeLock { .. })), "{report:?}");
+    assert!(!report.is_ok());
+    let archive = write_zip(&dir.join("a.zip"), &sdk_entries());
+    let report = install_sources(&[archive], &home, InstallOptions::default());
+    assert!(matches!(report.sources[0].error, Some(SdkError::HomeLock { .. })));
+    assert!(!report.is_ok());
 }

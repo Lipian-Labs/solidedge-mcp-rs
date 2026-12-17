@@ -779,3 +779,24 @@ fn index_stats_repeats_where_the_missing_sdk_belongs() {
     assert!(!ran.out.contains("sdk_home:"), "{}", ran.out);
     assert!(ran.out.ends_with(&expected), "{}", ran.out);
 }
+
+#[test]
+fn a_home_that_cannot_be_locked_is_reported() {
+    let p = Place::new("sdk-install-lock");
+    let zip = common::sdk_archive(&p.dir.join("one.zip"));
+    let home = p.dir.join("home");
+    fs::create_dir_all(home.join(".se-mcp-install.lock")).unwrap();
+    let ran = run_in(&["sdk", "install", s(&zip), "--sdk", s(&home)], &p.vars(), hooks());
+    assert_eq!(ran.code, 1);
+    let lock = home.join(".se-mcp-install.lock");
+    assert!(
+        ran.out.contains(&format!(
+            "The SDK home could not be used: cannot lock the SDK home with {}: ",
+            lock.display()
+        )),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains(". Nothing was installed.\n"), "{}", ran.out);
+    assert!(!ran.out.contains("Nothing new was placed"), "{}", ran.out);
+}

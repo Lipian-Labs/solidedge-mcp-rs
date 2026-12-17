@@ -60,13 +60,17 @@ pub struct SourceReport {
 pub struct InstallReport {
     /// One report per source.
     pub sources: Vec<SourceReport>,
+    /// Why the call could not work on the home at all (its lock could not be taken), also when
+    /// no source was given (a cleanup-only call).
+    pub home_error: Option<SdkError>,
 }
 
 impl InstallReport {
-    /// Whether every source was set up without an error (parts skipped as present are fine).
+    /// Whether the home could be worked on and every source was set up without an error (parts
+    /// skipped as present are fine).
     #[must_use]
     pub fn is_ok(&self) -> bool {
-        self.sources.iter().all(|s| s.error.is_none())
+        self.home_error.is_none() && self.sources.iter().all(|s| s.error.is_none())
     }
 }
 
@@ -122,18 +126,26 @@ const BACKUP_PREFIX: &str = ".se-mcp-backup";
 /// runs holding an exclusive lock on `home\`[`INSTALL_LOCK`] ([`std::fs::File::lock`]), so two
 /// overlapping installs never both see a part as absent and both move it in; the second waits
 /// and then finds the part present. When the lock cannot be taken, every source fails with
-/// [`SdkError::HomeLock`]. The lock file stays in the home, except when this call created the
-/// home and placed nothing, in which case the home is removed again.
+/// [`SdkError::HomeLock`] (and so does the report, [`InstallReport::home_error`]). The home and
+/// its lock file stay once created, also when nothing was placed (an empty home may remain):
+/// removing it could make an install that created the same home a moment later fail.
 #[must_use]
 pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions) -> InstallReport {
-    let classified: Vec<Result<(SourceKind, Option<PathBuf>), SdkError>> =
-        sources.iter().map(|source| classify(source)).collect();
-    // Lock only when something may be written: refused sources never create the home.
-    let installable = classified.iter().any(|c| match c {
-        Ok((SourceKind::Unknown { .. }, _)) | Err(_) => false,
-        Ok((_, folder)) => folder.as_deref().is_none_or(|f| refuse_overlap(f, home).is_ok()),
-    });
-    let created_home = fs::symlink_metadata(home).is_err();
+    // The overlap check runs once, here: a source it refuses stays refused (a later recheck
+    // never authorises writes made without the lock), and refused sources never create the home.
+    let classified: Vec<Result<(SourceKind, Option<PathBuf>), SdkError>> = sources
+        .iter()
+        .map(|source| {
+            let (kind, folder) = classify(source)?;
+            if let (false, Some(folder)) = (matches!(kind, SourceKind::Unknown { .. }), &folder) {
+                refuse_overlap(folder, home)?;
+            }
+            Ok((kind, folder))
+        })
+        .collect();
+    let installable = classified
+        .iter()
+        .any(|c| matches!(c, Ok((kind, _)) if !matches!(kind, SourceKind::Unknown { .. })));
     // An existing home is locked even with nothing to install, for the stale-staging cleanup.
     let lock = if installable || home.is_dir() {
         match lock_home(home) {
@@ -167,18 +179,9 @@ pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions
         }
         report.sources.push(entry);
     }
-    if let Some(lock) = lock {
-        // A home this call created and left holding nothing but the lock file goes again.
-        let placed = report.sources.iter().any(|s| !s.placed.is_empty());
-        let only_lock = fs::read_dir(home).is_ok_and(|entries| {
-            entries.flatten().all(|e| e.file_name().to_string_lossy() == INSTALL_LOCK)
-        });
-        drop(lock);
-        if created_home && !placed && only_lock {
-            let _ = fs::remove_file(home.join(INSTALL_LOCK));
-            let _ = fs::remove_dir(home);
-        }
-    }
+    // The home and its lock file stay, also when nothing was placed: removing a home another
+    // install has just created (and is about to lock) would make that install fail.
+    drop(lock);
     report
 }
 
@@ -227,7 +230,11 @@ fn locked_out(
             }),
         })
         .collect();
-    InstallReport { sources }
+    let home_error = Some(SdkError::HomeLock {
+        path: path.to_path_buf(),
+        source: io::Error::new(err.kind(), err.to_string()),
+    });
+    InstallReport { sources, home_error }
 }
 
 fn install_one(
@@ -244,8 +251,6 @@ fn install_one(
     if let Some(folder) = folder {
         refuse_overlap(folder, home)?;
     }
-    let created_home = fs::symlink_metadata(home).is_err();
-    fs::create_dir_all(home).map_err(|e| SdkError::io(home, e))?;
     let staging = Staging::create(home)?;
     let dir = staging.dir.clone();
     let filled = match kind {
@@ -266,9 +271,6 @@ fn install_one(
     let result =
         filled.and_then(|()| move_parts(&dir, home, options, report, &mut |a, b| fs::rename(a, b)));
     staging.finish();
-    if result.is_err() && created_home && report.placed.is_empty() {
-        let _ = fs::remove_dir(home);
-    }
     result
 }
 

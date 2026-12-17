@@ -373,6 +373,9 @@ pub fn install(
 #[must_use]
 pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
     let mut lines = Vec::new();
+    if let Some(err) = &report.home_error {
+        lines.push(format!("The SDK home could not be used: {err}. Nothing was installed."));
+    }
     let mut placed = 0usize;
     for source in &report.sources {
         lines.push(format!("{}: {}", source.source.display(), kind_words(&source.kind)));
@@ -406,7 +409,7 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
              decompiles the help file, about a minute)."
                 .to_owned(),
         );
-    } else if failed == 0 {
+    } else if failed == 0 && report.home_error.is_none() {
         lines.push("Nothing new was placed; the SDK home already had every part.".to_owned());
     }
     lines
