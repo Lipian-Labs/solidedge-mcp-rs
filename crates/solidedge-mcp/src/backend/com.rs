@@ -372,6 +372,10 @@ impl Backend for ComBackend {
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError> {
         self.run_model(|reader, registry| modeling::revolve(reader, registry, spec))
     }
+
+    fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
+        self.run_model(|reader, registry| view::show(reader, registry, spec))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -909,6 +913,7 @@ mod view;
 use super::modeling::{
     ExtrudeSpec, FeatureDone, NewPart, Registered, RevolveSpec, SketchDone, SketchSpec,
 };
+use super::view::{ViewImage, ViewSpec};
 use super::{
     DocumentRead, DocumentRef, FeatureList, Page, PropertySetList, Selection, SetLookup,
     VariableQuery, VariableTable,

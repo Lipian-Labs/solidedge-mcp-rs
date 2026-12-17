@@ -308,6 +308,13 @@ mod support {
         ) -> Result<solidedge_mcp::backend::FeatureDone, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
+
+        fn view(
+            &self,
+            _: &solidedge_mcp::backend::ViewSpec,
+        ) -> Result<solidedge_mcp::backend::ViewImage, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
     }
 
     /// Widget.par (active): three objects selected and six features. Frame.asm: one
@@ -417,7 +424,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 16)] {
+    for (mode, count) in [(Mode::ReadOnly, 15), (Mode::Engineer, 16), (Mode::Full, 21)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

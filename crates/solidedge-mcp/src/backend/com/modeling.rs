@@ -99,7 +99,7 @@ impl Registry {
         all
     }
 
-    fn doc(&self, id: DocId) -> Result<Handle, BackendError> {
+    pub(super) fn doc(&self, id: DocId) -> Result<Handle, BackendError> {
         self.docs.iter().find(|(d, _)| *d == id).map(|(_, h)| *h).ok_or_else(|| {
             BackendError::NotFound {
                 what: format!(
