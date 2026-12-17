@@ -28,6 +28,7 @@ pub use com::ComBackend;
 
 mod document_ref;
 pub mod features;
+pub mod modeling;
 pub mod occurrences;
 pub mod properties;
 pub mod selection;
@@ -35,6 +36,10 @@ pub mod variables;
 pub use document_ref::DocumentRef;
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
+};
+pub use modeling::{
+    DocId, Element, ExtrudeSpec, FeatureDone, NewPart, Point, Registered, RevolveSpec, Side,
+    SketchDone, SketchId, SketchSpec, Units,
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
@@ -542,6 +547,43 @@ pub trait Backend: Send + Sync + fmt::Debug {
         document: &DocumentRef,
         page: Page,
     ) -> Result<DocumentRead<FeatureList>, BackendError>;
+
+    /// The documents and sketches the modeling tools created in this session, by id. Answers
+    /// at once, without Solid Edge (dry runs check ids with it).
+    fn modeling_registry(&self) -> Registered;
+
+    /// Create a new part document (ordered: a document that starts synchronous is switched)
+    /// and register it. `full` mode only.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`]; [`ErrorKind::Failed`] with the member and Solid Edge's own
+    /// description when it refuses.
+    fn part_new(&self) -> Result<NewPart, BackendError>;
+
+    /// Create a profile on a base reference plane of a registered document with the checked
+    /// geometry of `spec`, tie its joints, set its axis when given, end it with closed-profile
+    /// validation and, when that passes, register it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::part_new`]; [`ErrorKind::NotFound`] for an id not registered.
+    fn sketch(&self, spec: &SketchSpec) -> Result<SketchDone, BackendError>;
+
+    /// A finite extruded protrusion from a registered sketch, then the feature list re-read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`].
+    fn extrude(&self, spec: &ExtrudeSpec) -> Result<FeatureDone, BackendError>;
+
+    /// A finite revolved protrusion from a registered sketch with an axis, then the feature
+    /// list re-read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`].
+    fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError>;
 }
 
 #[cfg(test)]

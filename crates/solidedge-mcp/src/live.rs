@@ -472,6 +472,7 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
 
 pub mod bom;
 pub mod features;
+pub mod modeling;
 pub mod occurrences;
 pub mod properties;
 pub mod selection;

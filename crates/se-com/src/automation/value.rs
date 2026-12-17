@@ -33,7 +33,7 @@ pub const MISSING_SCODE: i32 = 0x8002_0004_u32 as i32;
 ///
 /// Arguments are sent as: `Int` as `VT_I4` when it fits, else `VT_I8`; `Float` as `VT_R8`; `Str` as
 /// `VT_BSTR`; `Nothing` as a null `VT_DISPATCH`; `Array` as a zero-based `VT_ARRAY | VT_VARIANT`;
-/// the rest as their own type.
+/// `ObjectArray` as a zero-based `VT_ARRAY | VT_DISPATCH`; the rest as their own type.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     /// `VT_EMPTY`: no value.
@@ -62,6 +62,11 @@ pub enum Value {
     Object(Handle),
     /// A one-dimensional array; the lower bound is not kept.
     Array(Vec<Value>),
+    /// Arguments only: a one-dimensional, zero-based array of objects sent as a typed
+    /// `VT_ARRAY | VT_DISPATCH` SAFEARRAY, for parameters declared `SAFEARRAY(IDispatch*)`
+    /// (a `VT_VARIANT` array cannot be coerced to that). Results never take this form: an
+    /// array of objects comes back as [`Value::Array`] of [`Value::Object`].
+    ObjectArray(Vec<Handle>),
 }
 
 impl Value {
@@ -80,7 +85,7 @@ impl Value {
     /// Whether the value is or contains an object handle.
     pub(crate) fn holds_object(&self) -> bool {
         match self {
-            Self::Object(_) => true,
+            Self::Object(_) | Self::ObjectArray(_) => true,
             Self::Array(items) => items.iter().any(Self::holds_object),
             _ => false,
         }
@@ -407,5 +412,6 @@ mod tests {
             .holds_object()
         );
         assert!(!Value::Array(vec![Value::Int(1)]).holds_object());
+        assert!(Value::ObjectArray(Vec::new()).holds_object());
     }
 }

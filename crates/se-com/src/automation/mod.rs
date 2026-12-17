@@ -145,6 +145,10 @@ mod worker;
 #[allow(unsafe_code)]
 mod tests;
 
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod object_array_tests;
+
 pub use connect::{ActiveObject, Connector, MAX_PROG_ID_LEN, SOLID_EDGE_PROG_ID};
 pub use error::{Access, AutomationError, StartCause};
 pub use filter::{MAX_REPLY_MARGIN, RETRY_MAX_DELAY, RETRY_MIN_DELAY};

@@ -111,6 +111,8 @@ fn field_value<A: Automation>(reader: &mut Reader<'_, A>, value: Value) -> Field
         }
         // Objects inside are recorded and released with the reader.
         Value::Array(items) => FieldValue::Array(items.len()),
+        // Never a result (an argument form only); counted like an array.
+        Value::ObjectArray(items) => FieldValue::Array(items.len()),
     }
 }
 
