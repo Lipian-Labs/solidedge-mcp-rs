@@ -151,6 +151,10 @@ async fn real_build_with_the_sdk_then_every_tool() {
     println!("second build (warm help cache): {:.2?}", started.elapsed());
     print_summary(&second);
     assert!(first.sdk.help_failure.is_none(), "{:?}", first.sdk.help_failure);
+    let listed = se_index::sdk::listed_pages(&root.join("SDK").join("sesdk.chm")).unwrap().len();
+    println!("pages the help file lists: {listed}");
+    assert_eq!(first.help.as_ref().unwrap().pages, listed);
+    assert_eq!(second.help.as_ref().unwrap().pages, listed);
     assert!(first.help.as_ref().unwrap().pages > 0);
     assert!(first.help.as_ref().unwrap().program_files() > 0);
     assert!(second.elapsed < first.elapsed);

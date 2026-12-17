@@ -24,6 +24,7 @@ All notable changes to this project are documented in this file. The format is b
 - `solidedge-mcp`: `sdk status` reports where the SDK is, which parts are there and the next step; `sdk install <archive or folder>... [--sdk <home>] [--replace]` checks the SDK downloads and unpacks them into the SDK home, falling back to the per-user folder (and saying why) when the installation folder is not writable.
 - `solidedge-mcp`: permission modes (`SE_MCP_MODE`: `readonly` by default, `engineer`, `full`; unknown values fail closed to `readonly`), the read-only tool `se_sdk_status`, and `se_sdk_install`, offered only in `engineer` and `full` mode.
 - `se-index`: sample programs in the index (`IndexBuilder::add_sample_program`, ids `programs/<project>/<path>`, `SampleLanguage::Cpp` and `SampleLanguage::VisualBasic6`); schema version 2.
+- `se-index`: a help decompile is checked against the help file's own directory of pages (`sdk::listed_pages`) before it is cached; a short output (`hh.exe` silently drops files whose path is over 257 characters) is retried or fails with `SdkError::IncompleteDecompile` and is never cached. Help caches written before this check are rebuilt once.
 
 ### Changed
 
