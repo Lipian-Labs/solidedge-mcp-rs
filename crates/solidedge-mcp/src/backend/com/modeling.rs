@@ -41,9 +41,12 @@ use super::features::feature_info;
 use super::properties::{count, item};
 use super::{Act, Automation, BackendError, ItemAccess, Object, Reader};
 use crate::backend::DocumentKind;
+use crate::backend::constraints::{
+    self, ConstraintPlan, ConstraintReport, Dimension, DimensionDone, Ref, Relation,
+};
 use crate::backend::features::FeatureInfo;
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_SKETCHES, NewPart, PART_PROG_ID,
+    DocId, Element, ExtrudeSpec, Point, FeatureDone, MAX_DOCUMENTS, MAX_SKETCHES, NewPart, PART_PROG_ID,
     Registered, RevolveSpec, SketchDone, SketchId, SketchSpec,
 };
 
@@ -320,7 +323,6 @@ pub(super) fn sketch<A: Automation>(
         });
     }
     let plane = call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?;
-    reader.release(planes);
     let plane_name = reader.string(plane.into(), "Name", "RefPlane.Name")?;
     let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
     let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
@@ -380,40 +382,30 @@ pub(super) fn sketch<A: Automation>(
         };
         drawn.push(handle);
     }
-    if !spec.joints.is_empty() {
-        let relations = get_object(reader, profile, "Relations2d", "Profile.Relations2d")?;
-        for joint in &spec.joints {
-            let (Some(&a), Some(&b)) = (drawn.get(joint.first), drawn.get(joint.second)) else {
-                continue;
-            };
-            let relation = reader.act(
-                Act::Call,
-                relations.into(),
-                "AddKeypoint",
-                &[
-                    Value::Object(a),
-                    Value::Int(joint.first_key),
-                    Value::Object(b),
-                    Value::Int(joint.second_key),
-                ],
-                "Relations2d.AddKeypoint",
-            )?;
-            if let Value::Object(h) = relation {
-                reader.release(h);
-            }
-        }
-        reader.release(relations);
-    }
-    let axis = match spec.axis {
+    let axis_line = match spec.axis {
         Some((a, b)) => {
             let lines = Collections::get(&mut c.lines, reader, profile, "Lines2d")?;
-            let line = call_object(
+            Some(call_object(
                 reader,
                 lines,
                 "AddBy2Points",
                 &[Value::Float(a.x), Value::Float(a.y), Value::Float(b.x), Value::Float(b.y)],
                 "Lines2d.AddBy2Points (axis)",
-            )?;
+            )?)
+        }
+        None => None,
+    };
+    let plan = constraints::plan(spec);
+    let base = if plan.needs_base() {
+        base_axes(reader, profile, planes, available, index)?
+    } else {
+        None
+    };
+    reader.release(planes);
+    let objects = Objects { drawn: &drawn, axis: axis_line, base };
+    let report = constrain(reader, profile, &plan, &objects, spec)?;
+    let axis = match axis_line {
+        Some(line) => {
             let refaxis = call_object(
                 reader,
                 profile,
@@ -426,6 +418,10 @@ pub(super) fn sketch<A: Automation>(
         }
         None => None,
     };
+    if let Some((x, y)) = base {
+        reader.release(x);
+        reader.release(y);
+    }
     for h in drawn.into_iter().chain([c.lines, c.arcs, c.circles].into_iter().flatten()) {
         reader.release(h);
     }
@@ -447,11 +443,188 @@ pub(super) fn sketch<A: Automation>(
         id,
         plane_name,
         elements: spec.elements.len(),
-        joints: spec.joints.len(),
+        constraints: report,
         axis: axis.is_some(),
         validation,
         status,
     })
+}
+
+/// The objects a plan's references name.
+struct Objects<'a> {
+    drawn: &'a [Handle],
+    axis: Option<Handle>,
+    /// The base x and y axes, when found.
+    base: Option<(Handle, Handle)>,
+}
+
+impl Objects<'_> {
+    fn get(&self, r: Ref) -> Option<Handle> {
+        match r {
+            Ref::Element(i) => self.drawn.get(i).copied(),
+            Ref::Axis => self.axis,
+            Ref::BaseX => self.base.map(|(x, _)| x),
+            Ref::BaseY => self.base.map(|(_, y)| y),
+        }
+    }
+}
+
+/// The base x and y axes of a profile on plane `index`: the other two base planes projected
+/// (`Profile.ProjectRefPlane`), told apart by their `Line2d.Angle`. `None` when they cannot be
+/// told apart; both projected lines are released then.
+fn base_axes<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    profile: Handle,
+    planes: Handle,
+    available: i64,
+    index: i64,
+) -> Result<Option<(Handle, Handle)>, BackendError> {
+    let mut x = None;
+    let mut y = None;
+    for other in (1..=available.min(3)).filter(|q| *q != index) {
+        let plane = call_object(reader, planes, "Item", &[Value::Int(other)], "RefPlanes.Item")?;
+        let line = call_object(
+            reader,
+            profile,
+            "ProjectRefPlane",
+            &[Value::Object(plane)],
+            "Profile.ProjectRefPlane",
+        )?;
+        reader.release(plane);
+        let angle = reader.float(line.into(), "Angle", "Line2d.Angle")?;
+        match angle {
+            Some(a) if a.sin().abs() < 0.5 && x.is_none() => x = Some(line),
+            Some(a) if a.cos().abs() < 0.5 && y.is_none() => y = Some(line),
+            _ => reader.release(line),
+        }
+    }
+    match (x, y) {
+        (Some(x), Some(y)) => Ok(Some((x, y))),
+        (x, y) => {
+            for h in [x, y].into_iter().flatten() {
+                reader.release(h);
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// A refusal to record (the add failed for this one item), or an error that ends the call.
+fn refusal(e: BackendError) -> Result<String, BackendError> {
+    match e {
+        BackendError::Failed { cause } => Ok(cause),
+        other => Err(other),
+    }
+}
+
+/// Add the plan's relations and dimensions; a refused one is reported, never fatal.
+fn constrain<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    profile: Handle,
+    plan: &ConstraintPlan,
+    objects: &Objects<'_>,
+    spec: &SketchSpec,
+) -> Result<ConstraintReport, BackendError> {
+    let mut report = ConstraintReport { free: plan.free.clone(), ..ConstraintReport::default() };
+    let missing = |r: Ref| format!("{} is not available", r.label());
+    if !plan.relations.is_empty() {
+        let relations = get_object(reader, profile, "Relations2d", "Profile.Relations2d")?;
+        for relation in &plan.relations {
+            let label = relation.label(spec);
+            let o = |r: Ref| objects.get(r).map(Value::Object).ok_or_else(|| missing(r));
+            let call: Result<(&str, Vec<Value>), String> = (|| {
+                Ok(match *relation {
+                    Relation::Keypoint(a, ka, b, kb) => {
+                        ("AddKeypoint", vec![o(a)?, Value::Int(ka), o(b)?, Value::Int(kb)])
+                    }
+                    Relation::Horizontal(a) => ("AddHorizontal", vec![o(a)?]),
+                    Relation::Vertical(a) => ("AddVertical", vec![o(a)?]),
+                    Relation::Parallel(a, b) => ("AddParallel", vec![o(a)?, o(b)?]),
+                    Relation::Perpendicular(a, b) => ("AddPerpendicular", vec![o(a)?, o(b)?]),
+                    Relation::Concentric(a, b) => ("AddConcentric", vec![o(a)?, o(b)?]),
+                    Relation::Tangent(a, b) => ("AddTangent", vec![o(a)?, o(b)?]),
+                    Relation::Equal(a, b) => ("AddEqual", vec![o(a)?, o(b)?]),
+                    Relation::PointOn(a, k, on) => ("AddPointOn", vec![o(a)?, Value::Int(k), o(on)?]),
+                    Relation::Colinear(a, b) => ("AddColinear", vec![o(a)?, o(b)?]),
+                })
+            })();
+            let (member, args) = match call {
+                Ok(c) => c,
+                Err(why) => {
+                    report.relations_refused.push((label, why));
+                    continue;
+                }
+            };
+            let what = format!("Relations2d.{member}");
+            match reader.act(Act::Call, relations.into(), member, &args, &what) {
+                Ok(value) => {
+                    if let Value::Object(h) = value {
+                        reader.release(h);
+                    }
+                    report.relations.push(label);
+                }
+                Err(e) => report.relations_refused.push((label, refusal(e)?)),
+            }
+        }
+        reader.release(relations);
+    }
+    if !plan.dimensions.is_empty() {
+        let dimensions = get_object(reader, profile, "Dimensions", "Profile.Dimensions")?;
+        for dimension in &plan.dimensions {
+            let label = dimension.label();
+            let o = |r: Ref| objects.get(r).map(Value::Object).ok_or_else(|| missing(r));
+            let pt = |p: Point| [Value::Float(p.x), Value::Float(p.y), Value::Float(0.0)];
+            let call: Result<(&str, Vec<Value>), String> = (|| {
+                Ok(match *dimension {
+                    Dimension::Length(a) => ("AddLength", vec![o(a)?]),
+                    Dimension::Diameter(a) => ("AddCircularDiameter", vec![o(a)?]),
+                    Dimension::Radius(a) => ("AddRadius", vec![o(a)?]),
+                    Dimension::Distance { base, along, to, at } => {
+                        let mut args = vec![o(base)?];
+                        args.extend(pt(along));
+                        args.push(Value::Bool(false));
+                        args.push(o(to)?);
+                        args.extend(pt(at));
+                        args.push(Value::Bool(true));
+                        ("AddDistanceBetweenObjects", args)
+                    }
+                    Dimension::Angle { along, to, at } => {
+                        let mut args = vec![o(Ref::BaseX)?];
+                        args.extend(pt(along));
+                        args.push(Value::Bool(false));
+                        args.push(o(to)?);
+                        args.extend(pt(at));
+                        args.push(Value::Bool(false));
+                        ("AddAngleBetweenObjects", args)
+                    }
+                })
+            })();
+            let (member, args) = match call {
+                Ok(c) => c,
+                Err(why) => {
+                    report.dimensions_refused.push((label, why));
+                    continue;
+                }
+            };
+            let what = format!("Dimensions.{member}");
+            match reader.act(Act::Call, dimensions.into(), member, &args, &what) {
+                Ok(Value::Object(dim)) => {
+                    let t = Target::from(dim);
+                    let variable = reader.string(t, "VariableTableName", "Dimension.VariableTableName")?;
+                    let status = reader.integer(t, "StatusOfDimension", "Dimension.StatusOfDimension")?;
+                    let value = reader.float(t, "Value", "Dimension.Value")?;
+                    reader.release(dim);
+                    report.dimensions.push(DimensionDone { label, variable, status, value });
+                }
+                Ok(_) => report
+                    .dimensions_refused
+                    .push((label, format!("{what} returned no dimension"))),
+                Err(e) => report.dimensions_refused.push((label, refusal(e)?)),
+            }
+        }
+        reader.release(dimensions);
+    }
+    Ok(report)
 }
 
 /// The feature to add.

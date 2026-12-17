@@ -92,7 +92,9 @@ pub struct Point {
 }
 
 impl Point {
-    fn distance(self, other: Self) -> f64 {
+    /// The distance to `other`.
+    #[must_use]
+    pub fn distance_to(self, other: Self) -> f64 {
         (self.x - other.x).hypot(self.y - other.y)
     }
 }
@@ -253,6 +255,10 @@ pub struct SketchSpec {
     pub joints: Vec<Joint>,
     /// How many closed loops the elements form.
     pub loops: usize,
+    /// For each element, the number of its loop (0-based, in order of first element).
+    pub loop_of: Vec<usize>,
+    /// Pairs of elements (0-based) the caller wants equal.
+    pub equal: Vec<(usize, usize)>,
 }
 
 impl SketchSpec {
@@ -270,15 +276,46 @@ impl SketchSpec {
         if !(1..=3).contains(&plane) {
             return Err(format!("`plane` is {plane}; give 1, 2 or 3 (a base reference plane)."));
         }
-        let (joints, loops) = check_elements(&elements)?;
+        let (joints, loop_of) = check_elements(&elements)?;
+        let loops = loop_of.iter().max().map_or(0, |m| m.saturating_add(1));
         if let Some((a, b)) = axis {
             check_point(a, "the axis")?;
             check_point(b, "the axis")?;
-            if a.distance(b) <= TOLERANCE_M {
+            if a.distance_to(b) <= TOLERANCE_M {
                 return Err("The axis is degenerate: its two points are the same.".to_owned());
             }
         }
-        Ok(Self { document, plane, elements, axis, joints, loops })
+        Ok(Self { document, plane, elements, axis, joints, loops, loop_of, equal: Vec::new() })
+    }
+
+    /// The sketch with `pairs` of elements (1-based, as the caller numbers them) made equal:
+    /// two lines (equal length) or two circles or arcs (equal radius).
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming a pair that does not name two different elements of one kind.
+    pub fn with_equal(mut self, pairs: &[[usize; 2]]) -> Result<Self, String> {
+        for &[a, b] in pairs {
+            let kinds = (
+                a.checked_sub(1).and_then(|i| self.elements.get(i)),
+                b.checked_sub(1).and_then(|i| self.elements.get(i)),
+            );
+            let same_kind = match kinds {
+                (Some(Element::Line { .. }), Some(Element::Line { .. })) => true,
+                (Some(Element::Line { .. }), _) | (_, Some(Element::Line { .. })) => false,
+                (Some(_), Some(_)) => true,
+                _ => false,
+            };
+            if a == b || !same_kind {
+                return Err(format!(
+                    "`equal` pair [{a}, {b}] must name two different elements (1 to {}): two \
+                     lines, or two circles or arcs.",
+                    self.elements.len()
+                ));
+            }
+            self.equal.push((a.saturating_sub(1), b.saturating_sub(1)));
+        }
+        Ok(self)
     }
 
     /// The `ProfileValidationType` flags `Profile.End` gets: closed, and nested loops allowed
@@ -303,8 +340,8 @@ fn check_point(p: Point, what: &str) -> Result<(), String> {
     check_number(p.y, what)
 }
 
-/// Check the elements; the joints of their chains and the number of loops.
-fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
+/// Check the elements; the joints of their chains and each element's loop number.
+fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, Vec<usize>), String> {
     if elements.is_empty() {
         return Err("`elements` is empty: give lines, arcs or circles.".to_owned());
     }
@@ -320,7 +357,7 @@ fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
             Element::Line { start, end } => {
                 check_point(start, &what)?;
                 check_point(end, &what)?;
-                if start.distance(end) <= TOLERANCE_M {
+                if start.distance_to(end) <= TOLERANCE_M {
                     return Err(format!("{what} has no length."));
                 }
             }
@@ -328,7 +365,7 @@ fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
                 for p in [centre, start, end] {
                     check_point(p, &what)?;
                 }
-                let (r1, r2) = (centre.distance(start), centre.distance(end));
+                let (r1, r2) = (centre.distance_to(start), centre.distance_to(end));
                 if r1 <= TOLERANCE_M || r2 <= TOLERANCE_M {
                     return Err(format!("{what} has a zero radius."));
                 }
@@ -338,7 +375,7 @@ fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
                          the centre)."
                     ));
                 }
-                if start.distance(end) <= TOLERANCE_M {
+                if start.distance_to(end) <= TOLERANCE_M {
                     return Err(format!("{what} starts where it ends; use a circle."));
                 }
             }
@@ -364,7 +401,7 @@ fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
         let meeting: Vec<&(usize, Point, i64)> = ends
             .iter()
             .enumerate()
-            .filter(|(j, other)| *j != i && other.1.distance(p) <= TOLERANCE_M)
+            .filter(|(j, other)| *j != i && other.1.distance_to(p) <= TOLERANCE_M)
             .map(|(_, other)| other)
             .collect();
         let element = elements.get(at).map_or("element", Element::word);
@@ -403,10 +440,19 @@ fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, usize), String> {
             }
         }
     }
-    let mut roots: Vec<usize> = (0..elements.len()).map(|e| find(&mut parent, e)).collect();
-    roots.sort_unstable();
-    roots.dedup();
-    Ok((joints, roots.len()))
+    let roots: Vec<usize> = (0..elements.len()).map(|e| find(&mut parent, e)).collect();
+    let mut seen: Vec<usize> = Vec::new();
+    let loop_of = roots
+        .iter()
+        .map(|r| match seen.iter().position(|s| s == r) {
+            Some(at) => at,
+            None => {
+                seen.push(*r);
+                seen.len().saturating_sub(1)
+            }
+        })
+        .collect();
+    Ok((joints, loop_of))
 }
 
 fn find(parent: &mut [usize], mut e: usize) -> usize {
@@ -504,8 +550,8 @@ pub struct SketchDone {
     pub plane_name: Option<String>,
     /// How many elements were added.
     pub elements: usize,
-    /// How many key-point relations were added.
-    pub joints: usize,
+    /// The relations and dimensions added or refused.
+    pub constraints: super::constraints::ConstraintReport,
     /// Whether an axis of revolution was set.
     pub axis: bool,
     /// The validation flags passed to `Profile.End`.
