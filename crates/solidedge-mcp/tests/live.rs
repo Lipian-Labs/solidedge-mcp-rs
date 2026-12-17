@@ -236,6 +236,13 @@ mod support {
         ) -> Result<solidedge_mcp::backend::ViewImage, BackendError> {
             Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
         }
+
+        fn drawing(
+            &self,
+            _: &solidedge_mcp::backend::DrawingSpec,
+        ) -> Result<solidedge_mcp::backend::DrawingDone, BackendError> {
+            Err(BackendError::Unsupported { what: "modeling in this stand-in".into() })
+        }
     }
 
     pub(crate) fn doc(name: &str, kind: DocumentKind, active: bool, path: &str) -> DocumentInfo {

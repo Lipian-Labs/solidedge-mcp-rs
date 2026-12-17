@@ -48,9 +48,11 @@
 //! `_`, not starting with a digit), at most [`MAX_ARGUMENTS`] positional arguments are passed (in
 //! the reversed order `DISPPARAMS` wants), then `GetIDsOfNames` and `Invoke` run with
 //! `DISPATCH_PROPERTYGET`, `DISPATCH_METHOD` or `DISPATCH_PROPERTYPUT` (with the named argument
-//! `DISPID_PROPERTYPUT`). Named arguments are not offered. A put whose value is an object is
-//! refused ([`AutomationError::ObjectPutRefused`]): it would need `DISPATCH_PROPERTYPUTREF`, which
-//! is left out until a tool needs it. The locale is `LOCALE_USER_DEFAULT`.
+//! `DISPID_PROPERTYPUT`). Named arguments are not offered. A put whose value is one
+//! object goes as `DISPATCH_PROPERTYPUT` too: Solid Edge takes it and refuses
+//! `DISPATCH_PROPERTYPUTREF` (measured on Solid Edge 2026), which is not offered. A put of an
+//! array holding objects is refused ([`AutomationError::ObjectPutRefused`]). The locale is
+//! `LOCALE_USER_DEFAULT`.
 //!
 //! # Values
 //!

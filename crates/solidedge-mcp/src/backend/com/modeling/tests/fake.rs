@@ -16,7 +16,7 @@ use crate::backend::com::Automation;
 
 /// What a member answers.
 #[derive(Clone)]
-pub(super) enum Answer {
+pub(in crate::backend::com) enum Answer {
     /// A plain value.
     Val(Value),
     /// A new object with this scripted name.
@@ -26,7 +26,7 @@ pub(super) enum Answer {
 }
 
 /// A member Solid Edge does not know.
-pub(super) fn missing() -> AutomationError {
+pub(in crate::backend::com) fn missing() -> AutomationError {
     AutomationError::MemberNotFound {
         member: "x".to_owned(),
         access: Access::Get,
@@ -35,7 +35,7 @@ pub(super) fn missing() -> AutomationError {
 }
 
 /// Solid Edge refused the member with an exception.
-pub(super) fn refused() -> AutomationError {
+pub(in crate::backend::com) fn refused() -> AutomationError {
     AutomationError::Exception {
         member: "x".to_owned(),
         source: None,
@@ -46,12 +46,12 @@ pub(super) fn refused() -> AutomationError {
 }
 
 /// Solid Edge did not answer in time.
-pub(super) fn timeout() -> AutomationError {
+pub(in crate::backend::com) fn timeout() -> AutomationError {
     AutomationError::Timeout { member: "x".to_owned(), waited: Duration::from_millis(250) }
 }
 
 /// Solid Edge went away.
-pub(super) fn disconnected() -> AutomationError {
+pub(in crate::backend::com) fn disconnected() -> AutomationError {
     AutomationError::Disconnected { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
 }
 
@@ -63,7 +63,7 @@ struct Effect {
 }
 
 #[derive(Default)]
-pub(super) struct Fake {
+pub(in crate::backend::com) struct Fake {
     answers: Mutex<HashMap<(String, String), Answer>>,
     refused_puts: Vec<(String, String)>,
     effects: Vec<Effect>,
@@ -77,53 +77,63 @@ fn key(object: &str, member: &str) -> (String, String) {
 }
 
 impl Fake {
-    pub(super) fn set(&mut self, object: &str, member: &str, answer: Answer) {
+    pub(in crate::backend::com) fn set(&mut self, object: &str, member: &str, answer: Answer) {
         self.answers.get_mut().unwrap().insert(key(object, member), answer);
     }
 
-    pub(super) fn val(&mut self, object: &str, member: &str, value: Value) {
+    pub(in crate::backend::com) fn val(&mut self, object: &str, member: &str, value: Value) {
         self.set(object, member, Answer::Val(value));
     }
 
-    pub(super) fn obj(&mut self, object: &str, member: &str, name: &str) {
+    pub(in crate::backend::com) fn obj(&mut self, object: &str, member: &str, name: &str) {
         self.set(object, member, Answer::Obj(name.to_owned()));
     }
 
-    pub(super) fn fail(&mut self, object: &str, member: &str, error: fn() -> AutomationError) {
+    pub(in crate::backend::com) fn fail(
+        &mut self,
+        object: &str,
+        member: &str,
+        error: fn() -> AutomationError,
+    ) {
         self.set(object, member, Answer::Fail(error));
     }
 
-    pub(super) fn unset(&mut self, object: &str, member: &str) {
+    pub(in crate::backend::com) fn unset(&mut self, object: &str, member: &str) {
         self.answers.get_mut().unwrap().remove(&key(object, member));
     }
 
     /// A put of `member` on `object` is refused with an exception.
-    pub(super) fn refuse_put(&mut self, object: &str, member: &str) {
+    pub(in crate::backend::com) fn refuse_put(&mut self, object: &str, member: &str) {
         self.refused_puts.push(key(object, member));
     }
 
     /// See [`Effect`].
-    pub(super) fn effect(&mut self, on: (&str, &str), then: (&str, &str), value: Value) {
+    pub(in crate::backend::com) fn effect(
+        &mut self,
+        on: (&str, &str),
+        then: (&str, &str),
+        value: Value,
+    ) {
         self.effects.push(Effect { on: key(on.0, on.1), then: key(then.0, then.1), value });
     }
 
     /// Drop every effect a put or call on `object` has.
-    pub(super) fn no_effects_on(&mut self, object: &str) {
+    pub(in crate::backend::com) fn no_effects_on(&mut self, object: &str) {
         self.effects.retain(|e| e.on.0 != object);
     }
 
     /// The scripted names of the live objects, sorted.
-    pub(super) fn live_names(&self) -> Vec<String> {
+    pub(in crate::backend::com) fn live_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.live.lock().unwrap().values().cloned().collect();
         names.sort();
         names
     }
 
-    pub(super) fn log(&self) -> Vec<String> {
+    pub(in crate::backend::com) fn log(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 
-    pub(super) fn clear_log(&self) {
+    pub(in crate::backend::com) fn clear_log(&self) {
         self.log.lock().unwrap().clear();
     }
 

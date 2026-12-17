@@ -211,4 +211,4 @@ mod sketch;
 mod variable;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

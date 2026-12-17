@@ -662,9 +662,10 @@ fn objects_round_trip_as_handles() {
     assert_eq!(first.unwrap(), Value::Int(1));
     // Nothing (a null object) both ways.
     assert_eq!(session.call(Target::Root, "Echo", &[Value::Nothing]).unwrap(), Value::Nothing);
-    // A put of an object is refused before the worker sees it.
+    // A put of one object reaches the server, which has no property to put here; an array that
+    // holds objects is refused before the worker sees it.
     let err = session.put(Target::Root, "Id", &[], Value::Object(child)).unwrap_err();
-    assert!(matches!(err, AutomationError::ObjectPutRefused { .. }), "{err:?}");
+    assert!(matches!(err, AutomationError::MemberNotFound { access: Access::Put, .. }), "{err:?}");
     let err =
         session.put(Target::Root, "Id", &[], Value::Array(vec![Value::Object(child)])).unwrap_err();
     assert!(matches!(err, AutomationError::ObjectPutRefused { .. }), "{err:?}");

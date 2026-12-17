@@ -17,7 +17,7 @@ use super::properties::item;
 use super::{Act, Automation, BackendError, Object, Reader};
 use crate::backend::view::{
     IMAGE_HEIGHT, IMAGE_WIDTH, MAX_IMAGE_BYTES, NamedView, TempImage, ViewImage, ViewSpec,
-    process_folder,
+    picture_folder,
 };
 
 /// The isometric view's name in `NamedViews`.
@@ -60,7 +60,7 @@ pub(super) fn show<A: Automation>(
             what: format!("a window showing {} (it has none that answers)", spec.document),
         });
     };
-    let image = picture(reader, view, spec.view, process_folder());
+    let image = picture(reader, view, spec.view, picture_folder());
     reader.release(view);
     image
 }
@@ -95,7 +95,7 @@ fn picture<A: Automation>(
 }
 
 /// `error` with every mention of the temporary `path` (Solid Edge may quote it) replaced.
-fn hide(error: BackendError, path: &str) -> BackendError {
+pub(super) fn hide(error: BackendError, path: &str) -> BackendError {
     let clean = |text: String| text.replace(path, "(a temporary file)");
     match error {
         BackendError::NotRunning { detail } => BackendError::NotRunning { detail: clean(detail) },

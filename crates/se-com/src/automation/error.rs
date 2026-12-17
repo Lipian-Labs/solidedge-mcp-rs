@@ -256,8 +256,7 @@ pub enum AutomationError {
         /// The cap.
         limit: usize,
     },
-    /// A put whose value is (or contains) an object. That would need `DISPATCH_PROPERTYPUTREF`,
-    /// which the backend does not use.
+    /// A put whose value is an array holding objects. A single object can be put.
     ObjectPutRefused {
         /// The member name.
         member: String,
@@ -394,10 +393,9 @@ impl fmt::Display for AutomationError {
             Self::TooManyArguments { given, limit } => {
                 write!(f, "{given} arguments passed, at most {limit} are allowed")
             }
-            Self::ObjectPutRefused { member } => write!(
-                f,
-                "{member}: putting an object value is not supported (it would need DISPATCH_PROPERTYPUTREF)"
-            ),
+            Self::ObjectPutRefused { member } => {
+                write!(f, "{member}: putting an array that holds objects is not supported")
+            }
             Self::WorkerGone => f.write_str("the COM worker thread is gone"),
             Self::Com { hresult, context, .. } => {
                 write!(f, "COM call failed: {context} (HRESULT {hresult:#010X})")

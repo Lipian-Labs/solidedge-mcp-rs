@@ -206,6 +206,13 @@ impl Backend for StandIn {
         s.views.push(*spec);
         Ok(ViewImage { png: picture(), width: 1280, height: 960 })
     }
+
+    fn drawing(
+        &self,
+        _: &solidedge_mcp::backend::DrawingSpec,
+    ) -> Result<solidedge_mcp::backend::DrawingDone, BackendError> {
+        unsupported("drawings")
+    }
 }
 
 /// A stand-in whose registry already holds doc-1 and doc-2, sketch-1 (doc-1, with an axis)
