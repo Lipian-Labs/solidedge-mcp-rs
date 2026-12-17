@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!--
+  The Windows Installer package for solidedge-mcp: one package, two scopes (single package
+  authoring). Built by installer/build.ps1, which passes every $(var.*) below; read
+  installer/README.md before changing anything here.
+
+  - Per user (the default, no administrator rights): ALLUSERS=2 MSIINSTALLPERUSER=1. Windows
+    Installer then resolves ProgramFiles64Folder to %LOCALAPPDATA%\Programs, writes the
+    Add/Remove Programs entry under HKCU and the PATH entry into the user environment.
+  - Per machine (administrator): ALLUSERS=2 MSIINSTALLPERUSER="" (or ALLUSERS=1).
+    ProgramFiles64Folder is %ProgramFiles%; the entry goes under HKLM and the PATH entry into the
+    system environment.
+  - No custom action runs code. The only custom actions are the property and directory setters
+    the dialog set and the downgrade rule need (types 19, 35 and 51); build.ps1 fails the build
+    otherwise.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <!--
+    UpgradeCode: generated once for this product. It must NEVER change: Windows Installer finds the
+    installed copy to upgrade by it, so a new value would install side by side with the old one.
+    ProductCode: derived by build.ps1 from the UpgradeCode and the version (a name-based UUID), so
+    the same version always has the same ProductCode: reinstalling it is a repair, and a different
+    build of an installed version is refused (1638) instead of being installed twice.
+  -->
+  <Package
+    Name="solidedge-mcp"
+    Manufacturer="The solidedge-mcp-rs contributors"
+    Version="$(var.ProductVersion)"
+    ProductCode="$(var.ProductCode)"
+    UpgradeCode="4052C8D8-F462-4F60-9295-BF80076DFFBB"
+    Scope="perUserOrMachine"
+    InstallerVersion="500"
+    Language="1033"
+    Compressed="yes">
+    <SummaryInformation
+      Description="solidedge-mcp $(var.ProductVersion): MCP server (stdio) for Siemens Solid Edge"
+      Manufacturer="The solidedge-mcp-rs contributors" />
+
+    <!-- A newer package replaces an older one in place; an older one is refused. -->
+    <MajorUpgrade
+      AllowSameVersionUpgrades="no"
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed. Uninstall it first if you want this older version." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Add/Remove Programs. Publisher is the Manufacturer above. -->
+    <Property Id="ARPHELPLINK" Value="https://github.com/Lipian-Labs/solidedge-mcp-rs#readme" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Lipian-Labs/solidedge-mcp-rs" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Lipian-Labs/solidedge-mcp-rs/releases" />
+    <Property Id="ARPCOMMENTS" Value="MCP server (stdio) for Siemens Solid Edge. Not affiliated with Siemens." />
+
+    <!--
+      ADD_TO_PATH=0 on the command line leaves the PATH feature out of a first install (it raises
+      the feature's level above INSTALLLEVEL). ADDLOCAL / REMOVE=AddToPath do the same the standard
+      way. An upgrade keeps the feature state the installed version had.
+    -->
+    <Property Id="ADD_TO_PATH" Value="1" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="solidedge-mcp" />
+    </StandardDirectory>
+
+    <Feature
+      Id="Main"
+      Title="solidedge-mcp"
+      Description="The solidedge-mcp server, its licences and a readme."
+      Level="1"
+      Display="expand"
+      AllowAbsent="no"
+      AllowAdvertise="no"
+      ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="ProductFiles" />
+
+      <Feature
+        Id="AddToPath"
+        Title="Add to PATH"
+        Description="Adds the install folder to PATH: the user PATH for a per-user install, the system PATH for a per-machine install. Uninstall removes exactly that entry."
+        Level="1"
+        AllowAdvertise="no">
+        <Level Value="2" Condition="ADD_TO_PATH = &quot;0&quot;" />
+        <ComponentGroupRef Id="PathEntry" />
+      </Feature>
+    </Feature>
+
+    <!-- The dialog set: installer/ui.wxs. -->
+    <UIRef Id="SolidEdgeMcpUI" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.ObjDir)\License.rtf" />
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ProductFiles" Directory="INSTALLFOLDER">
+      <Component Id="ServerExe" Bitness="always64">
+        <File Id="ServerExe" Source="$(var.BinDir)\solidedge-mcp.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseMit" Bitness="always64">
+        <File Id="LicenseMit" Source="$(var.RepoRoot)\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseApache" Bitness="always64">
+        <File Id="LicenseApache" Source="$(var.RepoRoot)\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+      <Component Id="Readme" Bitness="always64">
+        <File Id="Readme" Name="README.txt" Source="$(var.ObjDir)\README.txt" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <!--
+      One component per scope. The Environment table writes the user environment for a name
+      without '*' and the system environment for a name with it, whatever the install context,
+      so each component is conditioned on the context Windows Installer settled on: it resets
+      ALLUSERS to "" for a per-user install and to 1 for a per-machine install. Part="last" with
+      Action="set" appends ";[INSTALLFOLDER]" on install and removes exactly that part on
+      uninstall. The key path is the install folder (CreateFolder), so no registry value is needed.
+      These GUIDs are fixed for the same reason as the UpgradeCode.
+    -->
+    <ComponentGroup Id="PathEntry" Directory="INSTALLFOLDER">
+      <Component Id="PathUser" Guid="0AF4996C-951E-459A-8955-F8A9AED4ACA4" Condition="NOT ALLUSERS" Bitness="always64">
+        <CreateFolder />
+        <Environment Id="PathUser" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
+      </Component>
+      <Component Id="PathSystem" Guid="E5E7B9BF-D60A-4491-BF6A-4672959A5F2D" Condition="ALLUSERS = 1" Bitness="always64">
+        <CreateFolder />
+        <Environment Id="PathSystem" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
