@@ -117,12 +117,37 @@ const BACKUP_PREFIX: &str = ".se-mcp-backup";
 /// Staging folders left behind by an install that crashed are removed first: only folders named
 /// like this function's own staging folders, directly in `home`, older than
 /// [`STALE_STAGING_AGE`] and whose lock no running install holds.
+///
+/// Installs into the same home are serialised: the whole call (stale-staging cleanup included)
+/// runs holding an exclusive lock on `home\`[`INSTALL_LOCK`] ([`std::fs::File::lock`]), so two
+/// overlapping installs never both see a part as absent and both move it in; the second waits
+/// and then finds the part present. When the lock cannot be taken, every source fails with
+/// [`SdkError::HomeLock`]. The lock file stays in the home, except when this call created the
+/// home and placed nothing, in which case the home is removed again.
 #[must_use]
 pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions) -> InstallReport {
-    remove_stale_staging(home, STALE_STAGING_AGE);
+    let classified: Vec<Result<(SourceKind, Option<PathBuf>), SdkError>> =
+        sources.iter().map(|source| classify(source)).collect();
+    // Lock only when something may be written: refused sources never create the home.
+    let installable = classified.iter().any(|c| match c {
+        Ok((SourceKind::Unknown { .. }, _)) | Err(_) => false,
+        Ok((_, folder)) => folder.as_deref().is_none_or(|f| refuse_overlap(f, home).is_ok()),
+    });
+    let created_home = fs::symlink_metadata(home).is_err();
+    // An existing home is locked even with nothing to install, for the stale-staging cleanup.
+    let lock = if installable || home.is_dir() {
+        match lock_home(home) {
+            Ok(lock) => Some(lock),
+            Err((path, err)) => return locked_out(sources, classified, &path, &err),
+        }
+    } else {
+        None
+    };
+    if lock.is_some() {
+        remove_stale_staging(home, STALE_STAGING_AGE);
+    }
     let mut report = InstallReport::default();
-    for source in sources {
-        let classified = classify(source);
+    for (source, classified) in sources.iter().zip(classified) {
         let kind = match &classified {
             Ok((kind, _)) => kind.clone(),
             Err(err) => SourceKind::Unknown { reason: err.to_string() },
@@ -142,7 +167,67 @@ pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions
         }
         report.sources.push(entry);
     }
+    if let Some(lock) = lock {
+        // A home this call created and left holding nothing but the lock file goes again.
+        let placed = report.sources.iter().any(|s| !s.placed.is_empty());
+        let only_lock = fs::read_dir(home).is_ok_and(|entries| {
+            entries.flatten().all(|e| e.file_name().to_string_lossy() == INSTALL_LOCK)
+        });
+        drop(lock);
+        if created_home && !placed && only_lock {
+            let _ = fs::remove_file(home.join(INSTALL_LOCK));
+            let _ = fs::remove_dir(home);
+        }
+    }
     report
+}
+
+/// The lock file in an SDK home that serialises [`install_sources`] calls on that home. It stays
+/// in the home (deleting it could let two installs lock different files); the reserved `.se-mcp-`
+/// prefix keeps it from colliding with a part.
+pub const INSTALL_LOCK: &str = ".se-mcp-install.lock";
+
+/// Create `home` if needed and hold its [`INSTALL_LOCK`] exclusively (waiting for another
+/// install of the same home to finish), for the whole install.
+fn lock_home(home: &Path) -> Result<File, (PathBuf, io::Error)> {
+    let path = home.join(INSTALL_LOCK);
+    fs::create_dir_all(home).map_err(|e| (home.to_path_buf(), e))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| (path.clone(), e))?;
+    file.lock().map_err(|e| (path.clone(), e))?;
+    Ok(file)
+}
+
+/// The report when the home could not be locked: every source fails with the same cause.
+fn locked_out(
+    sources: &[PathBuf],
+    classified: Vec<Result<(SourceKind, Option<PathBuf>), SdkError>>,
+    path: &Path,
+    err: &io::Error,
+) -> InstallReport {
+    let sources = sources
+        .iter()
+        .zip(classified)
+        .map(|(source, classified)| SourceReport {
+            source: source.clone(),
+            kind: match classified {
+                Ok((kind, _)) => kind,
+                Err(e) => SourceKind::Unknown { reason: e.to_string() },
+            },
+            placed: Vec::new(),
+            skipped: Vec::new(),
+            error: Some(SdkError::HomeLock {
+                path: path.to_path_buf(),
+                source: io::Error::new(err.kind(), err.to_string()),
+            }),
+        })
+        .collect();
+    InstallReport { sources }
 }
 
 fn install_one(
@@ -646,6 +731,10 @@ fn walk_folder(source: &Path, top_level: bool) -> Result<Vec<FolderEntry>, SdkEr
                 return Err(refuse(&rel, UnsafeReason::InvalidName));
             }
             let kind = item.file_type().map_err(|e| SdkError::io(&item.path(), e))?;
+            // A copied SDK home carries this module's install lock: machinery, not content.
+            if top_level && prefix.is_empty() && kind.is_file() && lossy == INSTALL_LOCK {
+                continue;
+            }
             if kind.is_symlink() {
                 return Err(refuse(&rel, UnsafeReason::Link));
             }

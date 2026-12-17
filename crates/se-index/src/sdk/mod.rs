@@ -52,8 +52,8 @@ pub use decompile::{
     decompile_help_with,
 };
 pub use install::{
-    HomeChoice, HomeReason, InstallOptions, InstallReport, PlacedPart, STALE_STAGING_AGE,
-    SkippedPart, SourceReport, choose_home, choose_home_with, install_sources,
+    HomeChoice, HomeReason, INSTALL_LOCK, InstallOptions, InstallReport, PlacedPart,
+    STALE_STAGING_AGE, SkippedPart, SourceReport, choose_home, choose_home_with, install_sources,
 };
 pub use layout::{
     PartStatus, SampleRoot, SampleRootKind, SdkHome, SdkLocation, SdkPart, SdkSource, SdkStatus,
@@ -253,6 +253,13 @@ pub enum SdkError {
         /// The cause.
         source: io::Error,
     },
+    /// The lock file serialising installs into one SDK home could not be created or locked.
+    HomeLock {
+        /// The lock file (or the home, when it could not be created).
+        path: PathBuf,
+        /// The cause.
+        source: io::Error,
+    },
     /// The help decompiler `hh.exe` is not in the Windows folder.
     HelpToolMissing {
         /// Where it was looked for.
@@ -348,6 +355,9 @@ impl fmt::Display for SdkError {
             Self::CacheLock { path, source } => {
                 write!(f, "cannot lock the help cache with {}: {source}", path.display())
             }
+            Self::HomeLock { path, source } => {
+                write!(f, "cannot lock the SDK home with {}: {source}", path.display())
+            }
             Self::EntryTooLarge { path, entry, size, limit } => write!(
                 f,
                 "{} refused: entry `{entry}` is {size} bytes, over the {limit}-byte cap",
@@ -413,7 +423,7 @@ impl std::error::Error for SdkError {
             Self::Archive { source, .. } => Some(&**source),
             Self::Help { source } => Some(source),
             Self::RestoreFailed { restore, .. } => Some(restore),
-            Self::CacheLock { source, .. } => Some(source),
+            Self::CacheLock { source, .. } | Self::HomeLock { source, .. } => Some(source),
             _ => None,
         }
     }

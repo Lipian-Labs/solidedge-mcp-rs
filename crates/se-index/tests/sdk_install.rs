@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use se_index::sdk::{
-    HomeChoice, HomeReason, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES,
+    HomeChoice, HomeReason, INSTALL_LOCK, InstallOptions, InstallReport, MAX_ARCHIVE_ENTRIES,
     MAX_CENTRAL_DIRECTORY_BYTES, MAX_ENTRY_BYTES, MAX_TOTAL_BYTES, PlacedPart, SdkError,
     SkippedPart, SourceKind, UnsafeReason, choose_home, choose_home_with, identify_source,
     install_sources,
@@ -192,7 +192,8 @@ mod support {
         ]
     }
 
-    /// Every file below `root` as `rel path -> content`, for comparing trees.
+    /// Every file below `root` as `rel path -> content`, for comparing trees. The install lock
+    /// file directly in `root` ([`INSTALL_LOCK`], install machinery, empty) is left out.
     pub(crate) fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];
@@ -207,6 +208,9 @@ mod support {
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
+                if dir == root && rel == INSTALL_LOCK {
+                    continue;
+                }
                 if entry.file_type().unwrap().is_dir() {
                     out.push((format!("{rel}/"), Vec::new()));
                     stack.push(entry.path());
@@ -934,6 +938,7 @@ fn stale_staging_folders_are_removed_and_live_ones_kept() {
     assert_eq!(
         left,
         vec![
+            ".se-mcp-install.lock",
             ".se-mcp-other",
             ".se-mcp-staging-2-2-2",
             ".se-mcp-staging-2-2-2.lock",
@@ -1142,4 +1147,35 @@ fn dotdot_after_a_missing_folder_is_refused_windows() {
     put(&programs, "B/B.sln", "x");
     let linked = std::os::windows::fs::symlink_dir(&programs, dir.join("alias"));
     dotdot_through_a_link_is_refused(linked, &dir, &programs);
+}
+
+#[test]
+fn overlapping_installs_into_one_home_place_a_part_once() {
+    let dir = scratch("overlapping");
+    let archive = write_zip(&dir.join("a.zip"), &sdk_entries());
+    let home = dir.join("home");
+    let start = std::sync::Barrier::new(2);
+    let reports: Vec<InstallReport> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    install_sources(
+                        std::slice::from_ref(&archive),
+                        &home,
+                        InstallOptions::default(),
+                    )
+                })
+            })
+            .collect();
+        workers.into_iter().map(|w| w.join().unwrap()).collect()
+    });
+    let placed: Vec<usize> = reports.iter().map(|r| r.sources[0].placed.len()).collect();
+    let skipped: Vec<usize> = reports.iter().map(|r| r.sources[0].skipped.len()).collect();
+    assert!(reports.iter().all(InstallReport::is_ok));
+    // One install placed the four parts, the other found them there and skipped them.
+    let mut pairs: Vec<(usize, usize)> = placed.into_iter().zip(skipped).collect();
+    pairs.sort_unstable();
+    assert_eq!(pairs, [(0, 4), (4, 0)]);
+    assert!(home.join(INSTALL_LOCK).is_file());
 }
