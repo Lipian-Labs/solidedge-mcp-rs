@@ -12,12 +12,14 @@ function Get-MsiInstaller {
 # Late-bound COM calls through InvokeMember work the same in Windows PowerShell 5.1 and PowerShell 7,
 # including the parameterized properties (StringData, Property, ProductInfo) that the dot syntax
 # handles differently between the two.
+# The leading comma returns a collection object (a StringList, for example) as one object instead
+# of letting PowerShell unroll it into its items.
 function Invoke-ComMethod($Object, [string]$Name, [object[]]$Arguments = @()) {
-    $Object.GetType().InvokeMember($Name, [Reflection.BindingFlags]::InvokeMethod, $null, $Object, $Arguments)
+    , $Object.GetType().InvokeMember($Name, [Reflection.BindingFlags]::InvokeMethod, $null, $Object, $Arguments)
 }
 
 function Get-ComProperty($Object, [string]$Name, [object[]]$Arguments = @()) {
-    $Object.GetType().InvokeMember($Name, [Reflection.BindingFlags]::GetProperty, $null, $Object, $Arguments)
+    , $Object.GetType().InvokeMember($Name, [Reflection.BindingFlags]::GetProperty, $null, $Object, $Arguments)
 }
 
 function Set-ComProperty($Object, [string]$Name, [object[]]$Arguments) {

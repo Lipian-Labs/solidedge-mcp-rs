@@ -6,16 +6,16 @@
   installer/README.md before changing anything here.
 
   - Per user (the default, no administrator rights): ALLUSERS=2 MSIINSTALLPERUSER=1. Windows
-    Installer then resolves ProgramFiles64Folder to %LOCALAPPDATA%\Programs, writes the
-    Add/Remove Programs entry under HKCU and the PATH entry into the user environment.
+    Installer then resolves ProgramFiles64Folder to %LOCALAPPDATA%\Programs, registers the product
+    for the user and writes the PATH entry into the user environment.
   - Per machine (administrator): ALLUSERS=2 MSIINSTALLPERUSER="" (or ALLUSERS=1).
-    ProgramFiles64Folder is %ProgramFiles%; the entry goes under HKLM and the PATH entry into the
-    system environment.
-  - No custom action runs code. The only custom actions are the property and directory setters
-    the dialog set and the downgrade rule need (types 19, 35 and 51); build.ps1 fails the build
-    otherwise.
+    ProgramFiles64Folder is %ProgramFiles%, the product is registered for the machine and the
+    PATH entry goes into the system environment.
+  - No custom action runs code. The only one is the property setter for ARPINSTALLLOCATION
+    (type 51); build.ps1 fails the build on any custom action of a type that runs a DLL, an EXE or
+    a script (anything but 19, 35 and 51).
 -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <!--
     UpgradeCode: generated once for this product. It must NEVER change: Windows Installer finds the
     installed copy to upgrade by it, so a new value would install side by side with the old one.
@@ -49,6 +49,8 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Lipian-Labs/solidedge-mcp-rs" />
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/Lipian-Labs/solidedge-mcp-rs/releases" />
     <Property Id="ARPCOMMENTS" Value="MCP server (stdio) for Siemens Solid Edge. Not affiliated with Siemens." />
+    <!-- The folder in the entry's InstallLocation: a property setter (type 51), runs no code. -->
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
 
     <!--
       ADD_TO_PATH=0 on the command line leaves the PATH feature out of a first install (it raises
@@ -110,15 +112,20 @@
       One component per scope. The Environment table writes the user environment for a name
       without '*' and the system environment for a name with it, whatever the install context,
       so each component is conditioned on the context Windows Installer settled on: it resets
-      ALLUSERS to "" for a per-user install and to 1 for a per-machine install. Part="last" with
-      Action="set" appends ";[INSTALLFOLDER]" on install and removes exactly that part on
-      uninstall. The key path is the install folder (CreateFolder), so no registry value is needed.
-      These GUIDs are fixed for the same reason as the UpgradeCode.
+      ALLUSERS to "" for a per-user install and to 1 for a per-machine install. Action="set" adds
+      the folder on install and removes exactly that part on uninstall.
+      - User PATH: Part="first". Measured: a prepend comes off without a trace, while an append to
+        a value that ends in ';' (common in user PATHs) comes off together with that final ';'.
+        Windows puts the user PATH after the system PATH, so this outranks other user entries only.
+      - System PATH: Part="last", so the folder never comes before the Windows folders. If the
+        system Path ends in ';', uninstall drops that final ';' (installer/README.md).
+      The key path is the install folder (CreateFolder), so no registry value is needed. These
+      GUIDs are fixed for the same reason as the UpgradeCode.
     -->
     <ComponentGroup Id="PathEntry" Directory="INSTALLFOLDER">
       <Component Id="PathUser" Guid="0AF4996C-951E-459A-8955-F8A9AED4ACA4" Condition="NOT ALLUSERS" Bitness="always64">
         <CreateFolder />
-        <Environment Id="PathUser" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="no" Permanent="no" />
+        <Environment Id="PathUser" Name="PATH" Value="[INSTALLFOLDER]" Part="first" Action="set" System="no" Permanent="no" />
       </Component>
       <Component Id="PathSystem" Guid="E5E7B9BF-D60A-4491-BF6A-4672959A5F2D" Condition="ALLUSERS = 1" Bitness="always64">
         <CreateFolder />
