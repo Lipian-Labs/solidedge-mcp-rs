@@ -125,8 +125,9 @@ const BACKUP_PREFIX: &str = ".se-mcp-backup";
 /// Installs into the same home are serialised: the whole call (stale-staging cleanup included)
 /// runs holding an exclusive lock on `home\`[`INSTALL_LOCK`] ([`std::fs::File::lock`]), so two
 /// overlapping installs never both see a part as absent and both move it in; the second waits
-/// and then finds the part present. When the lock cannot be taken, every source fails with
-/// [`SdkError::HomeLock`] (and so does the report, [`InstallReport::home_error`]). The home and
+/// and then finds the part present. When the lock cannot be taken, the report carries the cause
+/// ([`InstallReport::home_error`], [`SdkError::HomeLock`]) and every source fails with
+/// [`SdkError::HomeUnavailable`]. The home and
 /// its lock file stay once created, also when nothing was placed (an empty home may remain):
 /// removing it could make an install that created the same home a moment later fail.
 #[must_use]
@@ -150,7 +151,7 @@ pub fn install_sources(sources: &[PathBuf], home: &Path, options: InstallOptions
     let lock = if installable || home.is_dir() {
         match lock_home(home) {
             Ok(lock) => Some(lock),
-            Err((path, err)) => return locked_out(sources, classified, &path, &err),
+            Err((path, err)) => return locked_out(sources, classified, &path, err),
         }
     } else {
         None
@@ -206,12 +207,13 @@ fn lock_home(home: &Path) -> Result<File, (PathBuf, io::Error)> {
     Ok(file)
 }
 
-/// The report when the home could not be locked: every source fails with the same cause.
+/// The report when the home could not be locked: the report carries the cause once
+/// ([`SdkError::HomeLock`]); every source fails with [`SdkError::HomeUnavailable`].
 fn locked_out(
     sources: &[PathBuf],
     classified: Vec<Result<(SourceKind, Option<PathBuf>), SdkError>>,
     path: &Path,
-    err: &io::Error,
+    err: io::Error,
 ) -> InstallReport {
     let sources = sources
         .iter()
@@ -224,16 +226,10 @@ fn locked_out(
             },
             placed: Vec::new(),
             skipped: Vec::new(),
-            error: Some(SdkError::HomeLock {
-                path: path.to_path_buf(),
-                source: io::Error::new(err.kind(), err.to_string()),
-            }),
+            error: Some(SdkError::HomeUnavailable { path: path.to_path_buf() }),
         })
         .collect();
-    let home_error = Some(SdkError::HomeLock {
-        path: path.to_path_buf(),
-        source: io::Error::new(err.kind(), err.to_string()),
-    });
+    let home_error = Some(SdkError::HomeLock { path: path.to_path_buf(), source: err });
     InstallReport { sources, home_error }
 }
 

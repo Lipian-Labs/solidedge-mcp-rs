@@ -254,11 +254,18 @@ pub enum SdkError {
         source: io::Error,
     },
     /// The lock file serialising installs into one SDK home could not be created or locked.
+    /// Carried once, by [`InstallReport::home_error`], with the original cause.
     HomeLock {
         /// The lock file (or the home, when it could not be created).
         path: PathBuf,
         /// The cause.
         source: io::Error,
+    },
+    /// A source was not installed because its SDK home could not be locked; the cause is in
+    /// [`InstallReport::home_error`] (an I/O error cannot be copied into every source).
+    HomeUnavailable {
+        /// The lock file (or the home, when it could not be created).
+        path: PathBuf,
     },
     /// The help decompiler `hh.exe` is not in the Windows folder.
     HelpToolMissing {
@@ -361,6 +368,9 @@ impl fmt::Display for SdkError {
             }
             Self::HomeLock { path, source } => {
                 write!(f, "cannot lock the SDK home with {}: {source}", path.display())
+            }
+            Self::HomeUnavailable { path } => {
+                write!(f, "not installed: the SDK home could not be locked with {}", path.display())
             }
             Self::EntryTooLarge { path, entry, size, limit } => write!(
                 f,

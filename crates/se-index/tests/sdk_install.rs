@@ -1249,8 +1249,23 @@ fn a_home_that_cannot_be_locked_fails_the_report() {
     assert!(report.sources.is_empty());
     assert!(matches!(report.home_error, Some(SdkError::HomeLock { .. })), "{report:?}");
     assert!(!report.is_ok());
+    // The cause is the original operating-system error, not a re-made copy: opening a folder
+    // as a file is "access denied" (Windows error 5).
+    let cause = std::error::Error::source(report.home_error.as_ref().unwrap())
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .unwrap();
+    assert_eq!(cause.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(cause.raw_os_error(), Some(5));
     let archive = write_zip(&dir.join("a.zip"), &sdk_entries());
     let report = install_sources(&[archive], &home, InstallOptions::default());
-    assert!(matches!(report.sources[0].error, Some(SdkError::HomeLock { .. })));
+    assert!(matches!(report.home_error, Some(SdkError::HomeLock { .. })), "{report:?}");
+    let lock = home.join(INSTALL_LOCK);
+    assert!(
+        matches!(&report.sources[0].error, Some(SdkError::HomeUnavailable { path }) if *path == lock)
+    );
+    assert_eq!(
+        report.sources[0].error.as_ref().unwrap().to_string(),
+        format!("not installed: the SDK home could not be locked with {}", lock.display())
+    );
     assert!(!report.is_ok());
 }
