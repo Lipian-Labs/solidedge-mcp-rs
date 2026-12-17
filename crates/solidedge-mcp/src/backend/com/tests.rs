@@ -156,6 +156,8 @@ fn solid_edge(docs: &[Doc], active: Option<usize>) -> Fake {
         fake.set("docs", &format!("Item({})", i.wrapping_add(1)), Answer::Obj(id.clone()));
         fake.set(&id, "Name", Answer::Val(Value::Str((*name).to_owned())));
         fake.set(&id, "FullName", Answer::Val(Value::Str((*full).to_owned())));
+        let folder = full.rsplit_once('\\').map_or("", |(folder, _)| folder);
+        fake.set(&id, "Path", Answer::Val(Value::Str(folder.to_owned())));
         fake.set(&id, "Type", Answer::Val(Value::Int(*kind)));
         fake.set(&id, "Dirty", Answer::Val(Value::Bool(*dirty)));
         fake.set(&id, "ReadOnly", Answer::Val(Value::Bool(*read_only)));
@@ -295,7 +297,9 @@ fn documents_are_listed_with_the_active_one_and_cut_at_the_limit() {
 
 #[test]
 fn the_active_document_is_told_by_name_when_paths_are_empty() {
-    let docs: [Doc; 2] = [("Draft1", "", 2, true, false), ("Part1", "", 1, false, false)];
+    // Never saved: `FullName` is the title, `Path` is empty.
+    let docs: [Doc; 2] =
+        [("Draft1", "Draft1", 2, true, false), ("Part1", "Part1", 1, false, false)];
     let fake = solid_edge(&docs, Some(1));
     let (list, _, _) =
         with_reader(&fake, |r| read_documents(r, ListOptions { limit: 10, with_paths: true }));

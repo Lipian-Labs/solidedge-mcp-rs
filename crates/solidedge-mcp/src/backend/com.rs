@@ -21,7 +21,7 @@
 //! that is refused as a property (`MemberNotFound` or `BadArgumentCount`) as a method; which
 //! one worked is remembered ([`ComBackend::item_access`]). Application: `Name`, `Version`,
 //! `Visible`, `ActiveDocument`, `ActiveDocumentType`, `Documents`. Documents: `Count`, `Item`.
-//! Document: `Name`, `FullName`, `Type`, `Dirty`, `ReadOnly`.
+//! Document: `Name`, `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -415,6 +415,10 @@ impl<'a, A: Automation> Reader<'a, A> {
         let kind = self.integer(target, "Type", "Document.Type")?.map(DocumentKind::from_raw);
         let modified = self.boolean(target, "Dirty", "Document.Dirty")?;
         let read_only = self.boolean(target, "ReadOnly", "Document.ReadOnly")?;
+        // A document never saved answers `FullName` with its title (measured) and `Path` with
+        // an empty string: shown as "never saved", not as a path.
+        let folder = self.string(target, "Path", "Document.Path")?;
+        let full = if folder.as_deref() == Some("") { Some(String::new()) } else { full };
         Ok(DocumentInfo { name, kind, modified, read_only, active: None, full_path: full })
     }
 }
