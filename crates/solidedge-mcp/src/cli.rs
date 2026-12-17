@@ -487,18 +487,16 @@ fn run_sdk_install<O: Write, E: Write>(
     writable: Option<&dyn Fn(&Path) -> bool>,
 ) -> u8 {
     let target = match paths::named_sdk(args.sdk.as_deref(), env) {
-        Some((path, _)) => InstallTarget::Explicit {
-            home: sdk::explicit_home(&path),
-            label: explicit_label(args.sdk.as_deref()),
-        },
+        Some((path, _)) => sdk::explicit_target(&path, explicit_label(args.sdk.as_deref())),
         None => {
-            let fallback = match paths::user_sdk_home(env) {
-                Ok(path) => path,
-                Err(err) => return fail(console, &err.to_string()),
-            };
             let root = paths::sdk_install_root(args.install.as_deref(), env, true);
-            InstallTarget::Chosen(sdk::choose(root.as_deref(), &fallback, writable))
+            let fallback = paths::user_sdk_home(env).ok();
+            sdk::choose(root.as_deref(), fallback.as_deref(), writable).map(InstallTarget::Chosen)
         }
+    };
+    let target = match target {
+        Ok(target) => target,
+        Err(message) => return fail(console, &message),
     };
     console.err(&format!(
         "checking and unpacking {} source(s) into {}",

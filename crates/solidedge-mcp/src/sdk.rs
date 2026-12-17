@@ -228,18 +228,67 @@ pub fn explicit_home(path: &Path) -> PathBuf {
     SdkHome::inspect(path).home
 }
 
+/// The install target a named path (`--sdk` or `SE_MCP_SDK`, called `label`) gives. Installing
+/// needs a folder: a path naming a file (such as the help file, which `index build` and
+/// `sdk status` accept) is refused, because the install would go into the file's folder and
+/// could replace a help file there that later builds do not use.
+///
+/// # Errors
+///
+/// A message for the user when `path` is a file.
+pub fn explicit_target(path: &Path, label: &'static str) -> Result<InstallTarget, String> {
+    if path.is_file() {
+        return Err(format!(
+            "{label} names the file {}, but installing needs the SDK folder: name the folder the \
+             SDK goes into{}",
+            path.display(),
+            if label == "--sdk" {
+                String::new()
+            } else {
+                format!(", or unset {label} to use the installation's SDK folder")
+            }
+        ));
+    }
+    Ok(InstallTarget::Explicit { home: explicit_home(path), label })
+}
+
 /// Pick the home: `<install root>\SDK` when writable, else `user_fallback`. `writable` replaces
-/// the real writability probe (for tests).
-#[must_use]
+/// the real writability probe (for tests). The per-user folder is needed only when the
+/// installation's cannot be used, so an unknown one (`None`) is an error only then.
+///
+/// # Errors
+///
+/// A message for the user when the installation's SDK folder cannot be used and no per-user
+/// folder is known.
 pub fn choose(
     install_root: Option<&Path>,
-    user_fallback: &Path,
+    user_fallback: Option<&Path>,
     writable: Option<&dyn Fn(&Path) -> bool>,
-) -> HomeChoice {
-    match writable {
-        Some(writable) => choose_home_with(install_root, user_fallback, writable),
-        None => choose_home(install_root, user_fallback),
+) -> Result<HomeChoice, String> {
+    let fallback = user_fallback.unwrap_or_else(|| Path::new(""));
+    let choice = match writable {
+        Some(writable) => choose_home_with(install_root, fallback, writable),
+        None => choose_home(install_root, fallback),
+    };
+    let in_install =
+        matches!(choice.reason, HomeReason::InstallSdkWritable | HomeReason::InstallRootWritable);
+    if !in_install && user_fallback.is_none() {
+        let why = match &choice.reason {
+            HomeReason::InstallNotWritable { tested } => {
+                format!("{} is not writable", tested.display())
+            }
+            HomeReason::InstallSdkOccupied { path } => {
+                format!("{} exists but is not a folder", path.display())
+            }
+            _ => "no Solid Edge installation was found".to_owned(),
+        };
+        return Err(format!(
+            "The SDK cannot go into the installation ({why}), and the per-user folder is unknown \
+             because LOCALAPPDATA is not set. Name a folder with --sdk (or SE_MCP_SDK), or run \
+             with LOCALAPPDATA set."
+        ));
     }
+    Ok(choice)
 }
 
 fn kind_words(kind: &SourceKind) -> String {
@@ -345,7 +394,9 @@ pub fn report_lines(report: &InstallReport, replace_hint: &str) -> Vec<String> {
     let failed = report.sources.iter().filter(|s| s.error.is_some()).count();
     if failed > 0 {
         lines.push(format!(
-            "{failed} of {} sources failed; the SDK home keeps what it had for them.",
+            "{failed} of {} sources failed. Parts already placed remain, including those from \
+             the other sources; fix the failed sources and run the install again to retry them \
+             (parts already there are skipped).",
             report.sources.len()
         ));
     }

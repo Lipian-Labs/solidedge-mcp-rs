@@ -444,7 +444,15 @@ fn install_places_skips_replaces_and_refuses() {
         ran.out
     );
     assert!(ran.out.contains("is not a Solid Edge SDK source"), "{}", ran.out);
-    assert!(ran.out.contains("1 of 2 sources failed;"), "{}", ran.out);
+    assert!(
+        ran.out.contains(
+            "\n1 of 2 sources failed. Parts already placed remain, including those from the \
+             other sources; fix the failed sources and run the install again to retry them \
+             (parts already there are skipped).\n"
+        ),
+        "{}",
+        ran.out
+    );
 }
 
 #[test]
@@ -635,5 +643,72 @@ fn the_per_user_sdk_is_found_after_the_readme_only_installation_folder() {
         )),
         "{}",
         ran.out
+    );
+}
+
+#[test]
+fn install_needs_a_folder_not_a_file() {
+    let p = Place::new("sdk-install-file-target");
+    let zip = common::sdk_archive(&p.dir.join("one.zip"));
+    let chm = p.dir.join("elsewhere").join("sesdk.chm");
+    common::put(&p.dir.join("elsewhere"), "sesdk.chm", &common::fake_chm());
+    let ran = run_in(&["sdk", "install", s(&zip), "--sdk", s(&chm)], &p.vars(), hooks());
+    assert_eq!(ran.code, 1);
+    assert!(ran.out.is_empty(), "{}", ran.out);
+    assert_eq!(
+        ran.err,
+        format!(
+            "solidedge-mcp: --sdk names the file {}, but installing needs the SDK folder: name \
+             the folder the SDK goes into\n",
+            chm.display()
+        )
+    );
+    let mut vars = p.vars();
+    vars.push(("SE_MCP_SDK", chm.as_path()));
+    let ran = run_in(&["sdk", "install", s(&zip)], &vars, hooks());
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.err.contains(", or unset SE_MCP_SDK to use the installation's SDK folder"),
+        "{}",
+        ran.err
+    );
+    // Nothing was written next to the named file.
+    assert!(!p.dir.join("elsewhere").join("API_Samples").exists());
+    // The same setting stays valid for status and build.
+    let ran = run_in(&["sdk", "status"], &vars, hooks());
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(ran.out.contains("Found the SDK help file: "), "{}", ran.out);
+}
+
+#[test]
+fn install_into_a_writable_installation_needs_no_data_folder() {
+    let p = Place::new("sdk-install-no-data");
+    let zip = common::sdk_archive(&p.dir.join("one.zip"));
+    let writable = |_: &Path| true;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&writable) };
+    // No LOCALAPPDATA at all.
+    let ran = run_in(&["sdk", "install", s(&zip), "--install", s(&p.root)], &[], hooks);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.starts_with(&format!(
+            "SDK home: {} (the installation's SDK folder, created now)\n",
+            p.sdk().display()
+        )),
+        "{}",
+        ran.out
+    );
+    // Not writable: the per-user folder is needed and unknown, so that is the error.
+    let not_writable = |_: &Path| false;
+    let hooks = Hooks { decompile: &fixture_decompiler, writable: Some(&not_writable) };
+    let ran = run_in(&["sdk", "install", s(&zip), "--install", s(&p.root)], &[], hooks);
+    assert_eq!(ran.code, 1);
+    assert_eq!(
+        ran.err,
+        format!(
+            "solidedge-mcp: The SDK cannot go into the installation ({} is not writable), and \
+             the per-user folder is unknown because LOCALAPPDATA is not set. Name a folder with \
+             --sdk (or SE_MCP_SDK), or run with LOCALAPPDATA set.\n",
+            p.sdk().display()
+        )
     );
 }

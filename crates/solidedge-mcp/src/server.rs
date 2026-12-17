@@ -785,18 +785,13 @@ fn install_for_tool(
     sources: &[PathBuf],
     replace: bool,
 ) -> Result<sdk::InstallOutcome, String> {
-    let target = match (&settings.explicit, &settings.user_home) {
-        (Some(path), _) => {
-            InstallTarget::Explicit { home: sdk::explicit_home(path), label: paths::SDK_ENV }
-        }
-        (None, Some(user_home)) => {
-            InstallTarget::Chosen(sdk::choose(settings.install_root.as_deref(), user_home, None))
-        }
-        (None, None) => {
-            return Err("No folder is known for the SDK: neither SE_MCP_SDK nor the per-user \
-                        data folder (LOCALAPPDATA) is set for the server."
-                .to_owned());
-        }
+    let target = match &settings.explicit {
+        Some(path) => sdk::explicit_target(path, paths::SDK_ENV)?,
+        None => InstallTarget::Chosen(sdk::choose(
+            settings.install_root.as_deref(),
+            settings.user_home.as_deref(),
+            None,
+        )?),
     };
     Ok(sdk::install(sources, &target, replace, "`replace: true`"))
 }

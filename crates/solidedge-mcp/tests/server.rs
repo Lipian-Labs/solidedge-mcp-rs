@@ -788,3 +788,46 @@ async fn sdk_status_uses_the_same_lookup_rule() {
     );
     client.cancel().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_install_tool_refuses_a_file_valued_sdk_setting() {
+    let dir = scratch("srv-install-file");
+    common::put(&dir, "sesdk.chm", &common::fake_chm());
+    let chm = dir.join("sesdk.chm");
+    let settings = SdkSettings { explicit: Some(chm.clone()), ..SdkSettings::default() };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let result = call(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(
+        text_of(&result),
+        format!(
+            "SE_MCP_SDK names the file {}, but installing needs the SDK folder: name the folder \
+             the SDK goes into, or unset SE_MCP_SDK to use the installation's SDK folder",
+            chm.display()
+        )
+    );
+    assert!(!dir.join("API_Samples").exists());
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_install_tool_needs_no_data_folder_for_a_writable_installation() {
+    let dir = scratch("srv-install-no-data");
+    let install = dir.join("install");
+    std::fs::create_dir_all(install.join("Program")).unwrap();
+    let settings =
+        SdkSettings { explicit: None, install_root: Some(install.clone()), user_home: None };
+    let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
+    let zip = common::sdk_archive(&dir.join("one.zip"));
+    let text = ok(&client, "se_sdk_install", json!({"sources": [zip.to_str().unwrap()]})).await;
+    assert!(
+        text.starts_with(&format!(
+            "SDK home: {} (the installation's SDK folder, created now)\n",
+            install.join("SDK").display()
+        )),
+        "{text}"
+    );
+    assert!(install.join("SDK").join("sesdk.chm").is_file());
+    client.cancel().await.unwrap();
+}
