@@ -34,6 +34,8 @@ pub const MAX_INFO_UNITS: usize = 4096;
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
 /// `MEMBERID_NIL`: asks `GetDocumentation` about the type itself.
 const MEMBERID_NIL: i32 = -1;
+/// What the errors of [`type_name`] name as the member.
+pub(crate) const TYPE_INFORMATION: &str = "type information";
 
 /// `HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)`: the server process is gone.
 pub(crate) const RPC_SERVER_UNAVAILABLE: HRESULT = HRESULT(0x8007_06BA_u32 as i32);
@@ -88,8 +90,8 @@ pub(crate) enum Liveness {
     Busy,
     /// It failed with a server-gone `HRESULT` ([`is_disconnect`]) or with `E_NOINTERFACE`: the
     /// object is gone (and, on the root, the server). `GetTypeInfoCount` is part of every
-    /// `IDispatch`, so a live object has no reason to answer `E_NOINTERFACE`; a dead proxy does,
-    /// at times (see [`is_gone_candidate`]).
+    /// `IDispatch`, so a live object has no reason to answer `E_NOINTERFACE`; a cut-off proxy may
+    /// (see [`is_gone_candidate`]).
     Gone,
     /// It failed any other way.
     Failed,
@@ -117,20 +119,17 @@ pub(crate) fn probe(object: &IDispatch) -> Liveness {
     }
 }
 
-/// Whether `error`, from `GetIDsOfNames` or `Invoke` on an object handle, may mean that the
+/// Whether `error`, from a member call or [`type_name`] on an object handle, may mean that the
 /// handle's object is gone although it is not a server-gone `HRESULT`: a plain `E_NOINTERFACE`.
 ///
-/// Measured with real proxies (`a_cut_off_proxy_can_answer_e_nointerface_and_is_object_gone_either_way`
-/// and its notes in the crate README): a call through a proxy whose object was disconnected
-/// usually fails with `RPC_E_DISCONNECTED`, but when the server's process marshals other
-/// interfaces meanwhile, a call sometimes fails with `E_NOINTERFACE` instead (about 1 in 15 in a
-/// loaded test process, none without that activity, and never on a proxy that was not cut off).
-/// A following call on the same proxy mostly fails with `RPC_E_DISCONNECTED`, sometimes with
-/// `E_NOINTERFACE` again. A healthy object can also return `E_NOINTERFACE` from one of its
-/// members, and nothing in the error tells the two apart, so this is only a candidate: the worker
-/// asks the handle itself with [`probe`], and only [`Liveness::Gone`] treats it as gone. A member's `E_NOINTERFACE` inside an
-/// exception (`scode`) is the server answering and never a candidate, and neither is the
-/// `E_NOINTERFACE` of the result conversion, which means the result is no automation object.
+/// A call through a proxy whose object was cut off with `CoDisconnectObject` mostly fails with
+/// `RPC_E_DISCONNECTED`, but not always: in the run recorded on the pull request of issue #39 it
+/// answered `E_NOINTERFACE` 31 times in 400. A healthy object can also return `E_NOINTERFACE`
+/// from one of its members, and nothing in the error tells the two apart, so this is only a
+/// candidate: the worker probes the handle itself with [`probe`], and only [`Liveness::Gone`]
+/// treats it as gone. A member's `E_NOINTERFACE` inside an exception (`scode`) is the server
+/// answering and never a candidate, and neither is the `E_NOINTERFACE` of the result conversion,
+/// which means the result is no automation object.
 pub(crate) fn is_gone_candidate(error: &AutomationError) -> bool {
     matches!(error, AutomationError::Com { hresult, .. } if *hresult == E_NOINTERFACE.0)
 }
@@ -340,12 +339,12 @@ pub(crate) fn type_name(disp: &IDispatch) -> Result<Option<String>, AutomationEr
     let fail = |e: windows::core::Error| {
         if is_disconnect(e.code()) {
             AutomationError::Disconnected {
-                member: "type information".to_owned(),
+                member: TYPE_INFORMATION.to_owned(),
                 hresult: e.code().0,
             }
         } else if is_server_busy(e.code()) {
             AutomationError::ServerBusy {
-                member: "type information".to_owned(),
+                member: TYPE_INFORMATION.to_owned(),
                 waited: filter::waited(),
                 hresult: e.code().0,
             }
@@ -463,5 +462,21 @@ mod tests {
         ] {
             assert_eq!(map(hr).hresult(), Some(hr.0), "{hr:?}");
         }
+    }
+
+    #[test]
+    fn only_a_plain_e_nointerface_is_a_gone_candidate() {
+        let map = |hr: HRESULT| map_hresult(hr.into(), "M", Access::Get, 0, None, "x");
+        assert!(is_gone_candidate(&map(E_NOINTERFACE)));
+        assert!(!is_gone_candidate(&map(windows::Win32::Foundation::E_FAIL)));
+        assert!(!is_gone_candidate(&map(RPC_E_DISCONNECTED)));
+        let exception = AutomationError::Exception {
+            member: "M".to_owned(),
+            source: None,
+            description: None,
+            code: 0,
+            scode: E_NOINTERFACE.0,
+        };
+        assert!(!is_gone_candidate(&exception));
     }
 }

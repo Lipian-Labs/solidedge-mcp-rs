@@ -55,17 +55,17 @@
 //! the result of a call on a handle follows the same rule, but releases nothing: the object that
 //! went away was a result without a handle yet, and the target answered the call.
 //!
-//! A proxy whose object was disconnected does not always answer a server-gone code: measured
-//! with real proxies, a call sometimes fails with `E_NOINTERFACE` instead (when the server's
-//! process marshaled other interfaces meanwhile), and so, at times, does a following call on the
-//! same proxy. A healthy object may return `E_NOINTERFACE` from a member too, and
-//! nothing in the error tells the two apart, so on a handle (never on the root, and never for the
-//! result conversion's `E_NOINTERFACE`, which means "not an automation object") the worker asks
-//! the handle itself once more with the same probe: only a server-gone answer (or
-//! `E_NOINTERFACE` again, which `GetTypeInfoCount` of a live object has no reason to give) goes
-//! on as above, with the call's `E_NOINTERFACE` as the code; any other answer, busy included,
-//! returns the plain [`AutomationError::Com`] and releases nothing, so a live handle is never
-//! dropped.
+//! A proxy whose object was cut off does not always answer a server-gone code: in the run
+//! recorded on the pull request of issue #39, a call through one cut-off proxy answered
+//! `E_NOINTERFACE` 31 times in 400 and `RPC_E_DISCONNECTED` the other 369. A healthy object may
+//! return `E_NOINTERFACE` from a member too, and nothing in the error tells the two apart. So on
+//! a handle a plain `E_NOINTERFACE` from a member call or from `type_name` is only a candidate
+//! (`confirm_gone`): the worker probes the handle itself once with the same call. A server-gone
+//! answer, or `E_NOINTERFACE` again (which `GetTypeInfoCount` of a live object has no reason to
+//! give), goes on as above with the call's `E_NOINTERFACE` as the code; any other answer, busy
+//! included, returns the plain [`AutomationError::Com`] and releases nothing, so a live handle is
+//! never dropped. The root never takes this path, and neither does the result conversion's
+//! `E_NOINTERFACE`, which means "not an automation object".
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -186,6 +186,29 @@ fn handle_of(target: Target) -> Option<Handle> {
     match target {
         Target::Root => None,
         Target::Object(handle) => Some(handle),
+    }
+}
+
+/// Confirms an `E_NOINTERFACE` candidate ([`invoke::is_gone_candidate`]) from a request on an
+/// object handle: `handle` is that handle's object, `None` for a request on the root, which never
+/// takes this path. Probes the handle once; only [`Liveness::Gone`] turns the error into a
+/// [`AutomationError::Disconnected`] naming `member`, for [`Worker::watch`] to decide on. Any
+/// other answer, busy included, keeps the original error, so a live handle is never released.
+fn confirm_gone<T>(
+    handle: Option<&IDispatch>,
+    member: &str,
+    result: Result<T, AutomationError>,
+) -> Result<T, AutomationError> {
+    match (handle, result) {
+        (Some(object), Err(error)) if invoke::is_gone_candidate(&error) => {
+            match (invoke::probe(object), error.hresult()) {
+                (Liveness::Gone, Some(hresult)) => {
+                    Err(AutomationError::Disconnected { member: member.to_owned(), hresult })
+                }
+                _ => Err(error),
+            }
+        }
+        (_, result) => result,
     }
 }
 
@@ -392,7 +415,8 @@ impl Worker {
         }
     }
 
-    /// Drops every handle and the root: their server is gone. The next request attaches again.
+    /// Drops every handle and the root: their server is gone, or no longer answers. Only an attach
+    /// or the next request on the root attaches again.
     fn disconnect(&mut self) {
         self.table.new_epoch();
         self.root = None;
@@ -423,9 +447,9 @@ impl Worker {
     /// A server-gone `HRESULT` from a request on an object handle: it may mean only that one
     /// object went away. Probes the root once ([`invoke::probe`]), inside this request (its
     /// deadline and the message filter's call scope apply). When the root answers, or refuses as
-    /// busy, releases `gone` (when given) and keeps everything else: [`AutomationError::ObjectGone`].
-    /// When the root is gone, fails any other way, or there is none: a full disconnect, with the
-    /// original error.
+    /// busy, releases `gone` (when given) and keeps everything else:
+    /// [`AutomationError::ObjectGone`]. When the root is gone, fails any other way, or there is
+    /// none: a full disconnect, with the original error.
     ///
     /// A busy refusal counts as alive: only a running server's message filter refuses, so the
     /// server is there. Treating it as a disconnect would drop every live handle on a merely busy
@@ -483,19 +507,8 @@ impl Worker {
         let sent = args.len().saturating_add(usize::from(value.is_some()));
         let outcome = invoke::dispid(&disp, name, access, sent)
             .and_then(|id| invoke::invoke(&disp, id, name, access, built, value));
-        // A dead proxy can answer `E_NOINTERFACE` instead of a server-gone code: on a handle, ask
-        // the handle itself once; only a server-gone answer makes it a disconnect candidate.
-        let outcome = match outcome {
-            Err(error) if handle_of(target).is_some() && invoke::is_gone_candidate(&error) => {
-                Err(match (invoke::probe(&disp), error.hresult()) {
-                    (Liveness::Gone, Some(hresult)) => {
-                        AutomationError::Disconnected { member: name.to_owned(), hresult }
-                    }
-                    _ => error,
-                })
-            }
-            other => other,
-        };
+        // A dead proxy can answer `E_NOINTERFACE` instead of a server-gone code.
+        let outcome = confirm_gone(handle_of(target).map(|_| &disp), name, outcome);
         drop(disp);
         // On a handle, the handle itself reported its object gone.
         let result = self.watch(target, handle_of(target), outcome)?;
@@ -971,12 +984,16 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`AutomationError::StaleHandle`], [`AutomationError::Disconnected`], the worker errors, or
+    /// [`AutomationError::StaleHandle`], [`AutomationError::Disconnected`],
+    /// [`AutomationError::ObjectGone`] on a handle whose object went away, the worker errors, or
     /// [`AutomationError::Com`] when the type information fails.
     pub fn type_name(&self, target: Target) -> Result<Option<String>, AutomationError> {
         self.submit("type_name", move |worker, _| {
             let disp = worker.target(target)?;
             let name = invoke::type_name(&disp);
+            // The same `E_NOINTERFACE` rule as a member call on a handle.
+            let object = handle_of(target).map(|_| &disp);
+            let name = confirm_gone(object, invoke::TYPE_INFORMATION, name);
             drop(disp);
             worker.watch(target, handle_of(target), name)
         })

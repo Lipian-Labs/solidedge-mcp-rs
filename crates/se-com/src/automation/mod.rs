@@ -25,7 +25,13 @@
 //! same request (`IDispatch::GetTypeInfoCount`, a real round trip that changes nothing): if the
 //! root answers, or refuses as busy (only a live server refuses), only that handle is released
 //! and the call fails with [`AutomationError::ObjectGone`], keeping the root, every other handle
-//! and the epoch; otherwise it is the full disconnect above, with the original error. A busy
+//! and the epoch; otherwise it is the full disconnect above, with the original error. A
+//! disconnect noticed while converting the result of a call on a handle follows the same rule
+//! but releases no handle: the object that went away was the result, and the target answered.
+//! Because a cut-off proxy sometimes answers a plain `E_NOINTERFACE` instead of a server-gone
+//! code, an `E_NOINTERFACE` from a member call or `type_name` on a handle is only a candidate:
+//! the worker probes the handle itself, and only a gone answer goes on to the root probe; a live
+//! or busy handle keeps its handle and the call fails with [`AutomationError::Com`]. A busy
 //! probe counts as alive because the other choice would drop every live handle on a merely busy
 //! server, while releasing the one handle that already reported its object gone can never leave a
 //! handle naming a wrong object. `worker.rs` has the details.
