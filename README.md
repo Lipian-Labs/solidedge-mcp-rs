@@ -9,7 +9,7 @@ Not affiliated with or endorsed by Siemens. See [Disclaimer](#disclaimer).
 
 ## Status
 
-Early. Phase 1 works: `index build` builds the API index from your installation and `serve` answers five read-only lookup tools over MCP. Driving a running Solid Edge (phase 2 onwards) is not there yet. The plan, the decisions and the phases are in [`docs/plan.md`](docs/plan.md).
+Early. Phase 1 works: `index build` builds the API index from your installation (and the optional SDK, which it finds and unpacks by itself) and `serve` answers five read-only lookup tools plus two SDK tools over MCP. Driving a running Solid Edge (phase 2 onwards) is not there yet. The plan, the decisions and the phases are in [`docs/plan.md`](docs/plan.md).
 
 ## Architecture
 
@@ -35,9 +35,9 @@ Nothing Siemens-owned is in this repository or built from it here: the index is 
   - `<Solid Edge install>\SDK\API_Samples\`
   - `<Solid Edge install>\SDK\Advanced\`
   - `<Solid Edge install>\SDK\Sample_Programs\` (the sample-programs archive extracted here)
-- **Lookup order for the SDK:** `--sdk <path>` or `SE_MCP_SDK` (a folder in the layout above, wherever you downloaded or extracted it, or an already extracted help folder), else `<Solid Edge install>\SDK`, else none. With none, every lookup tool still works from the signatures and says that remarks, examples and guides are unavailable and how to add them.
-- **Missing parts are reported, not fatal.** Each part (help file, API samples, sample programs) is detected on its own; `index build` and `index stats` list which parts were found and, for a missing one, say to place it under `<Solid Edge install>\SDK` as above, so every machine looks the same.
-- **Planned (issue #14):** a command `solidedge-mcp sdk install <archive or folder>...` and a matching MCP tool will take the downloaded archives (or extracted folders) you point at, check that they look like the SDK or the sample programs, and extract them into the layout above, falling back to a per-user folder with a clear message when the installation folder is not writable. You can set the SDK up by hand, with the command, or by telling your AI client where the downloads are.
+- **Lookup order for the SDK:** `--sdk <path>` or `SE_MCP_SDK` (a folder in the layout above, wherever you downloaded or extracted it, a folder holding such an `SDK` folder, the help file itself, or an already extracted help folder), else `<Solid Edge install>\SDK`, else the per-user SDK folder `%LOCALAPPDATA%\solidedge-mcp-rs\SDK` (used when the installation folder is not writable), else none. An `--sdk` or `SE_MCP_SDK` path that does not exist is an error, never a silent fallback. With no SDK, every lookup tool still works from the signatures and says that remarks, examples and guides are unavailable and how to add them.
+- **Missing parts are reported, not fatal.** Each part (help file, API samples, advanced material, sample programs) is detected on its own; `sdk status`, `index build` and `index stats` list which parts were found and used and, for a missing one, where it belongs in the SDK home, so every machine looks the same.
+- **Setting it up:** `solidedge-mcp sdk install <archive or folder>...` (and the `se_sdk_install` MCP tool) takes the downloaded archives (or extracted folders, or the help file) you point at, checks that they look like the SDK or the sample programs, and extracts them into the layout above, falling back to the per-user folder with a clear message when the installation folder is not writable. It never downloads anything. You can also set the SDK up by hand.
 - The index goes to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` by default; `SE_MCP_INDEX` overrides it.
 
 For contributors: the normal test suite needs no Siemens files. The real-data tests are `#[ignore]` and use Solid Edge and/or an SDK copy through `SE_MCP_INSTALL` and `SE_MCP_SDK` (or `sdk/` at the workspace root, which git ignores). CI refuses any tracked file that could carry Siemens-owned material (`scripts/check-no-siemens.sh`); tests use hand-written synthetic fixtures.
@@ -57,7 +57,15 @@ solidedge-mcp index build
 solidedge-mcp index stats
 ```
 
-`index build` finds the installation through `--install <folder>`, `SE_MCP_INSTALL` or the registry, reads every type library in its `Program` folder (a library that fails to read is reported and skipped) and writes the index to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` (`--index <file>` or `SE_MCP_INDEX` to change it). A failed build leaves the previous index in place. To add remarks, examples, guides and samples, pass an already extracted SDK help folder with `--sdk <folder>` (or `SE_MCP_SDK`): the folder holding the `.html` pages and the `.hhc` contents file, or a folder whose `chm_extract` child holds them; `API_Samples\Samples` next to it is read too. Finding the SDK under the installation and extracting its compiled help file are planned (issue #14). Without help every tool still works and says what is missing. `--idl <folder>` builds from IDL files instead of type libraries, on any platform; it is a developer option for tests.
+`index build` finds the installation through `--install <folder>`, `SE_MCP_INSTALL` or the registry, reads every type library in its `Program` folder (a library that fails to read is reported and skipped) and writes the index to `%LOCALAPPDATA%\solidedge-mcp-rs\index.db` (`--index <file>` or `SE_MCP_INDEX` to change it). A failed build leaves the previous index in place. `--idl <folder>` builds from IDL files instead of type libraries; it is a developer option for tests.
+
+The SDK is optional. It adds remarks, examples, the programmer's guide, the API samples and the sample programs to the signatures; without it every tool still works and says what is missing. To add it, download the SDK and the sample programs from Siemens (two zip archives; a login is needed) and either:
+
+- run `solidedge-mcp sdk install <SDK archive> <sample-programs archive>`: it checks both and unpacks them into `<Solid Edge install>\SDK`. That folder is under Program Files, so without administrator rights the command uses the per-user folder `%LOCALAPPDATA%\solidedge-mcp-rs\SDK` instead and says so; run it from an elevated prompt to use the conventional place. `--sdk <home>` picks another home, `--replace` replaces parts already there;
+- extract them into the layout above by hand, or anywhere and point `--sdk` / `SE_MCP_SDK` at it;
+- or tell your AI client where the downloads are: the `se_sdk_install` tool does the same as the command, but only when the server runs with `SE_MCP_MODE=engineer` (or `full`); in the default `readonly` mode the tool is not offered.
+
+`solidedge-mcp sdk status` shows where the SDK is, which parts are there and what to do next. Then run `solidedge-mcp index build` again: it finds the SDK by itself. The first build decompiles the SDK's compiled help file with the `hh.exe` that ships with Windows into a cache next to the index (`%LOCALAPPDATA%\solidedge-mcp-rs\help-cache`, or `SE_MCP_HELP_CACHE`), which takes about a minute and a half; later builds reuse the cache and take under twenty seconds. If decompiling fails, the index is still built, without help pages, and the report says why and what to do.
 
 Then let your MCP client start the server over stdio. A generic client configuration (the path is a placeholder):
 
@@ -72,7 +80,9 @@ Then let your MCP client start the server over stdio. A generic client configura
 }
 ```
 
-The server starts even before the index exists; the tools then answer with the command that builds it, and pick the index up as soon as it is built, without a restart. The tools are read-only, take case-insensitive names and answer in compact text, paged with `offset` when long:
+To let the client set the SDK up for you, add `"env": {"SE_MCP_MODE": "engineer"}` to that entry; without it the server runs in `readonly` mode.
+
+The server starts even before the index exists; the tools then answer with the command that builds it, and pick the index up as soon as it is built, without a restart. The lookup tools are read-only, take case-insensitive names and answer in compact text, paged with `offset` when long:
 
 | Tool | What it returns |
 |---|---|
@@ -80,7 +90,9 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_api_type` | One interface or class: kind, library, twin names, description, then its properties, methods and events with signatures |
 | `se_api_member` | One method, property or event: signature, dispatch id, parameters, return type, description, and remarks and examples when help was added |
 | `se_api_enum` | One enumeration with its values, or the constants matching a name or number |
-| `se_api_guide` | The programmer's guide contents, a topic's text, or a sample program (needs the SDK help) |
+| `se_api_guide` | The programmer's guide contents, a topic's text, or a sample or sample-program file (needs the SDK) |
+| `se_sdk_status` | Where the SDK is, which of its parts are there and what to do next (read-only) |
+| `se_sdk_install` | Sets the SDK up from downloads the user names by absolute path; only in `engineer` or `full` mode. Afterwards run `solidedge-mcp index build` |
 
 ## Building
 
