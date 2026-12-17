@@ -5,7 +5,7 @@
 //! `se_view` shows a document the modeling tools created from a named view, fits the model in
 //! the window and saves the window as a PNG picture. Solid Edge only saves to a file, so the
 //! picture goes through [`TempImage`]: a file name that did not exist before, in a folder of
-//! this process under the system's temporary folder, read back with a size cap and a PNG
+//! its own under the system's temporary folder, read back with a size cap and a PNG
 //! signature check, and deleted with its folder when the guard is dropped, on every path. The
 //! path never comes from the client and never appears in a result or an error text.
 
@@ -86,10 +86,15 @@ pub struct ViewImage {
 /// The counter that keeps file names of one process apart.
 static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
 
-/// The folder of this process under the system's temporary folder.
+/// The counter that keeps the picture folders of one process apart.
+static NEXT_FOLDER: AtomicU64 = AtomicU64::new(0);
+
+/// A folder for one picture under the system's temporary folder. Each call answers another
+/// one, so a picture deleted with its folder never takes the folder of another picture away.
 #[must_use]
-pub(crate) fn process_folder() -> PathBuf {
-    std::env::temp_dir().join(format!("solidedge-mcp-view-{}", std::process::id()))
+pub(crate) fn picture_folder() -> PathBuf {
+    let number = NEXT_FOLDER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("solidedge-mcp-view-{}-{number}", std::process::id()))
 }
 
 /// A failure of the temporary file, without its path.
@@ -106,7 +111,7 @@ pub(crate) struct TempImage {
 }
 
 impl TempImage {
-    /// A new file name in `dir` ([`process_folder`] in use), created when missing. Nothing is
+    /// A new file name in `dir` ([`picture_folder`] in use), created when missing. Nothing is
     /// written to the file.
     pub(crate) fn in_folder(dir: PathBuf) -> Result<Self, BackendError> {
         fs::create_dir_all(&dir)
@@ -212,11 +217,12 @@ mod tests {
     }
 
     #[test]
-    fn the_process_folder_is_under_the_temporary_folder() {
-        let dir = process_folder();
+    fn every_picture_gets_its_own_folder_under_the_temporary_folder() {
+        let dir = picture_folder();
         assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
         let name = dir.file_name().unwrap().to_str().unwrap().to_owned();
-        assert!(name.ends_with(&std::process::id().to_string()), "{name}");
+        assert!(name.contains(&std::process::id().to_string()), "{name}");
+        assert_ne!(dir, picture_folder());
     }
 
     #[test]
