@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: Release
+
+# A tag v<major>.<minor>.<patch> pushed on a commit of main builds the Windows installer and creates
+# a DRAFT GitHub release with the .msi and its .sha256 attached; the owner reads it and publishes it
+# by hand. The tag's version must equal the [workspace.package] version in Cargo.toml, which is the
+# only place the version lives (docs/plan.md, "Release and packaging").
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, so the tagged commit can be looked for on main.
+          fetch-depth: 0
+      - name: The tag is v<version> on a commit of main, and matches Cargo.toml
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error title=Bad tag::$TAG is not v<major>.<minor>.<patch>."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Not on main::$TAG points at $GITHUB_SHA, which is not on main. Releases are tagged on main only."
+            exit 1
+          fi
+          cargo_version="$(awk '
+            /^\[workspace\.package\]/ { inside = 1; next }
+            /^\[/ { inside = 0 }
+            inside && /^[[:space:]]*version[[:space:]]*=/ { sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit }
+          ' Cargo.toml)"
+          if [ "$cargo_version" != "$version" ]; then
+            echo "::error title=Version mismatch::$TAG says $version, Cargo.toml says '$cargo_version'."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version from $GITHUB_SHA (on main)." >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and validate the installer
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      # No build cache: a release is built from scratch.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build, validate and checksum (installer/build.ps1)
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1
+      - name: Check the file names carry the tag's version
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          $msi = "target/installer/solidedge-mcp-$env:VERSION-x64.msi"
+          if (-not (Test-Path -LiteralPath $msi) -or -not (Test-Path -LiteralPath "$msi.sha256")) {
+            Write-Error "$msi or its .sha256 is missing"
+            exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-msi
+          path: |
+            target/installer/*.msi
+            target/installer/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create the draft release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # To create the release and upload its files.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-msi
+          path: dist
+      - name: Verify the checksum and create the draft release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          msi="solidedge-mcp-$VERSION-x64.msi"
+          sha256sum -c "$msi.sha256"
+          gh release create "$TAG" "$msi" "$msi.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "solidedge-mcp $VERSION" \
+            --notes "Windows installer for solidedge-mcp $VERSION (x64). Not code-signed yet: SmartScreen warns when it is opened. SHA-256: $(cut -d' ' -f1 "$msi.sha256"). Changes: see CHANGELOG.md; install and silent command lines: installer/README.md."
+          echo "Draft release $TAG created with $msi and $msi.sha256." >> "$GITHUB_STEP_SUMMARY"
