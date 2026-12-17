@@ -3,8 +3,8 @@
 //! `readonly` (the default) reads only; `engineer` may also write, within the limits each tool
 //! sets; `full` adds modeling. Any other value fails closed to `readonly`.
 //!
-//! The value is compared after trimming and ignoring ASCII case, so `Engineer` is `engineer`;
-//! anything else, including an empty value, is `readonly`, and [`Mode::parse`] says so with a
+//! The value is compared after trimming and ignoring ASCII case, so `Engineer` is `engineer`; an
+//! empty value counts as unset. Anything else is `readonly`, and [`Mode::parse`] says so with a
 //! warning the caller can show on stderr.
 
 use std::ffi::OsStr;
@@ -35,6 +35,10 @@ impl Mode {
             return (Self::ReadOnly, None);
         };
         let text = raw.to_str().map(str::trim);
+        if text == Some("") {
+            // Set but empty counts as unset, as for every other variable.
+            return (Self::ReadOnly, None);
+        }
         match text.map(str::to_ascii_lowercase).as_deref() {
             Some("readonly") => (Self::ReadOnly, None),
             Some("engineer") => (Self::Engineer, None),
@@ -83,14 +87,15 @@ mod tests {
 
     #[test]
     fn mode_table() {
-        let cases: [(Option<&str>, Mode, bool); 12] = [
+        let cases: [(Option<&str>, Mode, bool); 13] = [
             (None, Mode::ReadOnly, false),
             (Some("readonly"), Mode::ReadOnly, false),
             (Some("engineer"), Mode::Engineer, false),
             (Some("full"), Mode::Full, false),
             (Some(" Engineer "), Mode::Engineer, false),
             (Some("FULL"), Mode::Full, false),
-            (Some(""), Mode::ReadOnly, true),
+            (Some(""), Mode::ReadOnly, false),
+            (Some("  "), Mode::ReadOnly, false),
             (Some("admin"), Mode::ReadOnly, true),
             (Some("read-only"), Mode::ReadOnly, true),
             (Some("engineer,full"), Mode::ReadOnly, true),
