@@ -103,7 +103,8 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 4] = ["se_part_new", "se_sketch", "se_extrude", "se_revolve"];
+pub const MODELING_TOOLS: [&str; 5] =
+    ["se_part_new", "se_sketch", "se_extrude", "se_revolve", "se_view"];
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
 /// maximum.
@@ -1400,6 +1401,34 @@ impl SolidEdgeServer {
             })
             .await;
         live_result(answer)
+    }
+
+    /// Show a document se_part_new created from a named view ("iso" by default, "dimetric",
+    /// "trimetric", "top", "front" or "right"), fit the model in its window, and return a
+    /// short text and a PNG picture of the window to look at the part. Changes what the window
+    /// shows, never the model. `full` mode only.
+    #[tool(annotations(
+        title = "Show a picture of a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_view(
+        &self,
+        Parameters(args): Parameters<live::view::ViewArgs>,
+    ) -> CallToolResult {
+        let spec = match live::view::prepare_view(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        match self.run_live(move |b| b.view(&spec)).await {
+            (Ok(image), _) => CallToolResult::success(vec![
+                ContentBlock::text(live::view::view_text(&spec, &image)),
+                ContentBlock::image(live::view::png_base64(&image.png), "image/png"),
+            ]),
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
     }
 }
 

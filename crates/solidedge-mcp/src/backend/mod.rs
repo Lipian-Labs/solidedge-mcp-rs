@@ -34,6 +34,7 @@ pub mod occurrences;
 pub mod properties;
 pub mod selection;
 pub mod variables;
+pub mod view;
 pub use document_ref::DocumentRef;
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
@@ -52,6 +53,7 @@ pub use properties::{
 };
 pub use selection::{SelectedItem, Selection, reads_selection, type_word};
 pub use variables::{FilterScan, VariableInfo, VariableKind, VariableQuery, VariableTable};
+pub use view::{NamedView, ViewImage, ViewSpec};
 
 use crate::paths::Env;
 
@@ -585,6 +587,16 @@ pub trait Backend: Send + Sync + fmt::Debug {
     ///
     /// As [`Backend::sketch`].
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError>;
+
+    /// Show a registered document from the named view of `spec`, fit the model in its window,
+    /// and return the window as a PNG picture. Changes what the window shows, never the model.
+    /// The picture passes through a temporary file that is deleted before this returns.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::Failed`] also when the view or the fit is refused
+    /// or the saved file is missing, too large or not a PNG file.
+    fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError>;
 }
 
 #[cfg(test)]

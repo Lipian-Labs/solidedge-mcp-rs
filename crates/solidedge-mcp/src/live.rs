@@ -477,6 +477,7 @@ pub mod occurrences;
 pub mod properties;
 pub mod selection;
 pub mod variables;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
