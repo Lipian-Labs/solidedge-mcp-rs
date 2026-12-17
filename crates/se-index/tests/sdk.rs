@@ -283,6 +283,69 @@ fn lookup_order() {
     assert_eq!(SdkHome::locate(None, None, None), SdkLocation::NotFound { tried: vec![] });
 }
 
+#[test]
+fn a_readme_page_is_not_taken_for_extracted_help() {
+    let base = scratch("readme-page");
+    // A home with a readme page, samples and the real pages in chm_extract.
+    let home = base.join("home");
+    put(&home, "Readme.html", "<html>invented readme</html>");
+    home_with(&home, &[SdkPart::ApiSamples]);
+    let pages = home.join("chm_extract");
+    put(&pages, "FixtureLib~Widget.html", "<html></html>");
+    assert_eq!(
+        SdkHome::inspect(&home),
+        status(
+            &home,
+            &[
+                (SdkPart::ApiSamples, home.join("API_Samples")),
+                (SdkPart::ExtractedHelp, pages.clone()),
+            ]
+        )
+    );
+    // A readme page next to another part, without chm_extract: no extracted help.
+    let advanced = base.join("advanced");
+    put(&advanced, "Readme.html", "<html>invented readme</html>");
+    home_with(&advanced, &[SdkPart::Advanced]);
+    assert_eq!(
+        SdkHome::inspect(&advanced),
+        status(&advanced, &[(SdkPart::Advanced, advanced.join("Advanced"))])
+    );
+    // Reference pages or a contents file make the home itself extracted help.
+    let reference = base.join("reference");
+    put(&reference, "Readme.html", "<html></html>");
+    put(&reference, "FixtureLib~Widget~Spin.html", "<html></html>");
+    assert!(SdkHome::inspect(&reference).has(SdkPart::ExtractedHelp));
+    let contents = base.join("contents");
+    put(&contents, "Intro.html", "<html></html>");
+    put(&contents, "toc.hhc", "<ul></ul>");
+    assert!(SdkHome::inspect(&contents).has(SdkPart::ExtractedHelp));
+    // A folder of topic pages only, named on purpose, still counts (no contents file needed).
+    let topics = base.join("topics");
+    put(&topics, "Intro.html", "<html></html>");
+    put(&topics, "Getting started.htm", "<html></html>");
+    assert_eq!(
+        SdkHome::inspect(&topics),
+        status(&topics, &[(SdkPart::ExtractedHelp, topics.clone())])
+    );
+}
+
+#[test]
+fn a_readme_only_installation_folder_does_not_hide_the_per_user_sdk() {
+    let base = scratch("readme-install");
+    let install = base.join("install");
+    put(&install.join("SDK"), "Readme.html", "<html>invented readme</html>");
+    let user = base.join("user");
+    home_with(&user, &[SdkPart::ApiSamples]);
+    assert_eq!(
+        SdkHome::locate(None, Some(&install), Some(&user)),
+        SdkLocation::Found { home: user.clone(), source: SdkSource::UserFallback }
+    );
+    assert_eq!(
+        SdkHome::ignored_fallback(&SdkHome::locate(None, Some(&install), Some(&user)), Some(&user)),
+        None
+    );
+}
+
 /// The state of a candidate home in [`lookup_combinations`].
 #[derive(Clone, Copy, Debug)]
 enum Candidate {

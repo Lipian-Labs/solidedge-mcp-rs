@@ -800,3 +800,25 @@ fn a_home_that_cannot_be_locked_is_reported() {
     assert!(ran.out.contains(". Nothing was installed.\n"), "{}", ran.out);
     assert!(!ran.out.contains("Nothing new was placed"), "{}", ran.out);
 }
+
+#[test]
+fn a_readme_page_in_the_sdk_home_does_not_hide_the_extracted_help() {
+    let p = Place::new("sdk-readme-page");
+    let src = sources(&p.dir);
+    fs::create_dir_all(p.sdk().join("chm_extract")).unwrap();
+    fs::write(p.sdk().join("Readme.html"), "<html>invented readme</html>").unwrap();
+    fixture_help_into(&p.sdk().join("chm_extract"));
+    let index = p.dir.join("index.db");
+    let ran = run_in(
+        &["index", "build", "--idl", s(&src.idl), "--index", s(&index), "-q"],
+        &p.vars(),
+        hooks(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    assert!(
+        ran.out.contains("SDK parts used: chm_extract (extracted help pages)\n"),
+        "{}",
+        ran.out
+    );
+    assert!(ran.out.contains("Help pages read: 10 (skipped 0)\n"), "{}", ran.out);
+}

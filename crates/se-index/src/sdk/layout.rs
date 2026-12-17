@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::help::classify_file_name;
+use crate::help::{PageName, classify_file_name};
 
 /// File name of the compiled help file in the SDK home.
 pub(crate) const HELP_FILE: &str = "sesdk.chm";
@@ -311,8 +311,20 @@ impl SdkHome {
     /// `SDK` folder (when it holds no part itself), a path straight to the help file (its folder
     /// is the home), or a folder of already decompiled help pages. Names match case-insensitively.
     /// A path that does not exist comes back with every part missing.
+    ///
+    /// Extracted help is looked for in this order: the home's `chm_extract` folder (help pages
+    /// are enough there); the home itself when it holds a contents (`.hhc`) file or at least one
+    /// reference page (a library, type, member-list or member page by its name); and, only when
+    /// nothing else was found at all, the home itself when it holds any help page, so a folder of
+    /// pages named on purpose works without a contents file. A lone readme-like page next to other
+    /// parts is never taken for the help. [`SdkHome::locate`] does not use that last, lenient rule:
+    /// a folder holding only such a page is not an SDK home.
     #[must_use]
     pub fn inspect(path: &Path) -> SdkStatus {
+        Self::inspect_with(path, true)
+    }
+
+    fn inspect_with(path: &Path, lenient: bool) -> SdkStatus {
         let (home, help_file) = if path.is_file() {
             let is_chm = path
                 .extension()
@@ -336,18 +348,20 @@ impl SdkHome {
                 SdkPart::ApiSamples | SdkPart::Advanced | SdkPart::SamplePrograms => {
                     child(&home, part.file_name(), Kind::Dir)
                 }
-                SdkPart::ExtractedHelp => {
-                    if is_extracted_help(&home) {
-                        Some(home.clone())
-                    } else {
-                        child(&home, EXTRACTED_HELP_DIR, Kind::Dir)
-                            .filter(|dir| is_extracted_help(dir))
-                    }
-                }
+                SdkPart::ExtractedHelp => child(&home, EXTRACTED_HELP_DIR, Kind::Dir)
+                    .filter(|dir| is_extracted_help(dir))
+                    .or_else(|| is_reference_help(&home).then(|| home.clone())),
             }
         };
-        let parts =
+        let mut parts: Vec<PartStatus> =
             SdkPart::ALL.iter().map(|&part| PartStatus { part, path: found(part) }).collect();
+        if lenient && parts.iter().all(|p| p.path.is_none()) && is_extracted_help(&home) {
+            for p in &mut parts {
+                if p.part == SdkPart::ExtractedHelp {
+                    p.path = Some(home.clone());
+                }
+            }
+        }
         SdkStatus { home, parts }
     }
 }
@@ -359,7 +373,7 @@ fn install_sdk(root: &Path) -> PathBuf {
 
 /// Whether `path` is a folder in which [`SdkHome::inspect`] finds at least one part.
 fn holds_a_part(path: &Path) -> bool {
-    path.is_dir() && SdkHome::inspect(path).parts.iter().any(|p| p.path.is_some())
+    path.is_dir() && SdkHome::inspect_with(path, false).parts.iter().any(|p| p.path.is_some())
 }
 
 /// The folder `path` is in; `.` for a bare file name, whose parent is empty.
@@ -376,6 +390,24 @@ fn holds_any_part(dir: &Path) -> bool {
         || [API_SAMPLES, ADVANCED, SAMPLE_PROGRAMS]
             .iter()
             .any(|name| child(dir, name, Kind::Dir).is_some())
+}
+
+/// Whether `dir` directly holds help pages and either a contents (`.hhc`) file or at least one
+/// reference page (a library, type, member-list or member page): stronger evidence of extracted
+/// help than any page, since an SDK folder may hold a readme page.
+fn is_reference_help(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    is_extracted_help(dir)
+        && entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            entry.file_type().is_ok_and(|t| t.is_file())
+                && (has_extension(&name, "hhc")
+                    || classify_file_name(&name)
+                        .is_some_and(|p| !matches!(p, PageName::Topic { .. })))
+        })
 }
 
 /// Whether `dir` directly holds at least one help page; a contents (`.hhc`) file is optional, as
