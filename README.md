@@ -104,6 +104,11 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_api_guide` | The programmer's guide contents, a topic's text, or a sample or sample-program file (needs the SDK) |
 | `se_sdk_status` | Where the SDK is, which of its parts are there and what to do next (read-only) |
 | `se_sdk_install` | Sets the SDK up from downloads the user names by absolute path; only in `engineer` or `full` mode. Afterwards run `solidedge-mcp index build` |
+| `se_status` | Whether Solid Edge is running: name, version, visible, the active document, the document count and whether a dialog holds it, plus the permission mode and whether the index is built (read-only; never starts Solid Edge) |
+| `se_documents` | The open documents: name, type (part, assembly, sheet metal, draft, ...), active, modified and read-only flags; names only, no paths; paged with `offset` (read-only) |
+| `se_document` | One open document by name or full path, or the active one: the same fields plus its full path (read-only) |
+
+The last three read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000).
 
 ## Building
 

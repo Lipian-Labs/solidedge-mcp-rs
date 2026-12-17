@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
-//! `se_sdk_status` (read-only) and `se_sdk_install` (writes the SDK home; `engineer` and `full`
-//! mode only).
+//! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
+//! mode only), and three read-only live tools over a [`Backend`]: `se_status`, `se_documents`
+//! and `se_document`.
 //!
 //! # Permission mode
 //!
@@ -16,7 +17,9 @@
 //! runs a single-threaded runtime, so a long synchronous call would stall every other message.
 //! The lookups take milliseconds and stay synchronous; `se_sdk_install`, which unpacks archives
 //! for several seconds, is async and runs the install on tokio's blocking pool
-//! (`spawn_blocking`).
+//! (`spawn_blocking`). The live tools are async for the same reason: a call to Solid Edge can
+//! take up to its timeout per round trip (`SE_MCP_TIMEOUT_MS`), so the backend runs on the
+//! blocking pool and the runtime keeps answering other requests (tested).
 //!
 //! # Opening the index
 //!
@@ -36,6 +39,7 @@
 //! indexes give `isError` results; the server keeps running in every case.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
@@ -51,6 +55,8 @@ use se_index::db::{
     SearchFilters,
 };
 
+use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
+use crate::live::{self, IndexState, ServerFacts};
 use crate::mode::Mode;
 use crate::paths;
 use crate::render::{self, MAX_RESULT_CHARS, MemberGroup};
@@ -75,7 +81,10 @@ again with `library`. Long results are paged: follow the `offset` the result giv
 4. se_sdk_status says where the optional Solid Edge SDK is and what is missing (remarks, examples, \
 guides and samples come from it). se_sdk_install (only when the server runs with \
 SE_MCP_MODE=engineer or full) sets it up from archives or folders the user downloaded and names \
-by absolute path; the user then runs `solidedge-mcp index build`.";
+by absolute path; the user then runs `solidedge-mcp index build`.
+5. se_status, se_documents and se_document read the running Solid Edge (they never start it and \
+never change anything): whether it runs, its version, the open documents, and one document with \
+its full path.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -83,6 +92,39 @@ pub const MAX_INSTALL_SOURCES: usize = 16;
 pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
+
+/// `se_documents` documents per call: default and maximum; `se_document` searches up to the
+/// maximum.
+pub const DOCUMENT_LIMIT: (usize, usize) = (200, 1000);
+/// The longest `name` `se_document` takes, in bytes (a full path may be long).
+pub const MAX_DOCUMENT_NAME_BYTES: usize = 2048;
+/// How many live tool calls may wait while another one reads Solid Edge. Live calls run one at
+/// a time (Solid Edge answers one call at a time anyway); a waiting call gives up after the
+/// backend's call timeout, and one beyond these is answered at once that Solid Edge is busy, so
+/// overlapping requests never pile up on the blocking pool.
+pub const MAX_LIVE_WAITERS: usize = 2;
+
+/// Admission to the backend: one live call runs, at most [`MAX_LIVE_WAITERS`] wait.
+#[derive(Debug)]
+struct LiveGate {
+    running: Arc<tokio::sync::Semaphore>,
+    waiting: AtomicUsize,
+}
+
+impl Default for LiveGate {
+    fn default() -> Self {
+        Self { running: Arc::new(tokio::sync::Semaphore::new(1)), waiting: AtomicUsize::new(0) }
+    }
+}
+
+/// A place among the waiters, given back when dropped (also when the request is cancelled).
+struct WaitSlot<'a>(&'a AtomicUsize);
+
+impl Drop for WaitSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The longest `value` accepted by `se_api_enum`.
 const MAX_VALUE_BYTES: usize = MAX_NAME_BYTES;
@@ -231,6 +273,30 @@ pub struct GuideArgs {
     pub offset: Option<u32>,
 }
 
+/// Input of `se_status`: none.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct StatusArgs {}
+
+/// Input of `se_documents`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct DocumentsArgs {
+    /// The most documents to list (default 200, at most 1000).
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+    /// The first document to list, 0-based (default 0); the answer says which offset gets the
+    /// next ones.
+    pub offset: Option<u32>,
+}
+
+/// Input of `se_document`.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct DocumentArgs {
+    /// The document's name as se_documents lists it (whole, ignoring case), or its full path;
+    /// leave it out for the active document.
+    #[schemars(length(max = 2048))]
+    pub name: Option<String>,
+}
+
 /// Input of `se_sdk_status`: none.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct SdkStatusArgs {}
@@ -295,6 +361,9 @@ type Answer = Result<String, String>;
 pub struct SolidEdgeServer {
     index: PathBuf,
     build_command: String,
+    mode: Mode,
+    backend: Arc<dyn Backend>,
+    live_gate: Arc<LiveGate>,
     sdk: Arc<SdkSettings>,
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
     tool_router: ToolRouter<Self>,
@@ -343,9 +412,17 @@ impl SolidEdgeServer {
         })
     }
 
-    /// A server set up by `options`. In `readonly` mode `se_sdk_install` is not listed.
+    /// A server set up by `options`, reading Solid Edge through a [`ComBackend`] with the
+    /// default timeout (started on the first live tool call). In `readonly` mode
+    /// `se_sdk_install` is not listed.
     #[must_use]
     pub fn with_options(options: ServerOptions) -> Self {
+        Self::with_backend(options, Arc::new(ComBackend::solid_edge(backend::DEFAULT_TIMEOUT)))
+    }
+
+    /// A server set up by `options` whose live tools read Solid Edge through `backend`.
+    #[must_use]
+    pub fn with_backend(options: ServerOptions, backend: Arc<dyn Backend>) -> Self {
         let mut tool_router = Self::tool_router();
         if !options.mode.allows_writes() {
             tool_router.remove_route(INSTALL_TOOL);
@@ -353,6 +430,9 @@ impl SolidEdgeServer {
         Self {
             index: options.index,
             build_command: options.build_command,
+            mode: options.mode,
+            backend,
+            live_gate: Arc::default(),
             sdk: Arc::new(options.sdk),
             help_cache: Arc::default(),
             tool_router,
@@ -386,6 +466,76 @@ impl SolidEdgeServer {
         match f(&index, has_help) {
             Ok(text) => text_result(text, hint),
             Err(message) => error_result(message),
+        }
+    }
+
+    /// Whether the index opens, for `se_status`.
+    fn index_state(&self) -> IndexState {
+        match Index::open(&self.index) {
+            Ok(_) => IndexState::Present,
+            Err(DbError::Missing { .. }) => IndexState::Missing,
+            Err(_) => IndexState::Unreadable,
+        }
+    }
+
+    /// Run one backend call: admitted by the [`LiveGate`] (one runs, at most
+    /// [`MAX_LIVE_WAITERS`] wait, each for at most the backend's call timeout; beyond that the
+    /// answer is busy at once), then on tokio's blocking pool so a slow Solid Edge does not
+    /// stall the runtime thread (rmcp would run a synchronous tool inline on it). The admission
+    /// permit moves into the blocking task, so a cancelled request still holds it until its COM
+    /// work ends. When the call fails as busy or timed out, the dialog probe is taken too.
+    async fn run_live<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&dyn Backend) -> Result<T, BackendError> + Send + 'static,
+    ) -> (Result<T, BackendError>, Option<DialogInfo>) {
+        let result = match self.admit().await {
+            Ok(permit) => {
+                let backend = Arc::clone(&self.backend);
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    work(backend.as_ref())
+                })
+                .await
+                .unwrap_or_else(|err| {
+                    Err(BackendError::Failed {
+                        cause: format!("the call stopped unexpectedly: {err}"),
+                    })
+                })
+            }
+            Err(busy) => Err(busy),
+        };
+        let dialog = match &result {
+            Err(err) if err.is_unresponsive() => Some(self.backend.dialog()),
+            _ => None,
+        };
+        (result, dialog)
+    }
+
+    /// A turn at the backend, or why there is none.
+    async fn admit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, BackendError> {
+        let gate = &self.live_gate;
+        if let Ok(permit) = Arc::clone(&gate.running).try_acquire_owned() {
+            return Ok(permit);
+        }
+        if gate.waiting.fetch_add(1, Ordering::SeqCst) >= MAX_LIVE_WAITERS {
+            gate.waiting.fetch_sub(1, Ordering::SeqCst);
+            return Err(BackendError::Busy {
+                detail: format!(
+                    "this server is already reading it for another request and {MAX_LIVE_WAITERS} \
+                     more are waiting"
+                ),
+            });
+        }
+        let _slot = WaitSlot(&gate.waiting);
+        let limit = self.backend.call_timeout();
+        match tokio::time::timeout(limit, Arc::clone(&gate.running).acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            _ => Err(BackendError::Busy {
+                detail: format!(
+                    "this server's read for another request was still running after {} ms",
+                    limit.as_millis()
+                ),
+            }),
         }
     }
 
@@ -729,6 +879,90 @@ impl SolidEdgeServer {
         text_result(text, "")
     }
 
+    /// Whether Solid Edge is running and attached: application name and version, whether its
+    /// window is visible, the active document (name and type) and how many documents are open;
+    /// also this server's permission mode and whether the API index is built. Never starts
+    /// Solid Edge and changes nothing in it.
+    #[tool(annotations(
+        title = "Show the Solid Edge connection status",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_status(&self, Parameters(_args): Parameters<StatusArgs>) -> CallToolResult {
+        let index = self.index_state();
+        let (result, dialog) = self.run_live(|backend| backend.status()).await;
+        let facts = ServerFacts { mode: self.mode, index, build_command: &self.build_command };
+        match live::status(&result, dialog.as_ref(), &facts) {
+            Ok(text) => text_result(text, ""),
+            Err(text) => error_result(text),
+        }
+    }
+
+    /// The documents open in the running Solid Edge, in its order: name, type (part,
+    /// assembly, sheet metal, draft, ...), and whether each is active, modified or read-only.
+    /// Names only, no paths (se_document gives one document's full path). Paged with `offset`.
+    #[tool(annotations(
+        title = "List the open Solid Edge documents",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_documents(
+        &self,
+        Parameters(args): Parameters<DocumentsArgs>,
+    ) -> CallToolResult {
+        let (offset, limit) = render::clamp_page(
+            args.offset,
+            args.limit,
+            DOCUMENT_LIMIT.0,
+            DOCUMENT_LIMIT.1,
+            usize::MAX,
+        );
+        let options = ListOptions { offset, limit, with_paths: false };
+        match self.run_live(move |backend| backend.documents(options)).await {
+            (Ok(list), _) => text_result(live::documents(&list, MAX_RESULT_CHARS), ""),
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
+    }
+
+    /// One document open in the running Solid Edge, by `name` (the whole file name, ignoring
+    /// case, or its full path), or the active document when `name` is left out: its type,
+    /// whether it is active, modified or read-only, and its full path.
+    #[tool(annotations(
+        title = "Show one open Solid Edge document",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_document(&self, Parameters(args): Parameters<DocumentArgs>) -> CallToolResult {
+        if let Err(e) = check_opt("name", args.name.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let Some(name) = given(args.name.as_ref()).map(str::to_owned) else {
+            return match self.run_live(|backend| backend.active_document()).await {
+                (Ok(Some(doc)), _) => text_result(live::document(&doc), ""),
+                (Ok(None), _) => error_result(
+                    "No document is active in Solid Edge. Give `name` (se_documents lists the \
+                     open documents), or open one in Solid Edge."
+                        .to_owned(),
+                ),
+                (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+            };
+        };
+        let options = ListOptions { offset: 0, limit: DOCUMENT_LIMIT.1, with_paths: true };
+        match self.run_live(move |backend| backend.documents(options)).await {
+            (Ok(list), _) => match live::select(&list, &name) {
+                Ok(doc) => text_result(live::document(doc), ""),
+                Err(text) => error_result(text),
+            },
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
+    }
+
     /// Set the optional Solid Edge SDK up from downloads the user names: the SDK archive, the
     /// sample-programs archive, folders extracted from them, or the help file, by absolute path.
     /// Each is checked by its structure and unpacked into the SDK home; parts already there are
@@ -850,13 +1084,13 @@ impl ServerHandler for SolidEdgeServer {
 /// # Errors
 ///
 /// A message when the runtime cannot start or the protocol start-up fails.
-pub fn serve_stdio(options: ServerOptions) -> Result<(), String> {
+pub fn serve_stdio(options: ServerOptions, backend: Arc<dyn Backend>) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
     runtime.block_on(async move {
-        let server = SolidEdgeServer::with_options(options);
+        let server = SolidEdgeServer::with_backend(options, backend);
         let running = server
             .serve(rmcp::transport::stdio())
             .await

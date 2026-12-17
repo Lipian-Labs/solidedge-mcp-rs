@@ -29,7 +29,9 @@ schemars = "1.2.3"
 # Tool inputs are deserialized by rmcp, MIT OR Apache-2.0. Already required by rmcp.
 serde = { version = "1.0.230", features = ["derive"] }
 # The async runtime rmcp runs on, MIT: a single-threaded runtime is plenty for one stdio client.
-tokio = { version = "1.54.2", default-features = false, features = ["rt"] }
+# `sync` (the live tools' admission semaphore) and `time` (its wait limit) are already enabled
+# through rmcp; they are named here so this crate does not rely on that.
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 # Finds the Solid Edge installation and reads its type libraries.

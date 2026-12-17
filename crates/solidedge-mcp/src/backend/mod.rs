@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The narrow interface between the live MCP tools and Solid Edge: [`Backend`].
+//!
+//! The tools never touch COM. They ask a [`Backend`] for plain, owned Rust data ([`AppStatus`],
+//! [`DocumentList`], [`DocumentInfo`]) and get one typed error, [`BackendError`], whose
+//! [`ErrorKind`] is a small, stable set (not running, busy, timeout, disconnected, not found,
+//! unsupported, failed). Nothing in the trait borrows from COM or holds an object between calls,
+//! so a second backend (the C# add-in over a named pipe, phase 5) can implement it as is, and
+//! later tools extend it with more methods of the same shape (properties, variables,
+//! occurrences, features, generic get/call with handles).
+//!
+//! [`ComBackend`] implements it over `se_com::automation::Session`: the session is created on
+//! the first call (never when the server starts, so the lookup tools work with no Solid Edge),
+//! lives as long as the server, and every object handle a call obtains is released before the
+//! call returns. Tests implement the trait with scripted answers.
+//!
+//! A field that Solid Edge does not answer (a missing member, an exception, a value of an
+//! unexpected type) is `None`, shown as "unknown"; only errors that concern the whole
+//! connection (not running, busy, timeout, disconnected) fail a call.
+
+mod com;
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::time::Duration;
+
+pub use com::ComBackend;
+
+use crate::paths::Env;
+
+/// The variable that sets the timeout of each call to Solid Edge, in milliseconds.
+pub const TIMEOUT_ENV: &str = "SE_MCP_TIMEOUT_MS";
+/// The timeout of each call to Solid Edge when [`TIMEOUT_ENV`] is unset.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The shortest timeout [`TIMEOUT_ENV`] may set; smaller values are raised to it.
+pub const MIN_TIMEOUT: Duration = Duration::from_millis(100);
+/// The longest timeout [`TIMEOUT_ENV`] may set; larger values are lowered to it.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The timeout for a value of [`TIMEOUT_ENV`] (`None`: unset), and a warning when the value was
+/// not a number of milliseconds or was outside [`MIN_TIMEOUT`]..=[`MAX_TIMEOUT`].
+#[must_use]
+pub fn parse_timeout(value: Option<&OsStr>) -> (Duration, Option<String>) {
+    let Some(raw) = value else {
+        return (DEFAULT_TIMEOUT, None);
+    };
+    let text = raw.to_str().map(str::trim);
+    if text == Some("") {
+        return (DEFAULT_TIMEOUT, None);
+    }
+    let shown: String = raw.to_string_lossy().chars().take(40).collect();
+    let Some(ms) = text.and_then(|t| t.parse::<u64>().ok()) else {
+        return (
+            DEFAULT_TIMEOUT,
+            Some(format!(
+                "{TIMEOUT_ENV}=\"{shown}\" is not a number of milliseconds; using {} ms",
+                DEFAULT_TIMEOUT.as_millis()
+            )),
+        );
+    };
+    let asked = Duration::from_millis(ms);
+    let used = asked.clamp(MIN_TIMEOUT, MAX_TIMEOUT);
+    if used == asked {
+        (used, None)
+    } else {
+        (
+            used,
+            Some(format!(
+                "{TIMEOUT_ENV}={ms} is outside {} to {} ms; using {} ms",
+                MIN_TIMEOUT.as_millis(),
+                MAX_TIMEOUT.as_millis(),
+                used.as_millis()
+            )),
+        )
+    }
+}
+
+/// The timeout the environment sets, and the warning of [`parse_timeout`].
+#[must_use]
+pub fn timeout_from_env(env: &dyn Env) -> (Duration, Option<String>) {
+    parse_timeout(env.var(TIMEOUT_ENV).as_deref())
+}
+
+/// What kind of failure a [`BackendError`] is. The set is stable: tools and later backends
+/// rely on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorKind {
+    /// Solid Edge is not running (or not installed); the user has to start it.
+    NotRunning,
+    /// Solid Edge, or the connection to it, is still busy with an earlier call.
+    Busy,
+    /// Solid Edge did not answer within the timeout.
+    Timeout,
+    /// Solid Edge went away during the call; the next call attaches again.
+    Disconnected,
+    /// The thing asked for does not exist.
+    NotFound,
+    /// Solid Edge does not offer something the call needs.
+    Unsupported,
+    /// Anything else, with its cause.
+    Failed,
+}
+
+/// Why a backend call failed. Every variant renders as a human sentence ([`fmt::Display`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendError {
+    /// Solid Edge is not running, or not registered on this machine (`detail` says which).
+    NotRunning {
+        /// What was found, e.g. "no running Solid Edge to attach to".
+        detail: String,
+    },
+    /// Solid Edge or the connection is busy with an earlier call that has not returned.
+    Busy {
+        /// What it is busy with.
+        detail: String,
+    },
+    /// Solid Edge did not answer `what` within `waited`.
+    Timeout {
+        /// What was asked.
+        what: String,
+        /// How long the call waited.
+        waited: Duration,
+    },
+    /// Solid Edge went away during the call.
+    Disconnected {
+        /// What showed it.
+        detail: String,
+    },
+    /// The thing asked for does not exist.
+    NotFound {
+        /// What was looked for.
+        what: String,
+    },
+    /// Solid Edge does not offer something the call needs.
+    Unsupported {
+        /// What is missing.
+        what: String,
+    },
+    /// Anything else.
+    Failed {
+        /// The cause, as one sentence.
+        cause: String,
+    },
+}
+
+impl BackendError {
+    /// The kind of failure.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NotRunning { .. } => ErrorKind::NotRunning,
+            Self::Busy { .. } => ErrorKind::Busy,
+            Self::Timeout { .. } => ErrorKind::Timeout,
+            Self::Disconnected { .. } => ErrorKind::Disconnected,
+            Self::NotFound { .. } => ErrorKind::NotFound,
+            Self::Unsupported { .. } => ErrorKind::Unsupported,
+            Self::Failed { .. } => ErrorKind::Failed,
+        }
+    }
+
+    /// Whether Solid Edge did not take or finish the call in time (busy or timeout): then
+    /// [`Backend::dialog`] may tell why.
+    #[must_use]
+    pub fn is_unresponsive(&self) -> bool {
+        matches!(self.kind(), ErrorKind::Busy | ErrorKind::Timeout)
+    }
+}
+
+impl fmt::Display for BackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning { detail } => write!(
+                f,
+                "Solid Edge is not running ({detail}). Start Solid Edge, then try again; this \
+                 server never starts it."
+            ),
+            Self::Busy { detail } => write!(f, "Solid Edge is busy ({detail})."),
+            Self::Timeout { what, waited } => write!(
+                f,
+                "Solid Edge did not answer {what} within {} ms ({TIMEOUT_ENV}).",
+                waited.as_millis()
+            ),
+            Self::Disconnected { detail } => write!(
+                f,
+                "The connection to Solid Edge was lost ({detail}); it may have closed. The \
+                 next call attaches again if it is running."
+            ),
+            Self::NotFound { what } => write!(f, "Not found: {what}."),
+            Self::Unsupported { what } => {
+                write!(f, "Solid Edge does not offer what this needs: {what}.")
+            }
+            Self::Failed { cause } => write!(f, "The call to Solid Edge failed: {cause}."),
+        }
+    }
+}
+
+impl std::error::Error for BackendError {}
+
+/// The kind of a document, from Solid Edge's document type number. The numbers are those of
+/// the installed type libraries' document type enumeration; any other number is kept as
+/// [`DocumentKind::Other`] and shown raw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DocumentKind {
+    /// 1.
+    Part,
+    /// 2.
+    Draft,
+    /// 3.
+    Assembly,
+    /// 4.
+    SheetMetal,
+    /// 5: the type library's own "unknown" value.
+    Unspecified,
+    /// 6.
+    Weldment,
+    /// 7.
+    WeldmentAssembly,
+    /// 8.
+    SynchronousPart,
+    /// 9.
+    SynchronousSheetMetal,
+    /// 10.
+    SynchronousAssembly,
+    /// 11.
+    AssemblyViewer,
+    /// 12.
+    PartViewer,
+    /// 13.
+    DraftViewer,
+    /// Any other number.
+    Other(i64),
+}
+
+impl DocumentKind {
+    /// The kind for a document type number.
+    #[must_use]
+    pub fn from_raw(raw: i64) -> Self {
+        match raw {
+            1 => Self::Part,
+            2 => Self::Draft,
+            3 => Self::Assembly,
+            4 => Self::SheetMetal,
+            5 => Self::Unspecified,
+            6 => Self::Weldment,
+            7 => Self::WeldmentAssembly,
+            8 => Self::SynchronousPart,
+            9 => Self::SynchronousSheetMetal,
+            10 => Self::SynchronousAssembly,
+            11 => Self::AssemblyViewer,
+            12 => Self::PartViewer,
+            13 => Self::DraftViewer,
+            other => Self::Other(other),
+        }
+    }
+
+    /// The kind in words: "part", "sheet metal", ..., or "type 42" for an unmapped number.
+    #[must_use]
+    pub fn label(self) -> String {
+        let word = match self {
+            Self::Part => "part",
+            Self::Draft => "draft",
+            Self::Assembly => "assembly",
+            Self::SheetMetal => "sheet metal",
+            Self::Unspecified => "unspecified type",
+            Self::Weldment => "weldment",
+            Self::WeldmentAssembly => "weldment assembly",
+            Self::SynchronousPart => "synchronous part",
+            Self::SynchronousSheetMetal => "synchronous sheet metal",
+            Self::SynchronousAssembly => "synchronous assembly",
+            Self::AssemblyViewer => "assembly viewer",
+            Self::PartViewer => "part viewer",
+            Self::DraftViewer => "draft viewer",
+            Self::Other(n) => return format!("type {n}"),
+        };
+        word.to_owned()
+    }
+}
+
+/// The active document as [`AppStatus`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveDocument {
+    /// No document is open, or none is active.
+    None,
+    /// Solid Edge did not say.
+    Unknown,
+    /// The active document.
+    Some {
+        /// Its name, when known.
+        name: Option<String>,
+        /// Its kind, when known.
+        kind: Option<DocumentKind>,
+    },
+}
+
+/// What Solid Edge's main window is doing, from a probe that does not wait for a running call.
+/// Strings come from another program: show them escaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogInfo {
+    /// The main window is enabled and responding: no modal dialog.
+    None,
+    /// The main window is disabled behind this dialog.
+    Modal {
+        /// The dialog's title (possibly cut; see `title_cut`).
+        title: String,
+        /// Whether the probe cut the title.
+        title_cut: bool,
+        /// The dialog's window class name.
+        class: String,
+    },
+    /// The main window is disabled, but no dialog of it was found.
+    Disabled,
+    /// The main window is not responding.
+    Hung,
+    /// The probe cannot tell.
+    Unknown {
+        /// Why not, as a phrase.
+        reason: String,
+    },
+}
+
+/// The state of the running Solid Edge. `None` fields are unknown: Solid Edge did not answer
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppStatus {
+    /// The application's name.
+    pub name: Option<String>,
+    /// The application's version string.
+    pub version: Option<String>,
+    /// Whether its window is visible.
+    pub visible: Option<bool>,
+    /// The number of open documents.
+    pub document_count: Option<usize>,
+    /// The active document; its name and type are read from the same document object.
+    pub active: ActiveDocument,
+    /// Whether a dialog holds the main window, probed after the reads.
+    pub dialog: DialogInfo,
+}
+
+/// One open document. `None` fields are unknown (or, for `full_path`, not asked for).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentInfo {
+    /// Its name (the file name, or the title of a document never saved).
+    pub name: Option<String>,
+    /// Its kind.
+    pub kind: Option<DocumentKind>,
+    /// Whether it has changes not saved yet.
+    pub modified: Option<bool>,
+    /// Whether it was opened read-only.
+    pub read_only: Option<bool>,
+    /// Whether it is the active document; `None` when that cannot be proven (see
+    /// [`Backend::documents`]).
+    pub active: Option<bool>,
+    /// Its full path; `Some("")` for a document never saved.
+    pub full_path: Option<String>,
+}
+
+/// What [`Backend::documents`] reads: the window `offset..offset + limit` of the documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListOptions {
+    /// The first document to read, 0-based.
+    pub offset: usize,
+    /// The most documents to read; the rest are only counted.
+    pub limit: usize,
+    /// Whether to return each document's full path.
+    pub with_paths: bool,
+}
+
+/// A window of the open documents, in Solid Edge's order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocumentList {
+    /// How many documents are open.
+    pub total: usize,
+    /// The 0-based position of `items[0]` among them.
+    pub offset: usize,
+    /// The documents read, from `offset` on.
+    pub items: Vec<DocumentInfo>,
+    /// How many of `items` could not be read at all (their fields are all unknown).
+    pub unreadable: usize,
+}
+
+impl DocumentList {
+    /// Whether `items` holds every open document, each read: only then does a search of the
+    /// list see them all.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.offset == 0 && self.items.len() == self.total && self.unreadable == 0
+    }
+}
+
+/// What the live tools need from Solid Edge. Object safe, `Send + Sync`; every method takes and
+/// returns owned data and keeps nothing open between calls. Calls block (up to the backend's
+/// timeout per round trip); the server runs them off its async runtime thread, one at a time.
+pub trait Backend: Send + Sync + fmt::Debug {
+    /// The application's state. [`ErrorKind::NotRunning`] when Solid Edge is not running.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] that concerns the whole connection; unanswered fields are `None`.
+    fn status(&self) -> Result<AppStatus, BackendError>;
+
+    /// The window `options.offset..options.offset + options.limit` of the open documents and
+    /// their total, with full paths when `options.with_paths`. A document is marked active only
+    /// when that is proven: by equal full paths, or, for documents never saved, by a name no
+    /// other open document could share; otherwise its `active` is `None`.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`]; [`ErrorKind::Unsupported`] when the document count cannot be read.
+    fn documents(&self, options: ListOptions) -> Result<DocumentList, BackendError>;
+
+    /// The active document with its full path, `None` when no document is active.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`].
+    fn active_document(&self) -> Result<Option<DocumentInfo>, BackendError>;
+
+    /// What Solid Edge's main window is doing. Must answer at once, also while another call of
+    /// this backend is stuck: it explains such calls.
+    fn dialog(&self) -> DialogInfo;
+
+    /// The timeout of one call to Solid Edge; the server bounds how long a request waits for
+    /// its turn with it.
+    fn call_timeout(&self) -> Duration;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeouts_parse_with_default_and_bounds() {
+        assert_eq!(parse_timeout(None), (DEFAULT_TIMEOUT, None));
+        assert_eq!(parse_timeout(Some(OsStr::new(" "))), (DEFAULT_TIMEOUT, None));
+        assert_eq!(parse_timeout(Some(OsStr::new("2500"))), (Duration::from_millis(2500), None));
+        assert_eq!(
+            parse_timeout(Some(OsStr::new("5"))),
+            (
+                MIN_TIMEOUT,
+                Some("SE_MCP_TIMEOUT_MS=5 is outside 100 to 600000 ms; using 100 ms".to_owned())
+            )
+        );
+        assert_eq!(parse_timeout(Some(OsStr::new("99999999"))).0, MAX_TIMEOUT);
+        assert_eq!(
+            parse_timeout(Some(OsStr::new("ten"))),
+            (
+                DEFAULT_TIMEOUT,
+                Some(
+                    "SE_MCP_TIMEOUT_MS=\"ten\" is not a number of milliseconds; using 10000 ms"
+                        .to_owned()
+                )
+            )
+        );
+        let env = crate::paths::FixedEnv(&[(TIMEOUT_ENV, "750")]);
+        assert_eq!(timeout_from_env(&env).0, Duration::from_millis(750));
+    }
+
+    #[test]
+    fn document_kinds_map_to_words() {
+        let words: Vec<String> = (0..=14).map(|n| DocumentKind::from_raw(n).label()).collect();
+        assert_eq!(
+            words,
+            [
+                "type 0",
+                "part",
+                "draft",
+                "assembly",
+                "sheet metal",
+                "unspecified type",
+                "weldment",
+                "weldment assembly",
+                "synchronous part",
+                "synchronous sheet metal",
+                "synchronous assembly",
+                "assembly viewer",
+                "part viewer",
+                "draft viewer",
+                "type 14"
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_have_kinds_and_sentences() {
+        let e = BackendError::Timeout { what: "Documents.Count".to_owned(), waited: MIN_TIMEOUT };
+        assert_eq!(e.kind(), ErrorKind::Timeout);
+        assert_eq!(
+            e.to_string(),
+            "Solid Edge did not answer Documents.Count within 100 ms (SE_MCP_TIMEOUT_MS)."
+        );
+        assert!(e.is_unresponsive());
+        assert!(BackendError::Busy { detail: "x".into() }.is_unresponsive());
+        let e = BackendError::NotRunning { detail: "no running Solid Edge to attach to".into() };
+        assert_eq!(e.kind(), ErrorKind::NotRunning);
+        assert!(!e.is_unresponsive());
+        assert!(e.to_string().contains("this server never starts it"), "{e}");
+    }
+}

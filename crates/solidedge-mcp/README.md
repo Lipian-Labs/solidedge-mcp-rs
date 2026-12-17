@@ -1,6 +1,6 @@
 # solidedge-mcp
 
-The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Live automation comes with phase 2; the permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
+The MCP server binary, `solidedge-mcp`, over stdio, on the official [`rmcp`](https://crates.io/crates/rmcp) crate. Phase 1 in [`docs/plan.md`](../../docs/plan.md): the command line, five read-only lookup tools over the local API index built by `se-index`, and two tools for the optional SDK. Phase 2 adds read-only live tools over the running Solid Edge: `se_status`, `se_documents` and `se_document`. The permission modes (`SE_MCP_MODE`) are parsed already, because the SDK install tool is the first tool that writes.
 
 ## Command line
 
@@ -42,16 +42,96 @@ The five lookup tools are annotated read-only, non-destructive, idempotent and c
 | `se_api_guide` | `id?`, `title?`, `parent?`, `sample?`, `limit?` (200, max 600), `offset?` | The contents, an entry's children, a topic's text with fenced code, a sample file, or a project's file list; with no arguments the contents plus the API sample projects and the sample programs |
 | `se_sdk_status` | none | The SDK home, each part found or missing, the next step (read-only, idempotent) |
 | `se_sdk_install` | `sources` (1 to 16 absolute paths), `replace?` (default false) | Per source what was placed, skipped, left out (not SDK parts) or refused; the home and why it was chosen. Only in `engineer` and `full` mode; annotated not read-only, not destructive (it replaces nothing without `replace`), not idempotent, closed-world |
+| `se_status` | none | Whether Solid Edge runs and is attached, its name and version, whether it is visible, the active document (name and type), the document count, whether a dialog holds it, the permission mode and whether the API index is built. "Not running", "busy", "no answer within N ms" and "connection lost" are normal answers that say what to do |
+| `se_documents` | `limit?` (200, max 1000), `offset?` (0) | One line per open document: name, type in words, and `active`, `modified`, `read-only` when they apply (or "unknown"); which documents the answer holds and the `offset` of the rest. Names only, no paths |
+| `se_document` | `name?` | One document with its type, flags and full path: by name (whole, ignoring case like Windows file names), by full path when `name` holds `\` or `/`, else the active one |
 
-The tools never print paths, with one exception: the SDK tools exist to tell the user where the SDK is, so `se_sdk_status` shows the SDK home (and the places it looked when there is none) and the part names, and `se_sdk_install` shows the home and the sources it was given. `se_sdk_install` reads only the paths it is given and writes only below the SDK home (`se_index::sdk` enforces both); it does not rebuild the index (that takes a minute and is the user's call): its answer says to run `solidedge-mcp index build`. The install runs on tokio's blocking pool: rmcp runs a synchronous tool function inline on the runtime thread, and the server's runtime has one thread, so a several-second unpack would otherwise stall every other message.
+The tools never print paths, with two exceptions: the SDK tools exist to tell the user where the SDK is, so `se_sdk_status` shows the SDK home (and the places it looked when there is none) and the part names, and `se_sdk_install` shows the home and the sources it was given; and `se_document` exists to show one open document's full path (and, when a name matches several open documents, its error lists their full paths so one can be picked). `se_documents` prints names only. `se_sdk_install` reads only the paths it is given and writes only below the SDK home (`se_index::sdk` enforces both); it does not rebuild the index (that takes a minute and is the user's call): its answer says to run `solidedge-mcp index build`. The install runs on tokio's blocking pool: rmcp runs a synchronous tool function inline on the runtime thread, and the server's runtime has one thread, so a several-second unpack would otherwise stall every other message.
 
 A missing index gives a normal answer with the command that builds it. Bad input (an over-long name, nothing to look up, a relative source path, arguments that do not fit the schema) gives an error result and the server keeps running.
 
+## Live tools
+
+`se_status`, `se_documents` and `se_document` are offered in every mode, annotated read-only like the lookup tools, and read the running Solid Edge through the `backend::Backend` trait: plain owned data in, plain owned data out, one error type with a stable set of kinds (not running, busy, timeout, disconnected, not found, unsupported, failed). The shipped implementation, `backend::ComBackend`, drives `se_com::automation::Session`:
+
+- The session starts on the first live tool call, never when the server starts, so the lookup tools work without Solid Edge; it lives as long as the server. It attaches to the running Solid Edge and never starts one.
+- Each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000, clamped to 100 to 600000; a value that is not a number gives a warning on stderr and the default). After a timeout Solid Edge counts as busy until the late call returns.
+- It only reads: property gets of the application (`Name`, `Version`, `Visible`, `ActiveDocument`, `Documents`), the documents collection (`Count`, `Item`) and each document (`Name`, `FullName`, `Path`, `Type`, `Dirty`, `ReadOnly`); `se-com` itself reads the application's `hWnd` once per attach for its dialog probe. `Item(index)` is read as a property first and called as a method only when that is refused; Solid Edge 2026 refuses the property read, so it is called. A member Solid Edge does not answer makes that field "unknown"; it never fails the tool. The active document's name and type come from the one object `ActiveDocument` returned.
+- Which listed document is active is proven, never guessed: `se-com` offers no object identity (the same object returned twice gets two unrelated handles), so a document is active when its full path equals the active one's, or, for a document never saved, when no other document of a list covering all open documents could have its name. Otherwise its `active` is unknown.
+- Every object handle a call obtains is released before the call returns (also on errors); a release refused because Solid Edge is busy is retried at the start of the next call.
+- Live calls run one at a time on tokio's blocking pool, so a slow Solid Edge does not stall the server: it keeps answering other requests meanwhile (tested). At most two more live calls wait for their turn, each for at most the call timeout; any beyond that are answered at once that Solid Edge is busy, so overlapping requests never pile up threads.
+- When a call finds Solid Edge busy or gets no answer, the server asks `se-com`'s dialog probe (`Session::dialog_state`, which looks at the main window without waiting for the stuck call; `ComBackend` holds the lock that serialises calls apart from the one that guards the session, so the probe never waits behind a call) and says what it found: a dialog by title and window class, a disabled main window, a main window that is not responding, no dialog, or that it cannot tell. Titles are escaped and capped like document names. `se_status` shows the probe on every successful answer too.
+- Reading a document costs eight requests to Solid Edge (`Item`, six properties, the release; about 0.5 ms each when Solid Edge is idle), so `se_documents` lists 200 documents by default and at most 1000 from `offset` (0-based) on; only that window is read. An answer that would pass the 24,000-character cap stops on a whole row, and its last lines always say which documents remain and the `offset` that gets them.
+- `se_document` with a bare name searches up to 1000 documents. A single match counts only when every open document was searched and read; otherwise the answer says how many were searched and gives the match's full path to ask for instead. A full path is always unique (Solid Edge does not open a file twice).
+
+Document types are shown in words from the type number: 1 part, 2 draft, 3 assembly, 4 sheet metal, 5 "unspecified type", 6 weldment, 7 weldment assembly, 8 synchronous part, 9 synchronous sheet metal, 10 synchronous assembly, 11 assembly viewer, 12 part viewer, 13 draft viewer; any other number as `type <n>`. Names are shown in double quotes with control and invisible formatting characters escaped (`\u{1b}`) and cut after 260 characters.
+
+Example answers (invented names):
+
+```text
+Solid Edge: running, attached.
+Application: Solid Edge, version 1.2.3
+Visible: yes
+Active document: "Frame.asm" (assembly)
+Open documents: 3
+Dialog: none open
+Permission mode: readonly
+API index: present (the se_api_* lookup tools answer from it)
+Next: se_documents lists the open documents; se_document shows one (the active one by default) with its full path.
+```
+
+```text
+3 open documents:
+- "Widget.par": part, modified
+- "Frame.asm": assembly, active
+- "Plate.psm": sheet metal, read-only
+Next: se_document with `name` shows one document with its full path.
+```
+
+With more documents than fit, `se_documents` says which it holds and how to get the rest (here `{"offset": 200}` on 250 open documents):
+
+```text
+250 open documents; documents 201 to 250 (offset 200):
+- "Bracket.par": part
+...
+Next: se_document with `name` shows one document with its full path.
+```
+
+and a first page ends with `More: documents 201 to 250 are not shown; call again with offset=200.` (with "(this answer reached its size limit)" when long names, not `limit`, cut it).
+
+```text
+Document "Plate.psm"
+Type: sheet metal
+Active: no
+Modified: no
+Read-only: yes
+Full path: C:\Work\Plate.psm
+```
+
+A bare name that matches one document of an incomplete search is refused:
+
+```text
+"Plate.psm" matches one open document, but only 1000 of the 1250 open documents were searched, so another may have the same name. Call again with `name` set to its full path: C:\Work\Plate.psm
+```
+
+When Solid Edge is busy or silent, the answer says what the dialog probe found (in `se_status` as the second line, in the document tools after the error):
+
+```text
+Solid Edge is busy (it refused Documents.Count for 9000 ms). Solid Edge is showing a dialog titled "Options" (window class #32770); close it, then try again.
+Solid Edge did not answer Documents.Count within 10000 ms (SE_MCP_TIMEOUT_MS). No dialog was detected; it may be busy with a long operation. Try again when it is idle.
+Solid Edge is busy (this server is already reading it for another request and 2 more are waiting). Its main window is not responding; wait until it responds, then try again.
+```
+
+A successful `se_status` shows the probe as `Dialog: none open`, `Dialog: a dialog titled "Options" (window class #32770) is open; Solid Edge waits until it is closed`, `Dialog: none found, but the main window is disabled`, `Dialog: unknown; the main window is not responding` or `Dialog: unknown (<why>)`.
+
+A document never saved shows `Full path: none (never saved)`. When Solid Edge is not running, `se_status` answers `Solid Edge: not running (...)` with "Start Solid Edge, then call se_status again; this server never starts it.", and the document tools give an error result saying the same.
+
 ## Tests
 
-`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`.
+`cargo test -p solidedge-mcp` runs the unit tests of the parser, paths, modes and renderers, the binary's command line, the SDK commands in process (with an injected help decompiler and writability probe, on invented archives and folders written at test time), and the server end to end through rmcp's client (in process and as a spawned binary whose stdout must hold only protocol frames), all on indexes built from the synthetic fixtures of `se-index`. The live tools are tested end to end against a stand-in backend with scripted answers and failures (`tests/live.rs`), and the COM readers against a scripted automation double that counts every handle; `ComBackend` itself only for "not running" (on `Scripting.Dictionary`, which is registered but never in the running object table), since a test object for its connector would need `unsafe` code this crate forbids.
 
 Ignored tests run on real data and print counts, sizes and timings only:
 
+- `cargo test -p solidedge-mcp --test live_real -- --ignored --nocapture` reads the running Solid Edge (if any) through `ComBackend`, prints the application name and version, the document count and per document its type and flags with the lengths of its name and path (never the name or path), and checks that no handle is left after each call. It stops at the first timeout or busy answer.
 - `cargo test --release -p solidedge-mcp --test real -- --ignored --nocapture` builds from the real installation and, with `SE_MCP_SDK`, an SDK copy, then runs every lookup tool once.
 - `$env:SE_MCP_INSTALL = "<install root>"; $env:SE_MCP_SDK_ARCHIVES = "<folder with the two downloads>"; cargo test --release -p solidedge-mcp --test sdk_real -- --ignored --nocapture` (PowerShell) builds with the SDK found under the installation into a scratch index and help cache (cold, then warm), calls every tool once in `engineer` mode with the install tool writing a scratch home, and runs `sdk install` of the two downloads into a scratch home. Nothing is written into the installation.
