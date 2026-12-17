@@ -31,7 +31,10 @@
 //! Because a cut-off proxy sometimes answers a plain `E_NOINTERFACE` instead of a server-gone
 //! code, an `E_NOINTERFACE` from a member call or `type_name` on a handle is only a candidate:
 //! the worker probes the handle itself, and only a gone answer goes on to the root probe; a live
-//! or busy handle keeps its handle and the call fails with [`AutomationError::Com`]. A busy
+//! or busy handle keeps its handle and the call fails with [`AutomationError::Com`]. An
+//! exception whose `scode` is a server-gone code (a live Solid Edge raises some as plain
+//! refusals) is a candidate too, on the root as on a handle: the called object is probed, and
+//! unless it is gone the call fails with the plain [`AutomationError::Exception`]. A busy
 //! probe counts as alive because the other choice would drop every live handle on a merely busy
 //! server, while releasing the one handle that already reported its object gone can never leave a
 //! handle naming a wrong object. `worker.rs` has the details.
@@ -126,9 +129,9 @@
 //! | `DISP_E_BADPARAMCOUNT`, `DISP_E_PARAMNOTOPTIONAL` | `BadArgumentCount` |
 //! | `DISP_E_TYPEMISMATCH` (with `puArgErr`), `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE` | `TypeMismatch` |
 //! | `DISP_E_PARAMNOTFOUND` (with `puArgErr`) | `ParameterNotFound` |
-//! | `DISP_E_EXCEPTION` | `Exception` (source, description, `wCode`, `scode`, after the deferred fill-in) |
+//! | `DISP_E_EXCEPTION` | `Exception` (source, description, `wCode`, `scode`, after the deferred fill-in); with a server-gone `scode`, `Disconnected` or `ObjectGone` only when a probe of the called object says it is gone |
 //! | `RPC_E_CALL_REJECTED`, `RPC_E_SERVERCALL_RETRYLATER` | `ServerBusy` |
-//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` (also as an exception's `scode`) | `Disconnected` on the root, or when the root probe fails; `ObjectGone` on an object handle whose root still answers |
+//! | `RPC_E_DISCONNECTED`, `CO_E_OBJNOTCONNECTED`, `RPC_E_SERVER_DIED`, `RPC_E_SERVER_DIED_DNE`, `RPC_E_CONNECTION_TERMINATED`, `CO_E_SERVER_STOPPING`, `RPC_S_SERVER_UNAVAILABLE`, `RPC_S_CALL_FAILED`, `RPC_S_CALL_FAILED_DNE`, `RPC_E_INVALID_OBJECT` | `Disconnected` on the root, or when the root probe fails; `ObjectGone` on an object handle whose root still answers |
 //! | anything else | `Com` |
 //!
 //! The backend's own refusals are `InvalidName`, `TooManyArguments`, `ObjectPutRefused`,

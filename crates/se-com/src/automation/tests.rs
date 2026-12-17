@@ -116,6 +116,8 @@ struct Counters {
     child_answer_once: AtomicI32,
     /// When not 0, the `HRESULT` `Vanish` fails with; `RPC_E_DISCONNECTED` otherwise.
     vanish_code: AtomicI32,
+    /// The `scode` of the exception `Refuse` raises.
+    refuse_scode: AtomicI32,
 }
 
 impl Counters {
@@ -141,7 +143,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 16] = [
+const MEMBERS: [(&str, i32); 17] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -158,6 +160,7 @@ const MEMBERS: [(&str, i32); 16] = [
     ("hWnd", 14),
     ("Vanish", 15),
     ("NoInterface", 16),
+    ("Refuse", 17),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -405,12 +408,24 @@ impl IDispatch_Impl for Probe_Impl {
                 None => return Err(DISP_E_MEMBERNOTFOUND.into()),
             },
             // Only this object goes; the server (and its root) stays.
-            // What a dead proxy can answer, and a live object too.
-            16 => return Err(E_NOINTERFACE.into()),
             15 => {
                 let code = self.counters.vanish_code.load(Ordering::SeqCst);
                 let code = if code == 0 { RPC_E_DISCONNECTED } else { HRESULT(code) };
                 return Err(code.into());
+            }
+            // What a dead proxy can answer, and a live object too.
+            16 => return Err(E_NOINTERFACE.into()),
+            // A refusal raised as an exception, with whatever `scode` the test chose: a live
+            // Solid Edge raises server-gone codes this way.
+            17 => {
+                let scode = self.counters.refuse_scode.load(Ordering::SeqCst);
+                // SAFETY: `excep` is the zeroed `EXCEPINFO` the caller passed and owns; the BSTR
+                // moved into it is freed once, by the caller.
+                unsafe {
+                    (*excep).bstrDescription = ManuallyDrop::new(BSTR::from("refused"));
+                    (*excep).scode = scode;
+                }
+                return Err(DISP_E_EXCEPTION.into());
             }
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }

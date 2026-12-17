@@ -66,6 +66,16 @@
 //! included, returns the plain [`AutomationError::Com`] and releases nothing, so a live handle is
 //! never dropped. The root never takes this path, and neither does the result conversion's
 //! `E_NOINTERFACE`, which means "not an automation object".
+//!
+//! An exception (`DISP_E_EXCEPTION`) whose `scode` is a server-gone code is a candidate too, on
+//! the root and on a handle: the server answered the call, and a live Solid Edge 2026 was seen
+//! raising such codes as plain refusals (a variable formula that would make a cycle came back as
+//! `RPC_E_SERVER_DIED`, an unknown name in a formula as `RPC_E_CONNECTION_TERMINATED`). The
+//! worker probes the object that was called; if it answers, refuses as busy or fails otherwise,
+//! the request fails with the plain [`AutomationError::Exception`] (its `scode` and description
+//! kept) and nothing is released. Only a gone answer goes on as above: on the root a full
+//! disconnect, on a handle the root probe, both with the exception's `scode` as the code. A
+//! server-gone code returned by `Invoke` itself is not a candidate and keeps the rule above.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -189,26 +199,37 @@ fn handle_of(target: Target) -> Option<Handle> {
     }
 }
 
-/// Confirms an `E_NOINTERFACE` candidate ([`invoke::is_gone_candidate`]) from a request on an
-/// object handle: `handle` is that handle's object, `None` for a request on the root, which never
-/// takes this path. Probes the handle once; only [`Liveness::Gone`] turns the error into a
-/// [`AutomationError::Disconnected`] naming `member`, for [`Worker::watch`] to decide on. Any
-/// other answer, busy included, keeps the original error, so a live handle is never released.
+/// The object a request was made on, and what it addresses, for [`confirm_gone`].
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    object: &'a IDispatch,
+    target: Target,
+}
+
+/// Confirms a gone candidate ([`invoke::gone_candidate`]): probes the object the request was made
+/// on once. Only [`Liveness::Gone`] turns the error into a [`AutomationError::Disconnected`]
+/// naming `member`, for [`Worker::watch`] to decide on (on a handle, the root probe next). Any
+/// other answer, busy or failed included, keeps the original error, so a live object loses
+/// nothing: no handle is released and the session stays.
 fn confirm_gone<T>(
-    handle: Option<&IDispatch>,
+    asked: Asked<'_>,
     member: &str,
     result: Result<T, AutomationError>,
 ) -> Result<T, AutomationError> {
-    match (handle, result) {
-        (Some(object), Err(error)) if invoke::is_gone_candidate(&error) => {
-            match (invoke::probe(object), error.hresult()) {
-                (Liveness::Gone, Some(hresult)) => {
-                    Err(AutomationError::Disconnected { member: member.to_owned(), hresult })
-                }
-                _ => Err(error),
-            }
+    let error = match result {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let on_handle = handle_of(asked.target).is_some();
+    let hresult = match invoke::gone_candidate(&error, on_handle) {
+        Some(hresult) => hresult,
+        None => return Err(error),
+    };
+    match invoke::probe(asked.object) {
+        Liveness::Gone => {
+            Err(AutomationError::Disconnected { member: member.to_owned(), hresult })
         }
-        (_, result) => result,
+        Liveness::Alive | Liveness::Busy | Liveness::Failed => Err(error),
     }
 }
 
@@ -507,8 +528,9 @@ impl Worker {
         let sent = args.len().saturating_add(usize::from(value.is_some()));
         let outcome = invoke::dispid(&disp, name, access, sent)
             .and_then(|id| invoke::invoke(&disp, id, name, access, built, value));
-        // A dead proxy can answer `E_NOINTERFACE` instead of a server-gone code.
-        let outcome = confirm_gone(handle_of(target).map(|_| &disp), name, outcome);
+        // A dead proxy can answer `E_NOINTERFACE`, and a live server can raise a server-gone code
+        // as an exception's `scode`: probe the object before treating either as gone.
+        let outcome = confirm_gone(Asked { object: &disp, target }, name, outcome);
         drop(disp);
         // On a handle, the handle itself reported its object gone.
         let result = self.watch(target, handle_of(target), outcome)?;
@@ -991,9 +1013,9 @@ impl Session {
         self.submit("type_name", move |worker, _| {
             let disp = worker.target(target)?;
             let name = invoke::type_name(&disp);
-            // The same `E_NOINTERFACE` rule as a member call on a handle.
-            let object = handle_of(target).map(|_| &disp);
-            let name = confirm_gone(object, invoke::TYPE_INFORMATION, name);
+            // The same candidate rule as a member call.
+            let asked = Asked { object: &disp, target };
+            let name = confirm_gone(asked, invoke::TYPE_INFORMATION, name);
             drop(disp);
             worker.watch(target, handle_of(target), name)
         })

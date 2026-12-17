@@ -162,8 +162,9 @@ pub enum AutomationError {
     },
     /// One object went away while the server lives: a call on an object handle (or the
     /// conversion of an object it returned) failed with a server-gone `HRESULT`, or with an
-    /// `E_NOINTERFACE` that a probe of the handle confirmed, and the root object still answered a
-    /// probe (or refused it as busy, which only a live server does). The
+    /// `E_NOINTERFACE` or an exception with a server-gone `scode` that a probe of the handle
+    /// confirmed, and the root object still answered a probe (or refused it as busy, which only a
+    /// live server does). The
     /// handle the call was made on has been released and is stale from now on (when the object
     /// that went away was one the call returned, it was never given a handle and the target stays
     /// live). Every other handle and the root stay as they were: same epoch, no reattach. A

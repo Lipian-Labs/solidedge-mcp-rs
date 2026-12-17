@@ -2,7 +2,8 @@
 //! One object gone while the server lives (issue #39): a server-gone `HRESULT`, or an
 //! `E_NOINTERFACE` a probe of the handle confirmed, from a request on an object handle releases
 //! only that handle while the root still answers ([`AutomationError::ObjectGone`]), and is a full
-//! disconnect otherwise. A child module of `tests.rs`, so it shares that file's helpers and its
+//! disconnect otherwise. An exception whose `scode` is a server-gone code stays an exception
+//! unless a probe of the called object says it is gone. A child module of `tests.rs`, so it shares that file's helpers and its
 //! `IDispatch` double; kept in its own file so that one does not grow.
 
 use windows::Win32::Foundation::{CO_E_OBJNOTCONNECTED, RPC_E_SERVERCALL_RETRYLATER};
@@ -628,4 +629,122 @@ fn a_root_that_stays_busy_during_the_probe_is_object_gone_inside_the_timeout() {
     drop(near);
     revoke_all(&server.far, vec![b_in_far, c_cookie]);
     revoke(&other, b_cookie);
+}
+
+// ---------------------------------------------------------------------------------------------
+// An exception whose `scode` is a server-gone code: a candidate, confirmed by probing the object
+
+/// The `scode`s a live Solid Edge 2026 raised as plain refusals from `Variables.Edit`,
+/// `Variables.Add` and a put of a variable's `Formula`: a formula that would make a cycle, an
+/// unknown name in a formula, a duplicate name, and a variable that refers to itself. The first
+/// two are in the disconnect list.
+const SOLID_EDGE_REFUSALS: [HRESULT; 4] = [
+    HRESULT(0x8001_0007_u32 as i32),
+    HRESULT(0x8001_0006_u32 as i32),
+    HRESULT(0x8001_0005_u32 as i32),
+    HRESULT(0x8001_0019_u32 as i32),
+];
+
+/// The double's answer to `GetTypeInfoCount` and its call count, for the root or the children.
+fn type_info_of(counters: &Counters, target: Target) -> (&AtomicI32, &AtomicUsize) {
+    match target {
+        Target::Root => (&counters.root_answer, &counters.root_probes),
+        Target::Object(_) => (&counters.child_answer, &counters.child_probes),
+    }
+}
+
+/// Each refusal from the root or a child whose probe answers or refuses as busy is the plain
+/// `Exception`, with its `scode` and description: same epoch, same handles, no reattach. Only the
+/// server-gone codes make the worker probe the object that was called, once.
+#[test]
+fn a_server_gone_scode_in_an_exception_from_a_live_object_stays_an_exception() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    session.attach().unwrap();
+    let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let before = session.status().unwrap();
+    for target in [Target::Root, child.into()] {
+        let (answer_slot, calls) = type_info_of(&counters, target);
+        for answer in [0, RPC_E_SERVERCALL_RETRYLATER.0] {
+            for scode in SOLID_EDGE_REFUSALS {
+                answer_slot.store(answer, Ordering::SeqCst);
+                counters.refuse_scode.store(scode.0, Ordering::SeqCst);
+                let probed = calls.load(Ordering::SeqCst);
+                let err = session.call(target, "Refuse", &[]).unwrap_err();
+                answer_slot.store(0, Ordering::SeqCst);
+                assert!(
+                    matches!(&err, AutomationError::Exception { scode: got, description: Some(text), .. } if *got == scode.0 && text == "refused"),
+                    "{target:?}, {answer:#010X}, {scode:?}: {err:?}"
+                );
+                let probes = usize::from(invoke::is_disconnect(scode));
+                assert_eq!(
+                    calls.load(Ordering::SeqCst),
+                    probed.saturating_add(probes),
+                    "{target:?}, {scode:?}"
+                );
+                assert_eq!(session.status().unwrap(), before, "{target:?}, {scode:?}");
+                assert_eq!(counters.live(), 2, "root and child");
+            }
+        }
+    }
+    assert!(session.get(child.into(), "Id", &[]).is_ok());
+    assert!(session.get(Target::Root, "Id", &[]).is_ok());
+    assert_eq!(counters.connects.load(Ordering::SeqCst), 1, "no reattach");
+}
+
+/// `RPC_E_SERVER_DIED` in an exception from a child whose probe says gone, root alive:
+/// `ObjectGone` with that code, that handle released, the rest kept.
+#[test]
+fn a_server_gone_scode_in_an_exception_from_a_gone_child_is_object_gone() {
+    let counters = Arc::new(Counters::default());
+    let session = probe_session(&counters, None, options());
+    let before = session.attach().unwrap();
+    let gone = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let keep = handle(session.get(Target::Root, "Child", &[]).unwrap());
+    let [died, ..] = SOLID_EDGE_REFUSALS;
+    counters.refuse_scode.store(died.0, Ordering::SeqCst);
+    counters.child_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+    let err = session.call(gone.into(), "Refuse", &[]).unwrap_err();
+    counters.child_answer.store(0, Ordering::SeqCst);
+    assert!(
+        matches!(&err, AutomationError::ObjectGone { member, hresult } if member == "Refuse" && *hresult == died.0),
+        "{err:?}"
+    );
+    assert_eq!(counters.child_probes.load(Ordering::SeqCst), 1, "one probe of the child");
+    assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1, "then one of the root");
+    assert!(matches!(
+        session.get(gone.into(), "Id", &[]),
+        Err(AutomationError::StaleHandle { .. })
+    ));
+    assert!(session.get(keep.into(), "Id", &[]).is_ok());
+    assert_eq!(counters.live(), 2, "root and keep");
+    let after = session.status().unwrap();
+    assert!(after.connected);
+    assert_eq!((after.epoch, after.live_handles), (before.epoch, 1));
+}
+
+/// The same with the root gone too, and on a root whose own probe says gone: a full disconnect
+/// with the exception's code.
+#[test]
+fn a_server_gone_scode_in_an_exception_with_a_dead_root_disconnects_fully() {
+    let [died, ..] = SOLID_EDGE_REFUSALS;
+    for on_child in [true, false] {
+        let counters = Arc::new(Counters::default());
+        let session = probe_session(&counters, None, options());
+        let child = handle(session.get(Target::Root, "Child", &[]).unwrap());
+        let target = if on_child { Target::from(child) } else { Target::Root };
+        counters.refuse_scode.store(died.0, Ordering::SeqCst);
+        counters.child_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+        counters.root_answer.store(RPC_E_DISCONNECTED.0, Ordering::SeqCst);
+        let err = session.call(target, "Refuse", &[]).unwrap_err();
+        assert!(
+            matches!(&err, AutomationError::Disconnected { member, hresult } if member == "Refuse" && *hresult == died.0),
+            "{target:?}: {err:?}"
+        );
+        assert_eq!(counters.root_probes.load(Ordering::SeqCst), 1, "{target:?}");
+        assert_eq!(counters.live(), 0, "{target:?}");
+        let status = session.status().unwrap();
+        assert!(!status.connected);
+        assert_eq!(status.live_handles, 0);
+    }
 }
