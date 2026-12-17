@@ -52,9 +52,10 @@ fn exactly_one_of_formula_or_value_is_taken() {
     assert_eq!(value.unwrap().change, Change::Value { value: 3.0, units: ValueUnits::Inch });
     let none = prepare_variable_set(&args(None, Some(2.0), Some(ValueUnitsArg::Scalar)), &reg());
     assert_eq!(none.unwrap().change.text(), "2");
+    let angle = prepare_variable_set(&args(Some("Bend/2"), None, Some(ValueUnitsArg::Deg)), &reg());
+    assert_eq!(angle.unwrap().units, Some(ValueUnits::Degree));
     let cases = [
         (args(Some("1"), Some(1.0), Some(ValueUnitsArg::Mm)), "not both"),
-        (args(Some("1"), None, Some(ValueUnitsArg::Mm)), "`units` goes with `value`"),
         (args(None, Some(1.0), None), "`value` needs `units`"),
         (args(None, None, None), "Give `formula`"),
     ];

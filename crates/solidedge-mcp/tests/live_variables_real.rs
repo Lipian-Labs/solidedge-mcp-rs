@@ -163,3 +163,34 @@ fn a_named_diameter_follows_its_variable_and_a_loop_is_refused() {
     // Kept by the registry: the document and the disc's profile.
     assert_eq!(backend.live_handles().unwrap(), Some(2));
 }
+
+#[test]
+#[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]
+fn angles_and_counts_are_not_taken_for_distances() {
+    let backend = ComBackend::solid_edge(TIMEOUT);
+    let part = match backend.part_new() {
+        Ok(part) => part,
+        Err(e) if e.kind() == ErrorKind::NotRunning => {
+            println!("part_new: Solid Edge not running; nothing is created");
+            return;
+        }
+        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    };
+    let value = |value, units| Change::Value { value, units };
+    let half = |of: &str| Change::Formula(format!("{of}/2"));
+    let (deg, none) = (ValueUnits::Degree, ValueUnits::Scalar);
+    for (name, change, units, expected) in [
+        ("Bend", value(30.0, deg), None, 30_f64.to_radians()),
+        ("Bend", value(45.0, deg), None, 45_f64.to_radians()),
+        ("BendHalf", half("Bend"), Some(deg), 22.5_f64.to_radians()),
+        ("Count", value(4.0, none), None, 4.0),
+        ("Count", value(6.0, none), None, 6.0),
+        ("CountHalf", half("Count"), Some(none), 3.0),
+    ] {
+        let spec = VariableSetSpec::new(part.id, name, change).unwrap().with_units(units);
+        let done = timed(&format!("set {name}"), || backend.variable_set(&spec));
+        let read = changed(name, done).entry.and_then(|e| e.value).expect("the value read back");
+        println!("  {name} = {read} (expected {expected})");
+        assert!((read - expected).abs() < 1e-9, "{name} is {read}");
+    }
+}

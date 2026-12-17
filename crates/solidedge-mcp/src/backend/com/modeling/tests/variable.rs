@@ -119,7 +119,7 @@ fn a_new_name_is_added_with_its_text_and_read_back() {
     let done = set(&fake, "Height", change).unwrap();
     assert_eq!((done.name.as_str(), done.action), ("Height", SetAction::Added));
     let log = fake.log();
-    let added = position(&log, "call vars.Add(Height,50 mm)");
+    let added = position(&log, "call vars.Add(Height,50 mm,1)");
     // The scan was complete, so the new name was not looked up before it was added.
     assert!(position(&log, "call vars.Translate(Height)") > added, "{log:?}");
     let result = done.outcome.unwrap();
@@ -232,6 +232,35 @@ fn a_value_of_another_units_type_is_refused() {
 }
 
 #[test]
+fn a_new_name_gets_the_units_type_of_what_it_is() {
+    let value = |value, units| Change::Value { value, units };
+    for (change, units, call) in [
+        (value(30.0, ValueUnits::Degree), None, "call vars.Add(Height,30 deg,2)"),
+        (value(4.0, ValueUnits::Scalar), None, "call vars.Add(Height,4,58)"),
+        (formula("Bend / 2"), Some(ValueUnits::Degree), "call vars.Add(Height,Bend / 2,2)"),
+        (formula("Bend / 2"), None, "call vars.Add(Height,Bend / 2,1)"),
+    ] {
+        let fake = table();
+        let mut registry = registered(&fake);
+        let spec = VariableSetSpec::new(DocId(1), "Height", change).unwrap().with_units(units);
+        step(&fake, &mut registry, |r, g| variable_set(r, g, &spec)).unwrap();
+        position(&fake.log(), call);
+    }
+}
+
+#[test]
+fn units_given_with_a_formula_must_suit_an_existing_entry() {
+    let fake = table();
+    let mut registry = registered(&fake);
+    let spec = VariableSetSpec::new(DocId(1), "Width", formula("Other / 2"))
+        .unwrap()
+        .with_units(Some(ValueUnits::Degree));
+    let done = step(&fake, &mut registry, |r, g| variable_set(r, g, &spec)).unwrap();
+    assert_eq!(done.outcome, Err(VariableRefusal::Units(1)));
+    assert!(!sent(&fake), "{:?}", fake.log());
+}
+
+#[test]
 fn without_the_query_the_scan_is_partial_and_a_new_name_is_looked_up_first() {
     let mut fake = table();
     fake.unset("vars", "Query");
@@ -242,7 +271,7 @@ fn without_the_query_the_scan_is_partial_and_a_new_name_is_looked_up_first() {
     assert_eq!(done.action, SetAction::Added);
     let log = fake.log();
     let looked = position(&log, "call vars.Translate(Height)");
-    assert!(looked < position(&log, "call vars.Add(Height,Width / 2)"), "{log:?}");
+    assert!(looked < position(&log, "call vars.Add(Height,Width / 2,1)"), "{log:?}");
 }
 
 #[test]

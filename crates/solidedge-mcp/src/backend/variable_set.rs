@@ -37,6 +37,8 @@ pub const MAX_SCALAR: f64 = 1e9;
 pub const UNITS_DISTANCE: i64 = 1;
 /// The units type of an angle.
 pub const UNITS_ANGLE: i64 = 2;
+/// The units type of a number without a unit.
+pub const UNITS_SCALAR: i64 = 58;
 
 /// The unit of a value `se_variable_set` takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,16 @@ impl ValueUnits {
             Self::Inch | Self::Millimetre => units == UNITS_DISTANCE,
             Self::Degree => units == UNITS_ANGLE,
             Self::Scalar => units != UNITS_DISTANCE && units != UNITS_ANGLE,
+        }
+    }
+
+    /// The units type a new variable in these units gets.
+    #[must_use]
+    pub fn units_type(self) -> i64 {
+        match self {
+            Self::Inch | Self::Millimetre => UNITS_DISTANCE,
+            Self::Degree => UNITS_ANGLE,
+            Self::Scalar => UNITS_SCALAR,
         }
     }
 
@@ -127,6 +139,8 @@ pub struct VariableSetSpec {
     pub name: String,
     /// The formula or value.
     pub change: Change,
+    /// What the variable is, when said: a value's unit, or the one given with a formula.
+    pub units: Option<ValueUnits>,
 }
 
 impl VariableSetSpec {
@@ -150,7 +164,25 @@ impl VariableSetSpec {
             }
             Change::Value { value, units } => check_value(*value, *units)?,
         }
-        Ok(Self { document, name: name.to_owned(), change })
+        let units = match &change {
+            Change::Formula(_) => None,
+            Change::Value { units, .. } => Some(*units),
+        };
+        Ok(Self { document, name: name.to_owned(), change, units })
+    }
+
+    /// The same request, its formula giving a variable in `units`.
+    #[must_use]
+    pub fn with_units(mut self, units: Option<ValueUnits>) -> Self {
+        self.units = units.or(self.units);
+        self
+    }
+
+    /// The units type `Variables.Add` gets: without one Solid Edge takes every new variable
+    /// for a distance, so `4` becomes 4 inches and `30 deg` is refused.
+    #[must_use]
+    pub fn new_units_type(&self) -> i64 {
+        self.units.map_or(UNITS_DISTANCE, ValueUnits::units_type)
     }
 }
 

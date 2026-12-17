@@ -7,7 +7,7 @@
 //!
 //! Document: `Variables` (get). The variables collection: `Query` (method), `Count`, `Item`
 //! as `se_variables` reads them, for every entry's name and `Formula`; `Translate(name)`
-//! (method, returns the variable or the dimension of that name); `Add(name, formula)` and
+//! (method, returns the variable or the dimension of that name); `Add(name, formula, units type)` and
 //! `Edit(name, formula)` (methods). An entry: `Formula`, `Value`, `UnitsType` (gets).
 //! Afterwards `Models` -> `Count`, `Item(1)` -> `Body` -> `Volume`, and
 //! `DesignEdgebarFeatures` -> `Count`, `Item` -> `Status`, `Name` (gets and methods as
@@ -62,7 +62,7 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
         if is_known || scan.partial() { translate(reader, variables, &name)? } else { None };
     let action = if entry.is_some() { SetAction::Edited } else { SetAction::Added };
     let place = Place { doc, variables, entry, name: &name, table: &table };
-    let outcome = change(reader, &place, &spec.change)?;
+    let outcome = change(reader, &place, spec)?;
     if let Some(h) = entry {
         reader.release(h);
     }
@@ -74,9 +74,9 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
 fn change<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
-    change: &Change,
+    spec: &VariableSetSpec,
 ) -> Result<Result<SetResult, VariableRefusal>, BackendError> {
-    if let Some(refusal) = precheck(reader, at, change)? {
+    if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
     }
     let volume_before = body_volume(reader, at.doc)?;
@@ -84,7 +84,10 @@ fn change<A: Automation>(
         Some(_) => ("Edit", "Variables.Edit"),
         None => ("Add", "Variables.Add"),
     };
-    let args = [Value::Str(at.name.to_owned()), Value::Str(change.text())];
+    let mut args = vec![Value::Str(at.name.to_owned()), Value::Str(spec.change.text())];
+    if at.entry.is_none() {
+        args.push(Value::Int(spec.new_units_type()));
+    }
     match attempt(reader, Act::Call, at.variables.into(), (member, &args), what)? {
         Ok(Value::Object(h)) => reader.release(h),
         Ok(_) => {}
@@ -98,23 +101,24 @@ fn change<A: Automation>(
 }
 
 /// Our own refusals: a loop the formula would close; a value for an entry with a formula
-/// (Solid Edge would accept it and change nothing) or of another units type.
+/// (Solid Edge would accept it and change nothing); units that do not suit an existing entry.
 fn precheck<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
-    change: &Change,
+    spec: &VariableSetSpec,
 ) -> Result<Option<VariableRefusal>, BackendError> {
-    let units = match change {
-        Change::Formula(f) => {
-            return Ok(find_loop(at.name, f, at.table).map(VariableRefusal::Loop));
-        }
-        Change::Value { units, .. } => *units,
-    };
-    let Some(entry) = at.entry else { return Ok(None) };
+    if let Change::Formula(f) = &spec.change
+        && let Some(path) = find_loop(at.name, f, at.table)
+    {
+        return Ok(Some(VariableRefusal::Loop(path)));
+    }
+    let (Some(entry), Some(units)) = (at.entry, spec.units) else { return Ok(None) };
     let t = Target::from(entry);
-    let formula = reader.string(t, "Formula", "Variable.Formula")?;
-    if let Some(formula) = formula.filter(|f| !f.trim().is_empty()) {
-        return Ok(Some(VariableRefusal::HasFormula(formula)));
+    if matches!(spec.change, Change::Value { .. }) {
+        let formula = reader.string(t, "Formula", "Variable.Formula")?;
+        if let Some(formula) = formula.filter(|f| !f.trim().is_empty()) {
+            return Ok(Some(VariableRefusal::HasFormula(formula)));
+        }
     }
     let kind = reader.integer(t, "UnitsType", "Variable.UnitsType")?;
     Ok(kind.filter(|k| !units.fits(*k)).map(VariableRefusal::Units))

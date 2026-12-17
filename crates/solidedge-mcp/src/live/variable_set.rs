@@ -70,7 +70,9 @@ pub struct VariableSetArgs {
     pub formula: Option<String>,
     /// A value in `units`. Give this or `formula`; an entry that has a formula takes no value.
     pub value: Option<f64>,
-    /// The unit of `value`: "in", "mm", "deg" or "none".
+    /// The unit of `value`: "in", "mm", "deg" or "none". With a `formula` it says what a new
+    /// variable is: give "deg" for an angle and "none" for a count or a switch; without it a new
+    /// variable is a distance.
     pub units: Option<ValueUnitsArg>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
@@ -140,12 +142,9 @@ pub fn prepare_variable_set(
 ) -> Result<VariableSetSpec, String> {
     let document = document_id(&args.document, registered)?;
     let change = match (args.formula.as_deref(), args.value, args.units) {
-        (Some(f), None, None) => Change::Formula(f.to_owned()),
+        (Some(f), None, _) => Change::Formula(f.to_owned()),
         (None, Some(value), Some(units)) => Change::Value { value, units: units.units() },
         (Some(_), Some(_), _) => return Err("Give `formula` or `value`, not both.".to_owned()),
-        (Some(_), None, Some(_)) => {
-            return Err("`units` goes with `value`; a formula carries its own units.".to_owned());
-        }
         (None, Some(_), None) => {
             return Err("`value` needs `units`: \"in\", \"mm\", \"deg\" or \"none\".".to_owned());
         }
@@ -153,7 +152,8 @@ pub fn prepare_variable_set(
             return Err("Give `formula` (like \"Width/2\") or `value` with `units`.".to_owned());
         }
     };
-    VariableSetSpec::new(document, &args.name, change)
+    let spec = VariableSetSpec::new(document, &args.name, change)?;
+    Ok(spec.with_units(args.units.map(ValueUnitsArg::units)))
 }
 
 /// What the change sets, in words.
@@ -229,9 +229,14 @@ fn refusal_text(
             ValueUnits::wanted(*units)
         ),
         VariableRefusal::SolidEdge(code) => format!(
-            "Solid Edge refused to {} {name} with {what}: {}. It keeps the old formula.\n",
+            "Solid Edge refused to {} {name} with {what}: {}. {}\n",
             if done.action == SetAction::Added { "add" } else { "edit" },
-            code.words(name)
+            code.words(name),
+            if done.action == SetAction::Added {
+                "Nothing was added."
+            } else {
+                "It keeps the old formula."
+            }
         ),
     }
 }
