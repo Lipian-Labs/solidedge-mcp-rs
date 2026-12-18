@@ -10,12 +10,19 @@
 //! - counterbore: `Add(34, diameter, counterbore diameter, counterbore depth)`;
 //! - countersink: `Add(35, diameter, 0.0, 0.0, countersink diameter, countersink angle)`. The
 //!   angle is in degrees. The two counterbore arguments must be sent as `0.0`: when they are
-//!   left out the countersink values are ignored and saved defaults are used.
+//!   left out the countersink values are ignored and saved defaults are used;
+//! - counterdrill: `Add(36, diameter, recess diameter, recess depth, 0.0, cone angle)`. The
+//!   `0.0` stands for the countersink diameter, which this type does not use. Solid Edge
+//!   ignores the recess depth given here: it takes it from `HeadClearance` (12.7 mm by
+//!   default), which is put afterwards (see `options`) and read back in its place.
 //!
 //! A V bottom is set afterwards by putting `HoleData.BottomAngle` (degrees). Read back:
 //! `HoleType`, `HoleDiameter`, `CounterboreDiameter`, `CounterboreDepth`,
-//! `CountersinkDiameter`, `CountersinkAngle` and `BottomAngle` (properties), each only when it
-//! was asked for. Such hole data is never deleted.
+//! `CountersinkDiameter`, `CountersinkAngle`, `HeadClearance` and `BottomAngle` (properties),
+//! each only when it was asked for. Such hole data is never deleted.
+//!
+//! What `Add` cannot take (chamfers, what the depth is measured to) is put before the check:
+//! see `options`.
 //!
 //! A tapped hole is `Add(33, diameter)` too, then its thread is set and read back instead (see
 //! `thread`); its hole data is deleted again when the thread is refused.
@@ -24,6 +31,7 @@ use std::fmt::Display;
 
 use se_com::automation::{Handle, Target, Value};
 
+use super::options::put_options;
 use super::thread::tap;
 use crate::backend::BackendError;
 use crate::backend::com::modeling::call_object;
@@ -39,8 +47,9 @@ const ANGLE_TOLERANCE_DEG: f64 = 1e-6;
 /// One number to read back: the member, what was asked, and the tolerance.
 type Asked = (&'static str, f64, f64);
 
-/// Add the hole data of `spec`'s shape, set its V bottom, and check what Solid Edge made of
-/// it; for a tapped hole, set its thread and answer what was read back.
+/// Add the hole data of `spec`'s shape, set its V bottom and its options, and check what
+/// Solid Edge made of it; for a tapped hole, set its thread (and its options with it) and
+/// answer what was read back.
 pub(super) fn hole_data<A: Automation>(
     reader: &mut Reader<'_, A>,
     datas: Handle,
@@ -56,8 +65,22 @@ pub(super) fn hole_data<A: Automation>(
         let read = tap(reader, data, (spec, thread))?;
         return Ok((data, Some(read)));
     }
+    put_options(reader, data, spec).map_err(unused)?;
     verify(reader, data, shape)?;
     Ok((data, None))
+}
+
+/// Adds to a refused option that no hole was added and that its hole data stays; errors
+/// about the connection pass unchanged.
+fn unused(error: BackendError) -> BackendError {
+    let BackendError::Failed { cause } = error else {
+        return error;
+    };
+    let cause = format!(
+        "{}, so no hole was added at this centre; the unused hole data stays in the document",
+        cause.trim_end_matches('.')
+    );
+    BackendError::Failed { cause }
 }
 
 /// The arguments of `HoleDataCollection.Add` for `shape`.
@@ -80,6 +103,15 @@ fn add_args(shape: &HoleShape) -> Vec<Value> {
             Value::Float(diameter),
             Value::Float(angle_deg),
         ],
+        // The zero stands for the countersink diameter, which a counterdrill does not use.
+        HoleKind::Counterdrill { diameter, depth, angle_deg } => vec![
+            kind,
+            hole,
+            Value::Float(diameter),
+            Value::Float(depth),
+            Value::Float(0.0),
+            Value::Float(angle_deg),
+        ],
     }
 }
 
@@ -94,6 +126,12 @@ fn asked(shape: &HoleShape) -> Vec<Asked> {
         }
         HoleKind::Countersink { diameter, angle_deg } => {
             all.push(("CountersinkDiameter", diameter, LENGTH_TOLERANCE_M));
+            all.push(("CountersinkAngle", angle_deg, ANGLE_TOLERANCE_DEG));
+        }
+        // The recess's depth is held by `HeadClearance`, not by `CounterboreDepth`.
+        HoleKind::Counterdrill { diameter, depth, angle_deg } => {
+            all.push(("CounterboreDiameter", diameter, LENGTH_TOLERANCE_M));
+            all.push(("HeadClearance", depth, LENGTH_TOLERANCE_M));
             all.push(("CountersinkAngle", angle_deg, ANGLE_TOLERANCE_DEG));
         }
     }

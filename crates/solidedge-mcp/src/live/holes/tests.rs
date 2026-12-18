@@ -8,6 +8,7 @@ use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::{HoleDone, HoleMade, Located};
 use crate::backend::modeling::{DocId, VolumeAccuracy};
 
+mod options;
 mod tapped;
 
 pub(super) fn reg() -> Registered {
@@ -36,9 +37,15 @@ pub(super) fn args() -> HoleArgs {
         thread_depth: None,
         left_handed: None,
         physical_thread: None,
+        cut_diameter: None,
+        thread_clearance: None,
         depth: None,
         through_all: Some(true),
         bottom_angle: None,
+        depth_to: None,
+        start_chamfer: None,
+        end_chamfer: None,
+        neck_chamfer: None,
         side: None,
         dry_run: None,
     }

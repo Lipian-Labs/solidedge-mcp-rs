@@ -15,14 +15,16 @@
 //! test stops at once without retrying. When Solid Edge is not running it says so and passes.
 //!
 //! The tapped part (`live_holes_real/tapped.rs`) creates another part with the same block and
-//! a tapped hole in it, and closes it without saving; see there.
+//! a tapped hole in it, and closes it without saving; see there. The options part
+//! (`live_holes_real/options.rs`) does the same in two more parts for chamfers, a
+//! counterdrill, a depth to the tip, the cut diameter and a thread clearance.
 
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
     Backend, BackendError, ComBackend, DocId, Element, ErrorKind, ExtrudeSpec, FeatureStatus,
-    HoleDone, HoleExtent, HoleKind, HoleShape, HoleSpec, Located, Point, Side, SketchDone,
-    SketchId, SketchSpec, Units,
+    HoleDone, HoleExtent, HoleKind, HoleOptions, HoleShape, HoleSpec, Located, Point, Side,
+    SketchDone, SketchId, SketchSpec, Units,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,11 +102,13 @@ mod support {
         height
     }
 
-    /// One hole of `shape` at `centre` (millimetres) on plane 1 of `doc`, into its right side.
+    /// One hole of `shape` at `centre` (millimetres) on plane 1 of `doc`, into its right side,
+    /// without options.
     pub(crate) fn one_hole(doc: DocId, centre: (f64, f64), shape: &HoleShape) -> HoleSpec {
         let centres = vec![mm(centre.0, centre.1)];
         let (plane, side, units, shape) = (1, Side::Right, Units::Millimetre, shape.clone());
-        HoleSpec { document: doc, plane, side, centres, shape, units }.checked().unwrap()
+        let options = HoleOptions::default();
+        HoleSpec { document: doc, plane, side, centres, shape, options, units }.checked().unwrap()
     }
 
     /// Check one placed hole: its status, and the volume removed against `expected` (cubic
@@ -134,6 +138,9 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_holes_real/options.rs"]
+mod options;
 #[cfg(test)]
 #[path = "live_holes_real/tapped.rs"]
 mod tapped;

@@ -24,6 +24,7 @@ mod closed;
 mod cutout;
 pub(in crate::backend::com) mod fake;
 mod hole;
+mod hole_options;
 mod part;
 mod registry;
 mod suppress;

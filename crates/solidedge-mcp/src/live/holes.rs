@@ -9,6 +9,9 @@
 //! lists the sizes), so a dry run says it is checked when the hole is made. Its thread is
 //! cosmetic unless `physical_thread` asks for it to be modelled, which only the real call can
 //! confirm too.
+//!
+//! A counterdrill takes the two sizes of a counterbore and the angle of a countersink. The
+//! arguments for chamfers and the other options of a hole are in `options`.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -16,11 +19,13 @@ use serde::Deserialize;
 use super::modeling::{SideArg, UnitsArg, document_id};
 use super::safe_text;
 use crate::backend::modeling::hole::{
-    COUNTERSINK_ANGLE_DEFAULT_DEG, HoleExtent, HoleKind, HoleShape, HoleSpec, Thread, ThreadDepth,
-    check_count,
+    COUNTERDRILL_ANGLE_DEFAULT_DEG, COUNTERSINK_ANGLE_DEFAULT_DEG, HoleExtent, HoleKind, HoleShape,
+    HoleSpec, Thread, ThreadDepth, check_count,
 };
 use crate::backend::modeling::{Point, Registered, Side, Units, length};
 
+use self::options::hole_options;
+pub use self::options::{ChamferArg, CutDiameterArg, DepthToArg};
 pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
 
@@ -35,6 +40,9 @@ const BOTTOM_NEEDS_DEPTH: &str = "`bottom_angle` is for a hole with a `depth`; a
 const TAPPED_WORDS: [&str; 4] = ["tapped", "threaded", "thread", "tap"];
 /// What a counterbore lacks.
 const NO_COUNTERBORE: &str = "A counterbore needs `counterbore_diameter` and `counterbore_depth`.";
+/// What a counterdrill lacks.
+const NO_COUNTERDRILL: &str = "A counterdrill needs `counterbore_diameter` and \
+    `counterbore_depth` (the diameter and the depth of its wide part).";
 /// What a countersink lacks.
 const NO_COUNTERSINK: &str = "A countersink needs `countersink_diameter`.";
 /// What a simple, counterbored or countersunk hole lacks.
@@ -73,19 +81,23 @@ pub struct HoleArgs {
     /// the largest diameter.
     #[schemars(length(min = 1, max = 16))]
     pub at: Vec<CentreArg>,
-    /// "simple" (default), "counterbore", "countersink" or "tapped".
+    /// "simple" (default), "counterbore", "countersink", "counterdrill" or "tapped".
     #[schemars(length(max = 32))]
     pub kind: Option<String>,
     /// The hole's diameter, above zero. Required, except for a tapped hole, which takes none:
     /// its diameter comes from the thread `size`.
     pub diameter: Option<f64>,
-    /// For a counterbore: its diameter, larger than `diameter`.
+    /// For a counterbore or a counterdrill: the diameter of its wide part, larger than
+    /// `diameter`.
     pub counterbore_diameter: Option<f64>,
-    /// For a counterbore: its depth; a finite hole's `depth` includes it.
+    /// For a counterbore or a counterdrill: the depth of its wide part; a finite hole's `depth`
+    /// includes it.
     pub counterbore_depth: Option<f64>,
     /// For a countersink: its diameter at the surface, larger than `diameter`.
     pub countersink_diameter: Option<f64>,
-    /// For a countersink: its full angle in degrees, 60 to 120 (default 82).
+    /// For a countersink: its full angle in degrees, 60 to 120 (default 82). For a
+    /// counterdrill: the full angle of the cone between its two diameters, above 0 and below
+    /// 180 (default 118).
     pub countersink_angle: Option<f64>,
     /// For a tapped hole (required): the hole database to take the thread from, by the name
     /// Solid Edge's hole dialog lists; the sizes come from the hole database Solid Edge is set
@@ -105,14 +117,29 @@ pub struct HoleArgs {
     /// a cosmetic one (default false). The size needs a pitch in the hole database; a thread
     /// Solid Edge cannot model is refused and its hole deleted again.
     pub physical_thread: Option<bool>,
+    /// For a tapped hole whose thread is not modelled: the diameter of the thread the hole is
+    /// cut at, "minor" (default), "tap_drill" or "nominal".
+    pub cut_diameter: Option<CutDiameterArg>,
+    /// With `physical_thread: true`: the clearance of the modelled thread, a length above zero.
+    pub thread_clearance: Option<f64>,
     /// The hole's depth from the plane, above zero; give this or `through_all`.
     pub depth: Option<f64>,
     /// true: through the whole body.
     pub through_all: Option<bool>,
     /// For a hole with a `depth`: the full angle of a V bottom in degrees, above 0 and below
     /// 180 (118 is a common drill point); the depth is then measured to where the cone
-    /// starts. 0 or left out: a flat bottom.
+    /// starts (see `depth_to`). 0 or left out: a flat bottom.
     pub bottom_angle: Option<f64>,
+    /// With `depth` and `bottom_angle`: what the depth is measured to, "flat" (default: where
+    /// the cone starts) or "tip" (the cone's tip).
+    pub depth_to: Option<DepthToArg>,
+    /// A chamfer where the hole starts, e.g. {"setback": 1, "angle": 45} (the angle is from
+    /// the hole's axis, 45 degrees by default): for a simple, tapped or counterbore hole.
+    pub start_chamfer: Option<ChamferArg>,
+    /// A chamfer where the hole leaves the part: only with `through_all`.
+    pub end_chamfer: Option<ChamferArg>,
+    /// For a counterbore: a chamfer where its wide part meets the hole.
+    pub neck_chamfer: Option<ChamferArg>,
     /// "right" (default) or "left": the side of the plane the holes go into, named as for
     /// se_extrude. A side that points away from the material removes nothing.
     pub side: Option<SideArg>,
@@ -192,6 +219,21 @@ fn countersink_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     Ok(HoleKind::Countersink { diameter, angle_deg })
 }
 
+/// A counterdrill's two sizes in metres, named as a counterbore's, and the angle of its cone,
+/// 118 degrees when not given.
+fn counterdrill_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
+    let countersink = [("countersink_diameter", args.countersink_diameter.is_some())];
+    let foreign = [countersink.as_slice(), thread_sizes(args).as_slice()].concat();
+    refuse_foreign("counterdrill", &foreign)?;
+    let (Some(diameter), Some(depth)) = (args.counterbore_diameter, args.counterbore_depth) else {
+        return Err(NO_COUNTERDRILL.to_owned());
+    };
+    let diameter = length(diameter, units, "counterbore_diameter")?;
+    let depth = length(depth, units, "counterbore_depth")?;
+    let angle_deg = args.countersink_angle.unwrap_or(COUNTERDRILL_ANGLE_DEFAULT_DEG);
+    Ok(HoleKind::Counterdrill { diameter, depth, angle_deg })
+}
+
 /// A standard or size, trimmed; `missing` when it was not given or is blank.
 fn thread_text(text: Option<&str>, missing: &str) -> Result<String, String> {
     match text.map(str::trim) {
@@ -237,9 +279,11 @@ fn hole_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
         }
         "counterbore" => counterbore_kind(args, units),
         "countersink" => countersink_kind(args, units),
+        "counterdrill" => counterdrill_kind(args, units),
         tapped if TAPPED_WORDS.contains(&tapped) => tapped_kind(args, units),
         other => Err(format!(
-            "`kind` is \"{}\"; give \"simple\", \"counterbore\", \"countersink\" or \"tapped\".",
+            "`kind` is \"{}\"; give \"simple\", \"counterbore\", \"countersink\", \
+             \"counterdrill\" or \"tapped\".",
             safe_text(other, 40)
         )),
     }
@@ -273,8 +317,8 @@ fn hole_shape(args: &HoleArgs, units: Units) -> Result<HoleShape, String> {
     Ok(HoleShape { diameter, kind, extent })
 }
 
-/// `se_hole`'s checks: the id, the kind with its own sizes, exactly one extent, and the
-/// centres and sizes converted to metres and checked against each other.
+/// `se_hole`'s checks: the id, the kind with its own sizes, exactly one extent, the options,
+/// and the centres and sizes converted to metres and checked against each other.
 ///
 /// # Errors
 ///
@@ -284,12 +328,14 @@ pub fn prepare_hole(args: &HoleArgs, registered: &Registered) -> Result<HoleSpec
     check_count(args.at.len())?;
     let units = args.units.units();
     let shape = hole_shape(args, units)?;
+    let options = hole_options(args, units)?;
     let metres = units.metres();
     let centres = args.at.iter().map(|c| Point { x: c.x * metres, y: c.y * metres }).collect();
     let side = args.side.map_or(Side::Right, SideArg::side);
-    HoleSpec { document, plane: args.plane, side, centres, shape, units }.checked()
+    HoleSpec { document, plane: args.plane, side, centres, shape, options, units }.checked()
 }
 
+mod options;
 mod text;
 
 #[cfg(test)]

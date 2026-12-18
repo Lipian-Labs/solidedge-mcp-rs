@@ -6,9 +6,11 @@
 //! calculated volume is that of a plain hole of that diameter (`HoleShape::cut_at`). A modelled
 //! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
 //! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
+//! The words for chamfers and the other options are in `options`.
 
 use std::fmt::Write as _;
 
+use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
 use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::thread::MAX_THREAD_TEXT;
 use crate::backend::modeling::hole::{
@@ -22,12 +24,6 @@ use crate::live::safe_text;
 /// Why a through-all hole has no calculated volume.
 const NO_CALCULATED: &str = "A through-all hole is as long as the part is thick there, so no \
     volume is calculated to compare with.";
-/// Why a tapped hole has no calculated volume before it is made.
-const NO_CALCULATED_YET: &str = "A tapped hole is cut at its thread's minor diameter, which \
-    Solid Edge gives when the hole is made, so no volume is calculated yet.";
-/// Why a tapped hole whose minor diameter was not read has no calculated volume.
-const NO_MINOR: &str = "The thread's minor diameter could not be read, so no volume is \
-    calculated to compare with.";
 /// What a dry run of a tapped hole cannot check.
 const SIZE_LATER: &str = "The size is checked when the hole is made: Solid Edge has no call \
     that lists the sizes of a hole database, and a dry run sends nothing.";
@@ -49,7 +45,8 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", safe_text(text, MAX_THREAD_TEXT))
 }
 
-/// A counterbore's or countersink's sizes in words, after a comma; empty for other kinds.
+/// A counterbore's, countersink's or counterdrill's sizes in words, after a comma; empty for
+/// other kinds.
 fn head_words(kind: &HoleKind, units: Units) -> String {
     let shown = |metres: f64| in_units(metres, units);
     match kind {
@@ -60,6 +57,11 @@ fn head_words(kind: &HoleKind, units: Units) -> String {
         HoleKind::Countersink { diameter, angle_deg } => {
             format!(", countersink {} wide at {angle_deg} degrees", shown(*diameter))
         }
+        HoleKind::Counterdrill { diameter, depth, angle_deg } => format!(
+            ", counterdrill {} wide and {} deep with a cone of {angle_deg} degrees",
+            shown(*diameter),
+            shown(*depth)
+        ),
     }
 }
 
@@ -88,10 +90,10 @@ fn thread_words(thread: &Thread, units: Units) -> String {
     )
 }
 
-/// The shape in words, in the caller's unit: kind, sizes and extent.
+/// The shape in words, in the caller's unit: kind, sizes, extent and options.
 fn shape_words(spec: &HoleSpec) -> String {
     let shape = &spec.shape;
-    let extent = extent_words(shape.extent, spec.units);
+    let extent = format!("{}{}", extent_words(shape.extent, spec.units), option_words(spec));
     if let HoleKind::Tapped(thread) = &shape.kind {
         return format!("tapped hole(s) {}, {extent}", thread_words(thread, spec.units));
     }
@@ -108,37 +110,37 @@ fn centre_words(centre: Point, units: Units) -> String {
     format!("({}, {})", in_units(centre.x, units), in_units(centre.y, units))
 }
 
-/// What a hole of the spec's shape removes from solid material, in cubic metres; for a tapped
-/// hole, at the minor diameter `made` read back.
+/// What a hole of the spec's shape removes from solid material without its chamfers, in cubic
+/// metres; for a tapped hole, at the diameter it is cut at (the minor diameter unless another
+/// was asked), as `made` read it back.
 fn calculated(spec: &HoleSpec, made: Option<&HoleMade>) -> Option<f64> {
     if !matches!(spec.shape.kind, HoleKind::Tapped(_)) {
-        return spec.shape.volume();
+        return spec.options.volume(&spec.shape);
     }
-    let minor = made?.thread.as_ref()?.minor?;
-    spec.shape.cut_at(minor).volume()
+    let cut = spec.options.cut_at(made?.thread.as_ref()?)?;
+    spec.options.volume(&spec.shape.cut_at(cut))
 }
 
 /// [`calculated`] as a sentence, or why there is none.
 fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     if let Some(volume) = calculated(spec, made) {
-        if spec.shape.models_thread() {
-            return format!(
-                "Calculated: a plain hole at the thread's minor diameter removes {} from solid \
-                 material. {MODELLED_MORE}",
-                volume_words(volume)
-            );
-        }
+        let hole = if spec.shape.models_thread() {
+            "a plain hole at the thread's minor diameter"
+        } else {
+            "a hole of this shape"
+        };
+        let more = more_words(spec).map(|more| format!(" {more}")).unwrap_or_default();
         return format!(
-            "Calculated: a hole of this shape removes {} from solid material.",
+            "Calculated: {hole} removes {} from solid material.{more}",
             volume_words(volume)
         );
     }
-    let sentence = match (spec.shape.extent, made) {
-        (HoleExtent::ThroughAll, _) => NO_CALCULATED,
-        (HoleExtent::Finite { .. }, None) => NO_CALCULATED_YET,
-        (HoleExtent::Finite { .. }, Some(_)) => NO_MINOR,
-    };
-    sentence.to_owned()
+    let cut = spec.options.cut();
+    match (spec.shape.extent, made) {
+        (HoleExtent::ThroughAll, _) => NO_CALCULATED.to_owned(),
+        (HoleExtent::Finite { .. }, None) => not_yet_words(cut),
+        (HoleExtent::Finite { .. }, Some(_)) => not_read_words(cut),
+    }
 }
 
 /// The text of a dry run. A tapped hole's size is not checked: that needs Solid Edge.
@@ -169,14 +171,11 @@ fn read_words(metres: Option<f64>, units: Units) -> String {
 }
 
 /// The line of the thread a tapped hole's data read back: standard, size, the nominal, tap
-/// drill and minor diameters, whether the thread is modelled, its depth and its hand.
-fn thread_line(thread: &Thread, read: &ThreadRead, units: Units) -> String {
-    let minor = read_words(read.minor, units);
-    let minor = if read.physical {
-        format!("minor diameter {minor}, the thread modelled in the solid (a physical thread)")
-    } else {
-        format!("cut at the minor diameter {minor}")
-    };
+/// drill and minor diameters, the diameter the hole is cut at or that the thread is modelled,
+/// its depth and its hand.
+fn thread_line(spec: &HoleSpec, thread: &Thread, read: &ThreadRead) -> String {
+    let units = spec.units;
+    let minor = cut_words(&spec.options, read, units);
     format!(
         "Thread read back: {} from the hole database {}, nominal diameter {}, tap drill \
          diameter {}, {minor}; thread depth {}; {}-hand.\n",
@@ -318,7 +317,7 @@ fn opening(spec: &HoleSpec, done: &HoleDone) -> String {
     if let (HoleKind::Tapped(thread), Some(read)) =
         (&spec.shape.kind, first.and_then(|h| h.thread.as_ref()))
     {
-        out.push_str(&thread_line(thread, read, spec.units));
+        out.push_str(&thread_line(spec, thread, read));
     }
     let _ = writeln!(out, "{}", calculated_words(spec, first));
     out
@@ -352,3 +351,5 @@ pub fn hole_text(spec: &HoleSpec, done: &HoleDone) -> Result<String, String> {
     );
     Ok(out)
 }
+
+mod options;

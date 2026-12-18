@@ -8,6 +8,8 @@ use super::*;
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::VolumeAccuracy;
 
+mod options;
+
 /// Millimetres as metres.
 fn mm(value: f64) -> f64 {
     value * Units::Millimetre.metres()
@@ -46,6 +48,7 @@ fn spec(centres: Vec<Point>, shape: HoleShape) -> HoleSpec {
         side: Side::Right,
         centres,
         shape,
+        options: HoleOptions::default(),
         units: Units::Millimetre,
     }
 }
