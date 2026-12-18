@@ -21,8 +21,10 @@ use super::{
 };
 use crate::help::SampleLanguage;
 
+mod browse;
 mod walk;
 
+pub use browse::TypeEntry;
 pub use walk::WalkSkipped;
 
 /// What a search hit is.

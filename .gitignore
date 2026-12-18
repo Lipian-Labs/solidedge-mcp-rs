@@ -17,6 +17,7 @@
 
 # Rust
 /target/
+/crates/se-index-browser/target/
 
 # .NET
 bin/
