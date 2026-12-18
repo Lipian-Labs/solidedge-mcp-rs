@@ -12,7 +12,8 @@
 //! database "ANSI Metric" with its thread modelled, checks that the thread reads back as
 //! modelled and that it removed more than a cylinder of the minor diameter (measured: 459.48
 //! mm^3 against 379.77 for the cosmetic hole; this needs a pitch on the M6 row of that hole
-//! database). Then it asks for the size "9/9-99 XX", which no
+//! database). It places another such M6 hole to the next face and checks that it removed what
+//! was measured, 458.893 mm^3. Then it asks for the size "9/9-99 XX", which no
 //! hole database has, and checks that it is refused and leaves the count of hole data as it
 //! was. Last it gives the kept handles back and closes the part without saving. Each COM call
 //! times out after 30 s; on any error the test stops at once without retrying (the part may
@@ -36,6 +37,9 @@ const NOMINAL_M: f64 = 0.00635;
 /// The hole database and the size of the hole whose thread is modelled.
 const METRIC_STANDARD: &str = "ANSI Metric";
 const METRIC_SIZE: &str = "M6";
+/// The difference allowed between two modelled threads of one size: the helical faces differ a
+/// little with the hole's place (cubic metres; 0.2 cubic millimetres was measured).
+const MODELLED_TOLERANCE_M3: f64 = 1e-9;
 /// A size no hole database has.
 const UNKNOWN_SIZE: &str = "9/9-99 XX";
 /// The difference allowed between a diameter read back and the expected one (metres).
@@ -128,6 +132,19 @@ fn a_tapped_hole_is_cut_at_its_minor_diameter_and_an_unknown_size_is_refused() {
     let cylinder = spec.shape.cut_at(minor).volume_over(height);
     let removed = done.removed_by(0).expect("the volume removed");
     assert!(removed > cylinder + HOLE_TOLERANCE_M3, "removed {removed} m^3, cylinder {cylinder}");
+
+    // The same M6 hole to the next face, its thread modelled: in a plain block the next face
+    // is the far one, so it removes what the through-all hole did.
+    let through_all = threaded((METRIC_STANDARD, METRIC_SIZE), true);
+    let shape = HoleShape { extent: HoleExtent::ThroughNext, ..through_all };
+    let spec = one_hole(doc, (-10.0, 5.0), &shape);
+    let done = timed("hole (physical thread, through next)", || backend.hole(&spec));
+    let thread = done.holes[0].thread.clone().expect("the thread read back");
+    assert!(thread.physical, "the thread was not modelled: {thread:?}");
+    assert_eq!(done.holes[0].status, Some(FeatureStatus::Ok));
+    let to_next = done.removed_by(0).expect("the volume removed");
+    println!("  removed {to_next} m^3 to the next face, {removed} m^3 through all");
+    assert!((to_next - removed).abs() <= MODELLED_TOLERANCE_M3, "{to_next} m^3 against {removed}");
 
     // A size no hole database has: refused, and its hole data deleted again.
     let before = count(&backend, &datas);

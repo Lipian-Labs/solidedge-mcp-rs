@@ -22,6 +22,9 @@ use crate::live::safe_text;
 /// Why a through-all hole has no calculated volume.
 const NO_CALCULATED: &str = "A through-all hole is as long as the part is thick there, so no \
     volume is calculated to compare with.";
+/// Why a through-next hole has no calculated volume.
+const NO_CALCULATED_NEXT: &str = "A through-next hole is as long as the way to the next face of \
+    the body, so no volume is calculated to compare with.";
 /// Why a tapped hole has no calculated volume before it is made.
 const NO_CALCULATED_YET: &str = "A tapped hole is cut at its thread's minor diameter, which \
     Solid Edge gives when the hole is made, so no volume is calculated yet.";
@@ -67,6 +70,7 @@ fn head_words(kind: &HoleKind, units: Units) -> String {
 fn extent_words(extent: HoleExtent, units: Units) -> String {
     match extent {
         HoleExtent::ThroughAll => "through all".to_owned(),
+        HoleExtent::ThroughNext => "through to the next face".to_owned(),
         HoleExtent::Finite { depth, bottom_angle_deg: None } => {
             format!("{} deep with a flat bottom", in_units(depth, units))
         }
@@ -135,6 +139,7 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     }
     let sentence = match (spec.shape.extent, made) {
         (HoleExtent::ThroughAll, _) => NO_CALCULATED,
+        (HoleExtent::ThroughNext, _) => NO_CALCULATED_NEXT,
         (HoleExtent::Finite { .. }, None) => NO_CALCULATED_YET,
         (HoleExtent::Finite { .. }, Some(_)) => NO_MINOR,
     };

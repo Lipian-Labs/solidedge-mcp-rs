@@ -8,6 +8,7 @@ use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::{HoleDone, HoleMade, Located};
 use crate::backend::modeling::{DocId, VolumeAccuracy};
 
+mod next;
 mod tapped;
 
 pub(super) fn reg() -> Registered {
@@ -38,6 +39,7 @@ pub(super) fn args() -> HoleArgs {
         physical_thread: None,
         depth: None,
         through_all: Some(true),
+        through_next: None,
         bottom_angle: None,
         side: None,
         dry_run: None,
@@ -160,7 +162,7 @@ fn bad_arguments_are_refused_with_what_was_given() {
         (HoleArgs { diameter: Some(0.0), ..args() }, "`diameter` is 0 mm; give a length above"),
         (HoleArgs { diameter: None, ..args() }, "Give the hole's `diameter` (only a tapped hole"),
         (HoleArgs { kind: kind("slot"), ..args() }, "`kind` is \"slot\"; give \"simple\""),
-        (HoleArgs { depth: Some(10.0), ..args() }, "Give `depth` or `through_all: true`, not both"),
+        (HoleArgs { depth: Some(10.0), ..args() }, "Give only one of `depth`, `through_all"),
         (HoleArgs { through_all: None, ..args() }, "Give the hole's depth as `depth`, or"),
         (HoleArgs { through_all: Some(false), ..args() }, "Give the hole's depth as `depth`, or"),
         (HoleArgs { depth: Some(-2.0), ..blind() }, "`depth` is -2 mm"),

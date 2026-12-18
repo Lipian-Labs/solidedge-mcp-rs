@@ -108,6 +108,8 @@ pub enum HoleExtent {
     },
     /// Through the whole body.
     ThroughAll,
+    /// From the plane to the next face of the body.
+    ThroughNext,
 }
 
 /// The shape every hole of one call has, in metres and degrees.
@@ -118,7 +120,7 @@ pub struct HoleShape {
     pub diameter: f64,
     /// Its kind.
     pub kind: HoleKind,
-    /// Its depth, or through all.
+    /// Its depth, through all, or to the next face.
     pub extent: HoleExtent,
 }
 
@@ -259,9 +261,9 @@ impl HoleShape {
         PI * r * r * length + self.head_volume() + self.bottom_volume()
     }
 
-    /// [`HoleShape::volume_over`] the hole's own depth; `None` for a through-all hole, whose
-    /// length is the part's and not known here, and for a tapped hole, whose diameter is its
-    /// thread's (see [`HoleShape::cut_at`]).
+    /// [`HoleShape::volume_over`] the hole's own depth; `None` for a through-all or through-next
+    /// hole, whose length is the part's and not known here, and for a tapped hole, whose
+    /// diameter is its thread's (see [`HoleShape::cut_at`]).
     #[must_use]
     pub fn volume(&self) -> Option<f64> {
         if let HoleKind::Tapped(_) = self.kind {
@@ -269,7 +271,7 @@ impl HoleShape {
         }
         match self.extent {
             HoleExtent::Finite { depth, .. } => Some(self.volume_over(depth)),
-            HoleExtent::ThroughAll => None,
+            HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
         }
     }
 }
@@ -282,7 +284,7 @@ fn check_extent(extent: HoleExtent, units: Units) -> Result<Option<f64>, String>
             check_bottom_angle(bottom_angle_deg)?;
             Ok(Some(depth))
         }
-        HoleExtent::ThroughAll => Ok(None),
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext => Ok(None),
     }
 }
 

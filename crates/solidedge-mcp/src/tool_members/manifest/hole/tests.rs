@@ -51,6 +51,7 @@ fn every_offered_member_names_an_argument_of_the_tool() {
         "physical_thread",
         "depth",
         "through_all",
+        "through_next",
         "bottom_angle",
     ];
     let holes = include_str!("../../../live/holes.rs");

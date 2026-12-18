@@ -18,9 +18,9 @@
 //!   `ThreadNominalDiameter`, `ThreadTapDrillDiameter` and `ThreadMinorDiameter` (metres). The
 //!   hole is cut at the minor diameter. `HoleDiameter` is never put after it: that wipes the
 //!   thread data;
-//! - `ThreadDepthMethod` (44 the full depth of the hole, 16 through all, 13 finite) and, when
-//!   finite, `ThreadDepth` (metres). It reads 13 with a default depth once the treatment is set,
-//!   so it is always put;
+//! - `ThreadDepthMethod` (44 the full depth of the hole, 16 through all, 13 finite; a
+//!   through-next hole gets 16 too) and, when finite, `ThreadDepth` (metres). It reads 13 with
+//!   a default depth once the treatment is set, so it is always put;
 //! - `IsThreadLeftHanded` (bool).
 //!
 //! Solid Edge raises no error for an unknown standard or size (see the plain data's `thread`),

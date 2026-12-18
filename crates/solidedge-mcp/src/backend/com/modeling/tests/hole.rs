@@ -25,6 +25,15 @@ pub(super) const AFTER: f64 = 2.4e-6;
 const RECESS: f64 = 0.125 * IN;
 /// A centre off both axes, where the scripted dimensions measure right.
 pub(super) const OFF_AXES: (f64, f64) = (OFFSET, OFFSET);
+/// The `Holes` methods that add a hole.
+const ADDS: [&str; 6] = [
+    "AddFinite",
+    "AddThroughAll",
+    "AddThroughNext",
+    "AddFiniteEx",
+    "AddThroughAllEx",
+    "AddThroughNextEx",
+];
 /// The two dimension calls of [`OFF_AXES`]: from the y axis for x, from the x axis for y.
 const DIM_X: &str =
     "call dims.AddDistanceBetweenObjects(basey,0,0.0127,0,false,centre,0.0127,0.0127,0,true)";
@@ -71,7 +80,7 @@ pub(super) fn drilled(shape: &HoleShape) -> Fake {
     }
     f.obj("profile", "Holes2d", "centres");
     f.obj("centres", "Add", "centre");
-    for member in ["AddFinite", "AddThroughAll", "AddFiniteEx", "AddThroughAllEx"] {
+    for member in ADDS {
         f.obj("holes", member, "hole");
         f.effect(("holes", member), ("body", "Volume"), Value::Float(AFTER));
     }
