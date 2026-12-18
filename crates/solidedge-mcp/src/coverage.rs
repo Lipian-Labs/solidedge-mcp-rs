@@ -25,8 +25,10 @@ mod verdict;
 #[cfg(test)]
 mod testing;
 
+pub(crate) use command::open_index;
 pub use command::{CoverageArgs, run};
 pub use report::render;
+pub(crate) use report::table;
 pub use scan::scan;
 pub use set::{SetCounts, SetReason, SetVerdict, set_verdict};
 pub use tally::{Counts, ModeCounts, Provenance, Tally};
