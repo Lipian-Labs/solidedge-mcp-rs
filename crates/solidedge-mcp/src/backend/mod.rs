@@ -54,7 +54,9 @@ pub use features::{
 pub use generic::{
     GenericOutcome, GenericRefusal, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest,
 };
-pub use lifecycle::{CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved};
+pub use lifecycle::{
+    CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved,
+};
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
 pub use modeling::suppress::{

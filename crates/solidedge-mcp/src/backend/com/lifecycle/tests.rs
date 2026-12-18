@@ -9,9 +9,9 @@ use std::fs;
 use se_com::automation::{AutomationError, Value};
 
 use super::{close, open, save};
+use crate::backend::com::Reader;
 use crate::backend::com::modeling::tests::fake::Fake;
 use crate::backend::com::modeling::{Registry, run};
-use crate::backend::com::Reader;
 use crate::backend::lifecycle::{CloseSpec, DocumentRefusal, OpenSpec, SaveSpec};
 use crate::backend::modeling::DocId;
 use crate::backend::{BackendError, DocumentKind, ErrorKind};

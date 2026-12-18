@@ -18,8 +18,8 @@ use se_com::automation::{Handle, Target, Value};
 use super::modeling::Registry;
 use super::{Act, Automation, BackendError, ListOptions, Reader, read_documents};
 use crate::backend::lifecycle::{
-    CloseSpec, Closed, DocumentRefusal, MAX_DOCUMENTS_SCANNED, OpenSpec, Opened, Outcome,
-    SaveSpec, Saved, file_size, kind_from_extension, own_file_on_network, still_free,
+    CloseSpec, Closed, DocumentRefusal, MAX_DOCUMENTS_SCANNED, OpenSpec, Opened, Outcome, SaveSpec,
+    Saved, file_size, kind_from_extension, own_file_on_network, still_free,
 };
 use crate::backend::modeling::{DocId, MAX_DOCUMENTS};
 use crate::backend::{DocumentKind, DocumentList};

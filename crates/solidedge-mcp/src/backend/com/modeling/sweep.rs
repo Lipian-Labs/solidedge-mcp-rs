@@ -39,11 +39,11 @@ use crate::backend::BackendError;
 use crate::backend::com::properties::{count, item};
 use crate::backend::com::{Act, Automation, Object, Reader};
 use crate::backend::features::FeatureStatus;
-use crate::backend::modeling::{Element, Needs};
 use crate::backend::modeling::sweep::{
     PROFILE_OPEN, PathJoint, SWEEP_EXTENT_NONE, SWEEP_MATERIAL_SIDE, SWEEP_PROFILE_KIND,
     SWEEP_ZERO, SweepDone, SweepSpec,
 };
+use crate::backend::modeling::{Element, Needs};
 
 /// How many paths and how many sections one sweep gets.
 const ONE: i64 = 1;

@@ -62,9 +62,8 @@ mod support {
     pub(crate) fn change(backend: &ComBackend, doc: DocId, formula: &str) {
         let spec = VariableSetSpec::new(doc, "Width", Change::Formula(formula.to_owned()));
         let spec = spec.unwrap();
-        let set = timed(&format!("variable_set (Width = {formula})"), || {
-            backend.variable_set(&spec)
-        });
+        let set =
+            timed(&format!("variable_set (Width = {formula})"), || backend.variable_set(&spec));
         assert!(set.outcome.is_ok(), "{:?}", set.outcome);
     }
 

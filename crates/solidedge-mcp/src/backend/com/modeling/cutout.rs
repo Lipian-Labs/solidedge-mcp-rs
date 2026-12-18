@@ -17,9 +17,7 @@ use super::feature::{ModelCall, PROFILE_SIDE, add_to_model, body_facts, finish, 
 use super::registry::Registry;
 use crate::backend::BackendError;
 use crate::backend::com::{Automation, Reader};
-use crate::backend::modeling::{
-    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Needs,
-};
+use crate::backend::modeling::{CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Needs};
 
 /// An extruded cutout, finite or through all.
 pub(in crate::backend::com) fn cut_extrude<A: Automation>(
