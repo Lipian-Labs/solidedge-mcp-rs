@@ -193,7 +193,7 @@ mod support {
             let each = s.removes.unwrap_or(CYLINDER);
             let depth = match spec.shape.extent {
                 HoleExtent::Finite { depth, .. } => Some(depth),
-                HoleExtent::ThroughAll => None,
+                HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
             };
             let mut volume = BEFORE;
             let mut holes = Vec::new();
@@ -318,6 +318,9 @@ mod support {
 use support::*;
 
 #[cfg(test)]
+#[path = "live_holes/next.rs"]
+mod next;
+#[cfg(test)]
 #[path = "live_holes/tapped.rs"]
 mod tapped;
 
@@ -375,8 +378,8 @@ async fn bad_arguments_are_refused_with_nothing_sent() {
     let backend = seeded();
     let client = connect(Mode::Full, Arc::clone(&backend)).await;
     for (extra, expected) in [
-        (json!({}), "Give the hole's depth as `depth`, or `through_all: true`."),
-        (json!({"depth": 10, "through_all": true}), "Give `depth` or `through_all: true`, not"),
+        (json!({}), "Give the hole's depth as `depth`, or `through_all: true`, or"),
+        (json!({"depth": 10, "through_all": true}), "Give only one of `depth`, `through_all"),
         (json!({"through_all": true, "kind": "tapped"}), "`diameter` given for a tapped hole"),
         (json!({"through_all": true, "kind": "slot"}), "`kind` is \"slot\""),
         (json!({"through_all": true, "document": "doc-9"}), "No document doc-9 was created"),

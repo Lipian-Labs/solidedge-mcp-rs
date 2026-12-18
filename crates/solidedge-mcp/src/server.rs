@@ -1660,8 +1660,9 @@ impl SolidEdgeServer {
     /// `countersink_angle`, 82 degrees by default) with a `diameter`, or "tapped" with no
     /// diameter but a `standard` (the hole database) and a thread `size` (e.g. "M6" or "1/4-20
     /// UNC"), an optional `thread_depth` (the full depth by default), `left_handed` and
-    /// `physical_thread`; then `depth` (with an optional V `bottom_angle`) or `through_all:
-    /// true`, into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
+    /// `physical_thread`; then one of `depth` (with an optional V `bottom_angle`),
+    /// `through_all: true` and `through_next: true` (to the next face of the body),
+    /// into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
     /// hole's sizes come from the hole database Solid Edge is set to use, and
     /// an unknown size is refused (Solid Edge has no list of sizes; a dry run cannot check it).
     /// Its thread is

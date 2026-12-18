@@ -16,7 +16,7 @@ use crate::backend::modeling::hole::{
 };
 
 /// The size asked for, and what the scripted thread table gives for it (metres).
-const SIZE: &str = "1/4-20 UNC";
+pub(super) const SIZE: &str = "1/4-20 UNC";
 const NOMINAL: f64 = 0.00635;
 const TAP_DRILL: f64 = 0.005_105_4;
 const MINOR: f64 = 0.004_975_9;
@@ -32,13 +32,13 @@ const FIRST_PUTS: [&str; 5] = [
 const MODELLED_READ: &str = "get hole.CreatePhysicalThread";
 
 /// A right-hand thread of [`SIZE`] from the invented hole database "Test Inch".
-fn unc(depth: ThreadDepth) -> Thread {
+pub(super) fn unc(depth: ThreadDepth) -> Thread {
     let (standard, size) = ("Test Inch".to_owned(), SIZE.to_owned());
     Thread { standard, size, depth, left_handed: false, physical: false }
 }
 
 /// A tapped hole of [`SIZE`] of `extent` whose thread is to be modelled.
-fn modelled(extent: HoleExtent) -> HoleShape {
+pub(super) fn modelled(extent: HoleExtent) -> HoleShape {
     HoleShape::tapped(Thread { physical: true, ..unc(ThreadDepth::Full) }, extent)
 }
 
@@ -52,7 +52,7 @@ fn finite() -> HoleExtent {
 
 /// A part whose holes come out OK and whose hole data reads back the thread `described`,
 /// with the diameters of [`SIZE`].
-fn threaded(described: &str) -> Fake {
+pub(super) fn threaded(described: &str) -> Fake {
     let simple = HoleShape { diameter: DIAMETER, kind: HoleKind::Simple, extent: through() };
     let mut f = drilled(&simple);
     f.val("data", "ThreadDescription", Value::Str(described.to_owned()));

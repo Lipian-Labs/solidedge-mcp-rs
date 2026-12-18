@@ -106,11 +106,13 @@ fn a_v_bottom_adds_a_cone_below_the_depth() {
 }
 
 #[test]
-fn a_through_all_hole_has_no_volume_of_its_own_but_one_over_a_length() {
-    let hole = shape(counterbore(10.0, 3.0), HoleExtent::ThroughAll);
-    assert_eq!(hole.volume(), None);
-    let same_depth = shape(counterbore(10.0, 3.0), finite(20.0));
-    assert!(close(hole.volume_over(mm(20.0)), same_depth.volume().unwrap()));
+fn a_through_hole_has_no_volume_of_its_own_but_one_over_a_length() {
+    for extent in [HoleExtent::ThroughAll, HoleExtent::ThroughNext] {
+        let hole = shape(counterbore(10.0, 3.0), extent);
+        assert_eq!(hole.volume(), None, "{extent:?}");
+        let same_depth = shape(counterbore(10.0, 3.0), finite(20.0));
+        assert!(close(hole.volume_over(mm(20.0)), same_depth.volume().unwrap()), "{extent:?}");
+    }
 }
 
 #[test]
@@ -128,6 +130,8 @@ fn good_holes_of_every_kind_pass() {
     let v_bottom = HoleExtent::Finite { depth: mm(10.0), bottom_angle_deg: Some(118.0) };
     for good in [
         shape(HoleKind::Simple, HoleExtent::ThroughAll),
+        shape(HoleKind::Simple, HoleExtent::ThroughNext),
+        shape(counterbore(10.0, 30.0), HoleExtent::ThroughNext),
         shape(HoleKind::Simple, v_bottom),
         shape(counterbore(10.0, 3.0), finite(10.0)),
         shape(counterbore(10.0, 30.0), HoleExtent::ThroughAll),
@@ -300,8 +304,10 @@ fn the_thread_depth_method_follows_the_thread_and_the_hole() {
     for (depth, extent, method) in [
         (ThreadDepth::Full, finite(10.0), 44),
         (ThreadDepth::Full, HoleExtent::ThroughAll, 16),
+        (ThreadDepth::Full, HoleExtent::ThroughNext, 16),
         (short, finite(10.0), 13),
         (short, HoleExtent::ThroughAll, 13),
+        (short, HoleExtent::ThroughNext, 13),
     ] {
         assert_eq!(unc(depth).depth_method(extent), method, "{depth:?} {extent:?}");
     }

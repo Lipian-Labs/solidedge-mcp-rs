@@ -6,9 +6,11 @@
 //!
 //! It never starts Solid Edge and never lists, opens, activates, changes, saves or closes a
 //! document it did not create: it creates one new part document and builds a test block in it,
-//! 40 x 30 x 20 mm centred on the z axis, then places three holes from the block's base plane:
-//! a 6 mm hole through all, a 5 mm hole 10 mm deep with a 9 mm counterbore 3 mm deep, and a
-//! 5 mm hole through all with a 10 mm countersink of 90 degrees. Each volume removed is
+//! 40 x 30 x 20 mm centred on the z axis, then places four holes from the block's base plane:
+//! a 6 mm hole through all, a 6 mm hole to the next face (in a plain block the far face, so it
+//! removes the same: measured 565.487 mm^3), a 5 mm hole 10 mm deep with a 9 mm counterbore
+//! 3 mm deep, and a 5 mm hole through all with a 10 mm countersink of 90 degrees. Each volume
+//! removed is
 //! compared with the calculated one. Last it asks for a hole off the block and checks that the
 //! miss is an error and leaves no handle behind. It leaves that one new, unsaved part open in
 //! Solid Edge; close it without saving. Each COM call times out after 30 s; on any error the
@@ -153,14 +155,19 @@ fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an
     let doc = part.id;
     let height = block(&backend, doc);
 
-    // A simple hole through all, off both axes: both coordinates are driven.
-    let simple = HoleKind::Simple;
-    let shape = HoleShape { diameter: metres(6.0), kind: simple, extent: HoleExtent::ThroughAll };
-    let spec = one_hole(doc, (-12.0, -6.0), &shape);
-    let done = timed("hole (through all)", || backend.hole(&spec));
-    check_hole("through hole", &done, shape.volume_over(height));
-    assert!(is_driven(&done.holes[0].x) && is_driven(&done.holes[0].y), "{:?}", done.holes[0]);
-    assert_eq!(done.holes[0].depth, None);
+    // A simple hole through all and one to the next face, off both axes: both coordinates are
+    // driven. In a plain block the next face is the far one, so both remove the same.
+    for (label, extent, centre) in [
+        ("hole (through all)", HoleExtent::ThroughAll, (-12.0, -6.0)),
+        ("hole (through next)", HoleExtent::ThroughNext, (-12.0, 6.0)),
+    ] {
+        let shape = HoleShape { diameter: metres(6.0), kind: HoleKind::Simple, extent };
+        let spec = one_hole(doc, centre, &shape);
+        let done = timed(label, || backend.hole(&spec));
+        check_hole(label, &done, shape.volume_over(height));
+        assert!(is_driven(&done.holes[0].x) && is_driven(&done.holes[0].y), "{:?}", done.holes[0]);
+        assert_eq!(done.holes[0].depth, None, "{label}");
+    }
 
     // A counterbored hole with a depth, on the y axis: its x is not driven.
     let kind = HoleKind::Counterbore { diameter: metres(9.0), depth: metres(3.0) };

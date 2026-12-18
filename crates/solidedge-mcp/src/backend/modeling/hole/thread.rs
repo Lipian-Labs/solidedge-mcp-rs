@@ -64,13 +64,15 @@ pub struct Thread {
 
 impl Thread {
     /// The `ThreadDepthMethod` number for a hole of `extent`: a finite thread, else the full
-    /// depth of a hole with a depth, or through all for a through-all hole.
+    /// depth of a hole with a depth, or through all for a through-all or through-next hole.
     #[must_use]
     pub fn depth_method(&self, extent: HoleExtent) -> i64 {
         match (self.depth, extent) {
             (ThreadDepth::Finite(_), _) => THREAD_DEPTH_FINITE,
             (ThreadDepth::Full, HoleExtent::Finite { .. }) => THREAD_DEPTH_FULL,
-            (ThreadDepth::Full, HoleExtent::ThroughAll) => THREAD_DEPTH_THROUGH_ALL,
+            (ThreadDepth::Full, HoleExtent::ThroughAll | HoleExtent::ThroughNext) => {
+                THREAD_DEPTH_THROUGH_ALL
+            }
         }
     }
 

@@ -5,9 +5,10 @@
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
-//! that holds it and is read back. `Holes.AddFinite` and `Holes.AddThroughAll` are chosen by
-//! `depth` and `through_all`, and `Holes2d.Add` takes the centres of `at`. The centre (`Hole2d`)
-//! is only passed to a dimension call, so none of its members is used.
+//! that holds it and is read back. `Holes.AddFinite`, `Holes.AddThroughAll` and
+//! `Holes.AddThroughNext` are chosen by `depth`, `through_all` and `through_next`, and
+//! `Holes2d.Add` takes the centres of `at`. The centre (`Hole2d`) is only passed to a dimension
+//! call, so none of its members is used.
 
 use super::Mark::{NotApplicable, Offered, Used};
 use super::{BOOKKEEPING, COLLECTION, ToolManifest, TypeManifest};
@@ -71,8 +72,10 @@ const HOLES: TypeManifest = TypeManifest {
     members: &[
         ("AddFinite", Offered("depth")),
         ("AddThroughAll", Offered("through_all")),
+        ("AddThroughNext", Offered("through_next")),
         ("AddFiniteEx", Offered("physical_thread")),
         ("AddThroughAllEx", Offered("physical_thread")),
+        ("AddThroughNextEx", Offered("through_next")),
         ("Application", NotApplicable(BOOKKEEPING)),
         ("Parent", NotApplicable(BOOKKEEPING)),
         ("Count", NotApplicable(COLLECTION)),
