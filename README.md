@@ -105,7 +105,7 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_api_enum` | One enumeration with its values, or the constants matching a name or number |
 | `se_api_guide` | The programmer's guide contents, a topic's text, or a sample or sample-program file (needs the SDK) |
 | `se_sdk_status` | Where the SDK is, which of its parts are there and what to do next (read-only) |
-| `se_update_status` | The running version and whether a newer release exists, with the command the user runs to install it (the server never updates itself); asks GitHub at most once an hour; switched off by `SE_MCP_UPDATE_CHECK=off` (read-only, every mode) |
+| `se_update_status` | The running version and whether a newer release exists, with the command the user runs to install it (the server never updates itself); keeps a result for an hour and a failed check for five minutes, so it asks GitHub at most that often; switched off by `SE_MCP_UPDATE_CHECK=off` (read-only, every mode) |
 | `se_sdk_install` | Sets the SDK up from downloads the user names by absolute path; only in `engineer` or `full` mode. Afterwards run `solidedge-mcp index build` |
 | `se_status` | Whether Solid Edge is running: name, version, visible, the active document, the document count and whether a dialog holds it, plus the permission mode and whether the index is built (read-only; never starts Solid Edge) |
 | `se_documents` | The open documents: name, type (part, assembly, sheet metal, draft, ...), active, modified and read-only flags; names only, no paths; paged with `offset` (read-only) |

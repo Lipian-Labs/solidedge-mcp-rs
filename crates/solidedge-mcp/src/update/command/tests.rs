@@ -301,6 +301,40 @@ fn a_copy_elsewhere_needs_the_scope_option_and_downloads_nothing_without_it() {
 }
 
 #[test]
+fn a_scope_option_that_agrees_with_the_detected_scope_goes_on() {
+    let machine = Machine::new("update-scope-agrees");
+    let fetch = newer(&format!("{ABC_SHA256}  {MSI}"));
+    let runner = FakeRunner::default();
+    let args = UpdateArgs::install(false, Some("user")).unwrap();
+    let ran = run_on(&args, &fetch, &runner, &machine);
+    assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
+    assert!(ran.out.contains("Installing per user (from the folder this copy runs from)"));
+    assert_eq!(runner.ran().len(), 1);
+}
+
+#[test]
+fn a_scope_option_against_the_detected_scope_is_refused_before_any_download() {
+    let machine = Machine::new("update-scope-conflict");
+    let runner = FakeRunner::default();
+    let machine_dir = machine.root().join("Program Files").join("solidedge-mcp");
+    let table = [
+        ("machine", machine.per_user_dir(), "installed per user; --scope machine is refused"),
+        ("user", machine_dir, "installed per machine; --scope user is refused"),
+    ];
+    for (asked, exe_dir, expected) in table {
+        let fetch = newer(&format!("{ABC_SHA256}  {MSI}"));
+        let args = UpdateArgs::install(false, Some(asked)).unwrap();
+        let ran = run_in(&args, (&fetch, &runner), &machine, &exe_dir);
+        assert_eq!(ran.code, EXIT_FAILURE);
+        assert!(ran.err.contains(expected), "{}", ran.err);
+        assert!(ran.err.contains("Uninstall it first to change scope."), "{}", ran.err);
+        assert_eq!(fetch.asked(), [FEED], "nothing is downloaded");
+        assert_eq!(machine.left_in_temp(), 0);
+    }
+    assert!(runner.ran().is_empty());
+}
+
+#[test]
 fn nothing_is_installed_when_no_newer_release_exists() {
     let machine = Machine::new("update-same");
     let fetch = FakeFetch::default().with(FEED, release_json("v1.2.3", BASE));
@@ -348,6 +382,22 @@ fn a_checksum_mismatch_deletes_the_package_and_runs_nothing() {
     assert!(ran.err.contains(&format!("download:  {ABC_SHA256}\n")), "{}", ran.err);
     assert!(runner.ran().is_empty());
     assert_eq!(machine.left_in_temp(), 0);
+}
+
+#[test]
+fn a_rejected_package_that_cannot_be_deleted_is_named_and_not_run() {
+    let machine = Machine::new("update-mismatch-kept");
+    let wrong = "0".repeat(64);
+    let fetch = newer(&format!("{wrong}  {MSI}")).holding(&format!("{BASE}{MSI}"));
+    let runner = FakeRunner::default();
+    let ran = run_on(&install(false), &fetch, &runner, &machine);
+    assert_eq!(ran.code, EXIT_FAILURE);
+    assert!(!ran.err.contains("it was deleted"), "{}", ran.err);
+    assert!(ran.err.contains("does not match its published checksum; it could not be deleted ("));
+    assert!(ran.err.contains(": do not run it. Nothing was run\n"), "{}", ran.err);
+    assert!(ran.err.contains(MSI), "{}", ran.err);
+    assert!(runner.ran().is_empty());
+    assert_eq!(machine.left_in_temp(), 1, "the folder holding the package is left alone");
 }
 
 #[test]

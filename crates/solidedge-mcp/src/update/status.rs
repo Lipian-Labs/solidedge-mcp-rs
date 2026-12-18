@@ -6,13 +6,16 @@
 //! runtime thread or another tool. Its answer is kept in memory for [`CACHE_FOR`] (a failure
 //! for [`FAILURE_CACHE_FOR`]), so repeated calls make no traffic; a kept answer says how long
 //! ago the check was made. A failure is a normal answer ("could not check"), never an error.
+//! Callers share one check: an async lock is held over "read the kept answer, else check and
+//! keep it", so a call that arrives while a check runs waits for it and reads its answer.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
 use serde::Deserialize;
+use tokio::sync::Mutex;
 
 use super::check::{Checked, check};
 use super::http::{Fetch, HttpFetch};
@@ -28,6 +31,10 @@ pub const CACHE_FOR: Duration = Duration::from_secs(3_600);
 pub const FAILURE_CACHE_FOR: Duration = Duration::from_secs(300);
 /// Seconds in a minute, for "checked N minutes ago".
 const SECONDS_PER_MINUTE: u64 = 60;
+/// How long a kept answer lasts, in words: a result ([`CACHE_FOR`]).
+const KEPT_RESULT: &str = "a result is kept for an hour";
+/// How long a kept answer lasts, in words: a failed check ([`FAILURE_CACHE_FOR`]).
+const KEPT_FAILURE: &str = "a failed check is kept for five minutes";
 
 /// Input of `se_update_status`: none.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -39,6 +46,8 @@ struct Kept {
     at: Instant,
     text: String,
     keep_for: Duration,
+    /// [`KEPT_RESULT`] or [`KEPT_FAILURE`].
+    note: &'static str,
 }
 
 /// The update check of one server process, with its kept answer.
@@ -74,13 +83,15 @@ impl UpdateStatus {
         Self { fetch, settings, running, kept: Mutex::new(None) }
     }
 
-    /// The answer of `se_update_status`.
+    /// The answer of `se_update_status`. The lock is a tokio one, held across the check so
+    /// concurrent callers make one request; the check itself runs on the blocking pool.
     pub async fn answer(&self) -> String {
         let head = format!("{PROGRAM} version: {}\n", self.running);
         if self.settings == Settings::Off {
             return format!("{head}Update check: {OFF_MESSAGE}.\n");
         }
-        if let Some(text) = self.kept_answer(Instant::now()) {
+        let mut kept = self.kept.lock().await;
+        if let Some(text) = fresh(kept.as_ref(), Instant::now()) {
             return format!("{head}{text}");
         }
         let fetch = Arc::clone(&self.fetch);
@@ -88,30 +99,27 @@ impl UpdateStatus {
         let running = self.running;
         let checked =
             tokio::task::spawn_blocking(move || check(fetch.as_ref(), &settings, running)).await;
-        let (text, keep_for) = match checked {
-            Ok(Ok(checked)) => (found(&checked), CACHE_FOR),
-            Ok(Err(err)) => (could_not(&err.to_string()), FAILURE_CACHE_FOR),
-            Err(err) => (could_not(&format!("the check stopped: {err}")), FAILURE_CACHE_FOR),
+        let (text, keep_for, note) = match checked {
+            Ok(Ok(checked)) => (found(&checked), CACHE_FOR, KEPT_RESULT),
+            Ok(Err(err)) => (could_not(&err.to_string()), FAILURE_CACHE_FOR, KEPT_FAILURE),
+            Err(err) => {
+                (could_not(&format!("the check stopped: {err}")), FAILURE_CACHE_FOR, KEPT_FAILURE)
+            }
         };
-        if let Ok(mut kept) = self.kept.lock() {
-            *kept = Some(Kept { at: Instant::now(), text: text.clone(), keep_for });
-        }
+        *kept = Some(Kept { at: Instant::now(), text: text.clone(), keep_for, note });
         format!("{head}{text}")
     }
+}
 
-    /// The kept answer with how long ago it was made, while it is fresh.
-    fn kept_answer(&self, now: Instant) -> Option<String> {
-        let kept = self.kept.lock().ok()?.clone()?;
-        let age = now.saturating_duration_since(kept.at);
-        if age >= kept.keep_for {
-            return None;
-        }
-        let minutes = age.as_secs().checked_div(SECONDS_PER_MINUTE).unwrap_or_default();
-        Some(format!(
-            "{}(Checked {minutes} minute(s) ago; the answer is kept for up to an hour.)\n",
-            kept.text
-        ))
+/// A kept answer with how long ago it was made, while it is fresh at `now`.
+fn fresh(kept: Option<&Kept>, now: Instant) -> Option<String> {
+    let kept = kept?;
+    let age = now.saturating_duration_since(kept.at);
+    if age >= kept.keep_for {
+        return None;
     }
+    let minutes = age.as_secs().checked_div(SECONDS_PER_MINUTE).unwrap_or_default();
+    Some(format!("{}(Checked {minutes} minute(s) ago; {}.)\n", kept.text, kept.note))
 }
 
 /// The answer of a check that worked.
@@ -190,10 +198,11 @@ mod tests {
         let second = status.answer().await;
         assert_eq!(fetch.asked().len(), 1, "the second answer made no request");
         assert!(!first.contains("Checked"), "{first}");
-        let note = "(Checked 0 minute(s) ago; the answer is kept for up to an hour.)";
+        let note = "(Checked 0 minute(s) ago; a result is kept for an hour.)";
         assert!(second.contains(note), "{second}");
         let later = Instant::now().checked_add(CACHE_FOR).unwrap();
-        assert_eq!(status.kept_answer(later), None, "an hour later it is checked again");
+        let kept = status.kept.lock().await;
+        assert_eq!(fresh(kept.as_ref(), later), None, "an hour later it is checked again");
     }
 
     #[tokio::test]
@@ -208,9 +217,22 @@ mod tests {
             ),
             "{text}"
         );
-        assert!(status.kept_answer(Instant::now()).is_some());
+        let again = status.answer().await;
+        let note = "(Checked 0 minute(s) ago; a failed check is kept for five minutes.)";
+        assert!(again.contains(note), "{again}");
         let later = Instant::now().checked_add(FAILURE_CACHE_FOR).unwrap();
-        assert_eq!(status.kept_answer(later), None);
+        let kept = status.kept.lock().await;
+        assert_eq!(fresh(kept.as_ref(), later), None);
+    }
+
+    #[tokio::test]
+    async fn concurrent_calls_share_one_check() {
+        let (status, fetch) = status(on(), feed("v1.3.0"));
+        let (first, second) = tokio::join!(status.answer(), status.answer());
+        assert_eq!(fetch.asked().len(), 1, "one request for two calls");
+        assert!(first.contains("a newer version, 1.3.0"), "{first}");
+        assert!(second.contains("a newer version, 1.3.0"), "{second}");
+        assert!(second.contains("(Checked 0 minute(s) ago"), "the second read the kept answer");
     }
 
     #[tokio::test]

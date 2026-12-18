@@ -2,6 +2,8 @@
 //! In-memory stand-ins for the network and for Windows Installer (test code only).
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -15,11 +17,17 @@ pub(crate) const FEED: &str = "https://api.github.com/repos/o/r/releases/latest"
 pub(crate) const ABC_SHA256: &str =
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
+/// Windows `FILE_SHARE_READ`: others may read the file, but not delete it.
+const FILE_SHARE_READ: u32 = 0x1;
+
 /// A fake network: fixed answers by URL, and every URL asked, in order.
 #[derive(Debug, Default)]
 pub(crate) struct FakeFetch {
     answers: HashMap<String, Result<Vec<u8>, FetchError>>,
     asked: Mutex<Vec<String>>,
+    /// The URL whose file is kept open, so it cannot be deleted while the fake lives.
+    hold: Option<String>,
+    held: Mutex<Vec<File>>,
 }
 
 impl FakeFetch {
@@ -32,6 +40,12 @@ impl FakeFetch {
     /// Answers `url` with `err`.
     pub(crate) fn failing(mut self, url: &str, err: FetchError) -> Self {
         self.answers.insert(url.to_owned(), Err(err));
+        self
+    }
+
+    /// Keeps the file downloaded from `url` open without delete sharing, so removing it fails.
+    pub(crate) fn holding(mut self, url: &str) -> Self {
+        self.hold = Some(url.to_owned());
         self
     }
 
@@ -56,7 +70,12 @@ impl Fetch for FakeFetch {
         if u64::try_from(bytes.len()).unwrap() > max_bytes {
             return Err(FetchError::TooLarge(max_bytes));
         }
-        std::fs::write(to, bytes).map_err(|err| FetchError::File(err.to_string()))
+        std::fs::write(to, bytes).map_err(|err| FetchError::File(err.to_string()))?;
+        if self.hold.as_deref() == Some(url) {
+            let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(to).unwrap();
+            self.held.lock().unwrap().push(file);
+        }
+        Ok(())
     }
 }
 

@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::check::{Checked, check};
-use super::download::{Assets, Downloaded, fetch_verified, find_assets, new_run_dir};
+use super::download::{Assets, Cleanup, Downloaded, fetch_verified, find_assets, new_run_dir};
 use super::http::{Fetch, HttpFetch};
 use super::install::{Folders, Invocation, ProcessRunner, Runner, Scope, outcome};
 use super::settings::Settings;
@@ -148,25 +148,36 @@ struct Plan {
     assets: Assets,
 }
 
-/// Works out the scope, Windows Installer's path and the two assets.
-fn plan(args: &UpdateArgs, cx: &Context<'_>, checked: &Checked) -> Result<Plan, String> {
-    let (scope, detected) = match (args.scope, cx.folders.detect_scope()) {
-        (Some(scope), _) => (scope, false),
-        (None, Some(scope)) => (scope, true),
+/// The scope to install in, and whether it was read from the program's folder. A detected
+/// scope wins: `--scope` may only agree with it, and is used as given when none is detected.
+fn choose_scope(requested: Option<Scope>, folders: &Folders) -> Result<(Scope, bool), String> {
+    match (requested, folders.detect_scope()) {
+        (Some(asked), Some(found)) if asked != found => Err(format!(
+            "this copy is installed {}; --scope {} is refused. Uninstall it first to change \
+             scope.",
+            found.words(),
+            asked.option_value()
+        )),
+        (_, Some(found)) => Ok((found, true)),
+        (Some(asked), None) => Ok((asked, false)),
         (None, None) => {
-            let place = cx
-                .folders
+            let place = folders
                 .exe_dir
                 .as_ref()
                 .map_or_else(|| "an unknown folder".to_owned(), |dir| dir.display().to_string());
-            return Err(format!(
+            Err(format!(
                 "cannot tell whether this copy is installed per user or per machine: it runs \
                  from {place}, which is not the installer's default folder for either. Run \
                  again with --scope user or --scope machine (the package then goes to that \
                  scope's default folder)."
-            ));
+            ))
         }
-    };
+    }
+}
+
+/// Works out the scope, Windows Installer's path and the two assets.
+fn plan(args: &UpdateArgs, cx: &Context<'_>, checked: &Checked) -> Result<Plan, String> {
+    let (scope, detected) = choose_scope(args.scope, &cx.folders)?;
     let msiexec = cx.folders.msiexec()?;
     let assets = find_assets(&checked.release, checked.latest, &cx.settings.allow_list())?;
     Ok(Plan { scope, detected, msiexec, assets })
@@ -194,9 +205,11 @@ fn install<O: Write, E: Write>(
             console.out(&format!("checksum matches: {}", verified.sha256));
             path
         }
-        Ok(Downloaded::Rejected(rejected)) => {
-            remove_run_dir(&dir, console);
-            return rejected_package(&rejected, console);
+        Ok(Downloaded::Rejected { rejected, cleanup }) => {
+            if cleanup == Cleanup::Deleted {
+                remove_run_dir(&dir, console);
+            }
+            return rejected_package(&rejected, &cleanup, console);
         }
         Err(message) => {
             remove_run_dir(&dir, console);
@@ -213,23 +226,32 @@ fn install<O: Write, E: Write>(
     launch(&step, console)
 }
 
-/// Says why a package was rejected. Nothing was run.
-fn rejected_package<O: Write, E: Write>(rejected: &Rejected, console: &mut Console<O, E>) -> u8 {
+/// Says why a package was rejected and whether it was deleted. Nothing was run.
+fn rejected_package<O: Write, E: Write>(
+    rejected: &Rejected,
+    cleanup: &Cleanup,
+    console: &mut Console<O, E>,
+) -> u8 {
+    let fate = match cleanup {
+        Cleanup::Deleted => "it was deleted and nothing was run".to_owned(),
+        Cleanup::Kept { path, reason } => format!(
+            "it could not be deleted ({reason}) and is still at {}: do not run it. Nothing was \
+             run",
+            path.display()
+        ),
+    };
     match rejected {
         Rejected::Mismatch { expected, actual } => {
-            let code = fail(
-                console,
-                "the downloaded package does not match its published checksum; it was deleted \
-                 and nothing was run",
-            );
+            let message =
+                format!("the downloaded package does not match its published checksum; {fate}");
+            let code = fail(console, &message);
             console.err(&format!("published: {expected}"));
             console.err(&format!("download:  {actual}"));
             code
         }
-        Rejected::Unreadable(reason) => fail(
-            console,
-            &format!("cannot read the downloaded package ({reason}); nothing was run"),
-        ),
+        Rejected::Unreadable(reason) => {
+            fail(console, &format!("cannot read the downloaded package ({reason}); {fate}"))
+        }
     }
 }
 

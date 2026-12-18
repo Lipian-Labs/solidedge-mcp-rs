@@ -65,6 +65,15 @@ impl Scope {
         }
     }
 
+    /// The value of `--scope` that names this scope.
+    #[must_use]
+    pub fn option_value(self) -> &'static str {
+        match self {
+            Self::PerUser => "user",
+            Self::PerMachine => "machine",
+        }
+    }
+
     /// The scope in words.
     #[must_use]
     pub fn words(self) -> &'static str {

@@ -143,7 +143,7 @@ to turn them off for that one call (opening a sub-assembly then does not ask whe
 parent); they are turned back on when it ends. Every write call checks them at its start and end \
 and turns them back on if they were left off, and says so; se_status shows them.
 15. se_update_status says whether a newer solidedge-mcp release exists (it asks the project's \
-releases on GitHub, at most once an hour). The server never updates itself: the user runs \
+releases on GitHub; a result is kept for an hour, a failed check for five minutes). The server never updates itself: the user runs \
 `solidedge-mcp update install`.";
 
 /// The most sources one `se_sdk_install` call takes.
@@ -1058,7 +1058,8 @@ impl SolidEdgeServer {
     /// Whether a newer solidedge-mcp release exists: the running version, and up to date, a
     /// newer version (with the command the user runs to install it; the server never updates
     /// itself), switched off (SE_MCP_UPDATE_CHECK), or could not check (the reason). Asks the
-    /// project's releases on GitHub at most once an hour; needs no Solid Edge.
+    /// project's releases on GitHub, keeping a result for an hour and a failed check for five
+    /// minutes; needs no Solid Edge.
     #[tool(annotations(
         title = "Check for a newer solidedge-mcp release",
         read_only_hint = true,

@@ -81,12 +81,31 @@ pub enum Downloaded {
         /// What it passed.
         verified: Verified,
     },
-    /// The package must not be run; it has been deleted.
-    Rejected(Rejected),
+    /// The package must not be run; what became of the file.
+    Rejected {
+        /// Why it must not be run.
+        rejected: Rejected,
+        /// Whether it was deleted.
+        cleanup: Cleanup,
+    },
+}
+
+/// What became of a rejected package file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cleanup {
+    /// It was deleted.
+    Deleted,
+    /// It could not be deleted: it is still at `path`.
+    Kept {
+        /// Where the file is.
+        path: PathBuf,
+        /// Why it could not be deleted.
+        reason: String,
+    },
 }
 
 /// Downloads the checksum file and the package of `assets` into `dir` and verifies the package.
-/// A rejected package is deleted.
+/// A rejected package is deleted, and the answer says whether that worked.
 ///
 /// # Errors
 ///
@@ -110,10 +129,12 @@ pub fn fetch_verified(
     match verify_package(&path, &expected) {
         Ok(verified) => Ok(Downloaded::Verified { path, verified }),
         Err(rejected) => {
-            // Never leave a package that failed its check where it could be run by hand; a
-            // failed removal is reported by the caller removing the whole folder.
-            let _ = std::fs::remove_file(&path);
-            Ok(Downloaded::Rejected(rejected))
+            // Never leave a package that failed its check where it could be run by hand.
+            let cleanup = match std::fs::remove_file(&path) {
+                Ok(()) => Cleanup::Deleted,
+                Err(err) => Cleanup::Kept { path, reason: err.to_string() },
+            };
+            Ok(Downloaded::Rejected { rejected, cleanup })
         }
     }
 }
