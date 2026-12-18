@@ -2,7 +2,10 @@
 //! Real-data tests: the running Solid Edge, if any, while it is busy or holds a modal dialog,
 //! and while a document is closed during the reads (issue 50, the last two boxes; issue 39).
 //!
-//! `cargo test -p solidedge-mcp --test live_busy_real -- --ignored --nocapture`
+//! Run them one at a time, each with its own filter (with a dialog open the second would fail):
+//!
+//! `cargo test -p solidedge-mcp --test live_busy_real status_and -- --ignored --nocapture`
+//! `cargo test -p solidedge-mcp --test live_busy_real a_document_closed -- --ignored --nocapture`
 //!
 //! Neither test starts Solid Edge or opens, activates, saves, closes or changes a document:
 //! they only read (application and document property gets, the documents collection's `Item`,
