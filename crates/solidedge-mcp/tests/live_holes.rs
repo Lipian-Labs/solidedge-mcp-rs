@@ -4,7 +4,8 @@
 //! Edge is needed. Checks: the tool exists only in `full` mode, a dry run and refused arguments
 //! send nothing, sizes and centres arrive in metres and angles in degrees, and the texts of
 //! placed holes, of a hole that only partly met material and of a hole that removed nothing.
-//! Every name is invented; expected text is written by hand.
+//! The tapped form is in `live_holes/tapped.rs`. Every name is invented; expected text is
+//! written by hand.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,8 +21,8 @@ use solidedge_mcp::backend::{
     DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef, ExtrudeSpec,
     FeatureDone, FeatureList, FeatureStatus, HoleDone, HoleExtent, HoleKind, HoleMade, HoleSpec,
     ListOptions, Located, NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList,
-    Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchSpec, VariableQuery,
-    VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
+    Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchSpec, ThreadRead,
+    VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -30,6 +31,10 @@ use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 const BEFORE: f64 = 2.0e-5;
 /// What a 6 mm hole 10 mm deep removes from solid material (cubic metres).
 const CYLINDER: f64 = 2.827_433_388_230_814e-7;
+/// What the stand-in's hole database gives for a tapped hole's size (metres).
+const NOMINAL: f64 = 0.00635;
+const TAP_DRILL: f64 = 0.005_105_4;
+const MINOR: f64 = 0.004_975_9;
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
@@ -51,6 +56,14 @@ mod support {
     /// A [`Backend`] that only places holes, in memory.
     #[derive(Debug, Default)]
     pub(crate) struct StandIn(pub(crate) Mutex<Script>);
+
+    /// The thread a tapped hole's data reads back in the stand-in: the size asked for, with
+    /// the diameters of 1/4-20 UNC; `None` for other kinds.
+    fn thread_of(spec: &HoleSpec) -> Option<ThreadRead> {
+        let HoleKind::Tapped(thread) = &spec.shape.kind else { return None };
+        let (nominal, tap_drill, minor) = (Some(NOMINAL), Some(TAP_DRILL), Some(MINOR));
+        Some(ThreadRead { description: thread.size.clone(), nominal, tap_drill, minor })
+    }
 
     /// How the stand-in holds one coordinate: on the axis at zero, else driven.
     fn located(name: String, coordinate: f64) -> Located {
@@ -194,6 +207,7 @@ mod support {
                     y: located(format!("HoleY{number}"), centre.y),
                     depth,
                     volume_after: Some(volume),
+                    thread: thread_of(spec),
                 });
             }
             let plane_name = Some("Top".to_owned());
@@ -302,6 +316,10 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_holes/tapped.rs"]
+mod tapped;
+
 #[tokio::test]
 async fn the_hole_tool_is_listed_only_in_full_mode_and_not_read_only() {
     for (mode, count) in [(Mode::ReadOnly, 22), (Mode::Engineer, 27), (Mode::Full, 41)] {
@@ -316,7 +334,7 @@ async fn the_hole_tool_is_listed_only_in_full_mode_and_not_read_only() {
             assert_eq!(a.destructive_hint, Some(false));
             let description = tool.description.as_deref().unwrap();
             assert!(description.contains("volume"), "{description}");
-            assert!(description.contains("Tapped holes are not offered yet"), "{description}");
+            assert!(description.contains("an unknown size is refused"), "{description}");
         }
         client.cancel().await.unwrap();
     }
@@ -358,7 +376,7 @@ async fn bad_arguments_are_refused_with_nothing_sent() {
     for (extra, expected) in [
         (json!({}), "Give the hole's depth as `depth`, or `through_all: true`."),
         (json!({"depth": 10, "through_all": true}), "Give `depth` or `through_all: true`, not"),
-        (json!({"through_all": true, "kind": "tapped"}), "Tapped holes are not offered yet"),
+        (json!({"through_all": true, "kind": "tapped"}), "`diameter` given for a tapped hole"),
         (json!({"through_all": true, "kind": "slot"}), "`kind` is \"slot\""),
         (json!({"through_all": true, "document": "doc-9"}), "No document doc-9 was created"),
         (json!({"through_all": true, "side": "symmetric"}), "give `side` \"right\" or \"left\""),

@@ -28,6 +28,7 @@ mod part;
 mod registry;
 mod suppress;
 mod sweep;
+mod tapped;
 mod unfinished;
 mod variable;
 mod volume;

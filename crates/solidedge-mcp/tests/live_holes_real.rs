@@ -13,6 +13,9 @@
 //! miss is an error and leaves no handle behind. It leaves that one new, unsaved part open in
 //! Solid Edge; close it without saving. Each COM call times out after 30 s; on any error the
 //! test stops at once without retrying. When Solid Edge is not running it says so and passes.
+//!
+//! The tapped part (`live_holes_real/tapped.rs`) creates another part with the same block and
+//! a tapped hole in it, and closes it without saving; see there.
 
 use std::time::{Duration, Instant};
 
@@ -81,10 +84,26 @@ mod support {
         done.id.unwrap_or_else(|| panic!("{label}: Profile.End answered {}", done.status))
     }
 
+    /// The test block in `doc`, on plane 1 and extruded to its right (+z), its volume checked;
+    /// answers its height (metres).
+    pub(crate) fn block(backend: &ComBackend, doc: DocId) -> f64 {
+        let outline = rectangle(-HALF_X, -HALF_Y, HALF_X, HALF_Y);
+        let spec = SketchSpec::new(doc, 1, outline, None).unwrap();
+        let block = sketch(backend, "sketch (block)", &spec);
+        let height = metres(HEIGHT);
+        let (document, distance, side) = (doc, height, Side::Right);
+        let spec = ExtrudeSpec { document, sketch: block, distance, side };
+        let done = timed("extrude (block)", || backend.extrude(&spec));
+        let volume = done.volume.expect("the block's volume");
+        let expected = 4.0 * metres(HALF_X) * metres(HALF_Y) * height;
+        assert!((volume - expected).abs() <= expected * BLOCK_TOLERANCE, "{volume} m^3");
+        height
+    }
+
     /// One hole of `shape` at `centre` (millimetres) on plane 1 of `doc`, into its right side.
-    pub(crate) fn one_hole(doc: DocId, centre: (f64, f64), shape: HoleShape) -> HoleSpec {
+    pub(crate) fn one_hole(doc: DocId, centre: (f64, f64), shape: &HoleShape) -> HoleSpec {
         let centres = vec![mm(centre.0, centre.1)];
-        let (plane, side, units) = (1, Side::Right, Units::Millimetre);
+        let (plane, side, units, shape) = (1, Side::Right, Units::Millimetre, shape.clone());
         HoleSpec { document: doc, plane, side, centres, shape, units }.checked().unwrap()
     }
 
@@ -115,6 +134,10 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_holes_real/tapped.rs"]
+mod tapped;
+
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]
 fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an_error() {
@@ -128,22 +151,12 @@ fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an
         Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
     };
     let doc = part.id;
-
-    // The block, on plane 1 and extruded to its right (+z).
-    let outline = rectangle(-HALF_X, -HALF_Y, HALF_X, HALF_Y);
-    let spec = SketchSpec::new(doc, 1, outline, None).unwrap();
-    let block = sketch(&backend, "sketch (block)", &spec);
-    let height = metres(HEIGHT);
-    let spec = ExtrudeSpec { document: doc, sketch: block, distance: height, side: Side::Right };
-    let done = timed("extrude (block)", || backend.extrude(&spec));
-    let volume = done.volume.expect("the block's volume");
-    let expected = 4.0 * metres(HALF_X) * metres(HALF_Y) * height;
-    assert!((volume - expected).abs() <= expected * BLOCK_TOLERANCE, "{volume} m^3");
+    let height = block(&backend, doc);
 
     // A simple hole through all, off both axes: both coordinates are driven.
     let simple = HoleKind::Simple;
     let shape = HoleShape { diameter: metres(6.0), kind: simple, extent: HoleExtent::ThroughAll };
-    let spec = one_hole(doc, (-12.0, -6.0), shape);
+    let spec = one_hole(doc, (-12.0, -6.0), &shape);
     let done = timed("hole (through all)", || backend.hole(&spec));
     check_hole("through hole", &done, shape.volume_over(height));
     assert!(is_driven(&done.holes[0].x) && is_driven(&done.holes[0].y), "{:?}", done.holes[0]);
@@ -153,7 +166,7 @@ fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an
     let kind = HoleKind::Counterbore { diameter: metres(9.0), depth: metres(3.0) };
     let extent = HoleExtent::Finite { depth: metres(10.0), bottom_angle_deg: None };
     let shape = HoleShape { diameter: metres(5.0), kind, extent };
-    let spec = one_hole(doc, (0.0, 5.0), shape);
+    let spec = one_hole(doc, (0.0, 5.0), &shape);
     let done = timed("hole (counterbore)", || backend.hole(&spec));
     check_hole("counterbored hole", &done, shape.volume().unwrap());
     assert_eq!(done.holes[0].x, Located::OnAxis);
@@ -164,15 +177,16 @@ fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an
     // A countersunk hole through all, on the x axis: its y is not driven.
     let kind = HoleKind::Countersink { diameter: metres(10.0), angle_deg: 90.0 };
     let shape = HoleShape { diameter: metres(5.0), kind, extent: HoleExtent::ThroughAll };
-    let spec = one_hole(doc, (12.0, 0.0), shape);
+    let spec = one_hole(doc, (12.0, 0.0), &shape);
     let done = timed("hole (countersink)", || backend.hole(&spec));
     check_hole("countersunk hole", &done, shape.volume_over(height));
     assert!(is_driven(&done.holes[0].x), "{:?}", done.holes[0].x);
     assert_eq!(done.holes[0].y, Located::OnAxis);
 
     // A miss: a centre off the block. The failed hole is deleted again and named in the error.
-    let shape = HoleShape { diameter: metres(6.0), kind: simple, extent: HoleExtent::ThroughAll };
-    let spec = one_hole(doc, (60.0, 40.0), shape);
+    let shape =
+        HoleShape { diameter: metres(6.0), kind: HoleKind::Simple, extent: HoleExtent::ThroughAll };
+    let spec = one_hole(doc, (60.0, 40.0), &shape);
     let started = Instant::now();
     let err = backend.hole(&spec).expect_err("a hole off the block");
     println!("hole (off the block): {} ms: {err}", started.elapsed().as_millis());

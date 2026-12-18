@@ -11,16 +11,23 @@
 //! failed status and removes nothing. So the body's volume is read before the call and after
 //! every hole, and compared with the volume a hole of that shape removes from solid material
 //! ([`HoleShape::volume`]).
+//!
+//! A tapped hole is a regular hole with a thread treatment ([`thread`]): its diameter is not
+//! given but comes from the thread size in the hole database, and the hole is cut at the
+//! thread's minor diameter ([`HoleShape::cut_at`]).
 
 use std::f64::consts::PI;
 
 use super::geometry::check_point;
-use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units, VolumeAccuracy};
-use crate::backend::features::FeatureStatus;
+use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
+
+pub use self::done::{HoleDone, HoleMade, Located, falls_short};
+pub use self::thread::{Thread, ThreadDepth, ThreadRead};
 
 /// The most centres one call takes.
 pub const MAX_HOLES: usize = 16;
-/// The hole type number `HoleDataCollection.Add` gets for a simple hole.
+/// The hole type number `HoleDataCollection.Add` gets for a simple hole, and for a tapped
+/// one (a regular hole with a thread treatment).
 pub const HOLE_TYPE_SIMPLE: i64 = 33;
 /// The hole type number of a counterbored hole.
 pub const HOLE_TYPE_COUNTERBORE: i64 = 34;
@@ -42,7 +49,7 @@ pub const HOLE_VOLUME_TOLERANCE: f64 = 1e-6;
 const ONE_SIDE: &str = "A hole goes into one side of its plane: give `side` \"right\" or \"left\".";
 
 /// The kind of a hole, with the sizes only that kind has (metres, degrees).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum HoleKind {
     /// A plain cylinder.
     Simple,
@@ -60,26 +67,29 @@ pub enum HoleKind {
         /// The cone's full angle, in degrees.
         angle_deg: f64,
     },
+    /// A threaded cylinder whose sizes come from the hole database.
+    Tapped(Thread),
 }
 
 impl HoleKind {
     /// The hole type number `HoleDataCollection.Add` gets.
     #[must_use]
-    pub fn type_number(self) -> i64 {
+    pub fn type_number(&self) -> i64 {
         match self {
-            Self::Simple => HOLE_TYPE_SIMPLE,
+            Self::Simple | Self::Tapped(_) => HOLE_TYPE_SIMPLE,
             Self::Counterbore { .. } => HOLE_TYPE_COUNTERBORE,
             Self::Countersink { .. } => HOLE_TYPE_COUNTERSINK,
         }
     }
 
-    /// `simple`, `counterbore` or `countersink`.
+    /// `simple`, `counterbore`, `countersink` or `tapped`.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::Simple => "simple",
             Self::Counterbore { .. } => "counterbore",
             Self::Countersink { .. } => "countersink",
+            Self::Tapped(_) => "tapped",
         }
     }
 }
@@ -100,9 +110,10 @@ pub enum HoleExtent {
 }
 
 /// The shape every hole of one call has, in metres and degrees.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HoleShape {
-    /// The hole's diameter.
+    /// The hole's diameter; 0 for a tapped hole, whose diameter comes from its thread (see
+    /// [`HoleShape::tapped`]).
     pub diameter: f64,
     /// Its kind.
     pub kind: HoleKind,
@@ -130,11 +141,25 @@ fn check_size(metres: f64, what: &str, units: Units) -> Result<(), String> {
 }
 
 impl HoleShape {
-    /// The largest diameter of the hole: the counterbore's or countersink's, or its own.
+    /// A tapped hole of `thread`: no diameter is given, it comes from the thread size.
+    #[must_use]
+    pub fn tapped(thread: Thread, extent: HoleExtent) -> Self {
+        Self { diameter: 0.0, kind: HoleKind::Tapped(thread), extent }
+    }
+
+    /// The plain cylinder a tapped hole cuts: this hole's extent at `diameter`, the thread's
+    /// minor diameter.
+    #[must_use]
+    pub fn cut_at(&self, diameter: f64) -> Self {
+        Self { diameter, kind: HoleKind::Simple, extent: self.extent }
+    }
+
+    /// The largest diameter of the hole: the counterbore's or countersink's, or its own (0
+    /// for a tapped hole until its thread is read).
     #[must_use]
     pub fn widest(&self) -> f64 {
         match self.kind {
-            HoleKind::Simple => self.diameter,
+            HoleKind::Simple | HoleKind::Tapped(_) => self.diameter,
             HoleKind::Counterbore { diameter, .. } | HoleKind::Countersink { diameter, .. } => {
                 diameter.max(self.diameter)
             }
@@ -152,17 +177,14 @@ impl HoleShape {
     ///
     /// A sentence that says what was given and what to give.
     pub fn check(&self, units: Units) -> Result<(), String> {
+        if let HoleKind::Tapped(thread) = &self.kind {
+            check_extent(self.extent, units)?;
+            return thread.check(self.extent, units);
+        }
         check_size(self.diameter, "diameter", units)?;
-        let finite = match self.extent {
-            HoleExtent::Finite { depth, bottom_angle_deg } => {
-                check_size(depth, "depth", units)?;
-                check_bottom_angle(bottom_angle_deg)?;
-                Some(depth)
-            }
-            HoleExtent::ThroughAll => None,
-        };
+        let finite = check_extent(self.extent, units)?;
         match self.kind {
-            HoleKind::Simple => Ok(()),
+            HoleKind::Simple | HoleKind::Tapped(_) => Ok(()),
             HoleKind::Counterbore { diameter, depth } => {
                 self.check_wider(diameter, "counterbore_diameter", units)?;
                 check_size(depth, "counterbore_depth", units)?;
@@ -197,7 +219,7 @@ impl HoleShape {
     fn head_volume(&self) -> f64 {
         let r = self.diameter / 2.0;
         match self.kind {
-            HoleKind::Simple => 0.0,
+            HoleKind::Simple | HoleKind::Tapped(_) => 0.0,
             HoleKind::Counterbore { diameter, depth } => {
                 let wide = diameter / 2.0;
                 PI * (wide * wide - r * r) * depth
@@ -231,13 +253,29 @@ impl HoleShape {
     }
 
     /// [`HoleShape::volume_over`] the hole's own depth; `None` for a through-all hole, whose
-    /// length is the part's and not known here.
+    /// length is the part's and not known here, and for a tapped hole, whose diameter is its
+    /// thread's (see [`HoleShape::cut_at`]).
     #[must_use]
     pub fn volume(&self) -> Option<f64> {
+        if let HoleKind::Tapped(_) = self.kind {
+            return None;
+        }
         match self.extent {
             HoleExtent::Finite { depth, .. } => Some(self.volume_over(depth)),
             HoleExtent::ThroughAll => None,
         }
+    }
+}
+
+/// A depth and a V bottom's angle checked; the depth of a finite hole.
+fn check_extent(extent: HoleExtent, units: Units) -> Result<Option<f64>, String> {
+    match extent {
+        HoleExtent::Finite { depth, bottom_angle_deg } => {
+            check_size(depth, "depth", units)?;
+            check_bottom_angle(bottom_angle_deg)?;
+            Ok(Some(depth))
+        }
+        HoleExtent::ThroughAll => Ok(None),
     }
 }
 
@@ -336,13 +374,17 @@ impl HoleSpec {
             check_point(*centre, &format!("centre {}", at.saturating_add(1)))?;
         }
         self.shape.check(self.units)?;
-        self.check_spacing()?;
+        self.check_spacing(self.shape.widest())?;
         Ok(self)
     }
 
-    /// No two centres may be closer than the largest diameter: the holes would overlap.
-    fn check_spacing(&self) -> Result<(), String> {
-        let widest = self.shape.widest();
+    /// No two centres may be closer than `widest`, the largest diameter: the holes would
+    /// overlap. A tapped hole's is known only once its thread is read, and checked then.
+    ///
+    /// # Errors
+    ///
+    /// A sentence that names the two centres.
+    pub fn check_spacing(&self, widest: f64) -> Result<(), String> {
         for (first, a) in self.centres.iter().enumerate() {
             for (second, b) in self.centres.iter().enumerate().skip(first.saturating_add(1)) {
                 let apart = a.distance_to(*b);
@@ -363,93 +405,7 @@ impl HoleSpec {
     }
 }
 
-/// How one coordinate of a hole's centre is held.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Located {
-    /// By a driving dimension from the base axis.
-    Driven {
-        /// The dimension's name in the variable table, for `se_variable_set`.
-        variable: Option<String>,
-        /// What it measures, in metres.
-        value: Option<f64>,
-    },
-    /// The centre lies on the base axis, where a distance dimension of zero cannot be put:
-    /// this coordinate is not driven.
-    OnAxis,
-    /// No driving dimension could be put, with the reason: this coordinate is not driven.
-    NotDriven(String),
-}
-
-/// One hole `se_hole` added.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HoleMade {
-    /// Its centre on the plane, in metres.
-    pub centre: Point,
-    /// The feature's name, e.g. `Hole_3`.
-    pub name: Option<String>,
-    /// The feature's status; a failed hole is deleted again and never listed here.
-    pub status: Option<FeatureStatus>,
-    /// How the centre's x is held (its distance from the base y axis).
-    pub x: Located,
-    /// How the centre's y is held (its distance from the base x axis).
-    pub y: Located,
-    /// The depth read back from a finite hole, in metres.
-    pub depth: Option<f64>,
-    /// The body's volume after this hole, in cubic metres.
-    pub volume_after: Option<f64>,
-}
-
-/// What `se_hole` did.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HoleDone {
-    /// The reference plane's name.
-    pub plane_name: Option<String>,
-    /// The body's volume before the first hole, in cubic metres.
-    pub volume_before: Option<f64>,
-    /// How the volumes of this call were read: approximate when any was.
-    pub volume_accuracy: VolumeAccuracy,
-    /// The holes added, in the order of the centres.
-    pub holes: Vec<HoleMade>,
-    /// The number of shells of the body after the last hole: 1 for one connected solid.
-    pub shells: Option<usize>,
-}
-
-impl HoleDone {
-    /// The body's volume after the last hole.
-    #[must_use]
-    pub fn volume(&self) -> Option<f64> {
-        self.holes.last().and_then(|h| h.volume_after)
-    }
-
-    /// The volume all holes removed together, when both volumes were read.
-    #[must_use]
-    pub fn removed(&self) -> Option<f64> {
-        Some(self.volume_before? - self.volume()?)
-    }
-
-    /// The body's volume just before hole `index` (0-based) was added: the volume after the
-    /// hole before it, or before the call for the first.
-    #[must_use]
-    pub fn volume_ahead_of(&self, index: usize) -> Option<f64> {
-        match index.checked_sub(1) {
-            Some(earlier) => self.holes.get(earlier)?.volume_after,
-            None => self.volume_before,
-        }
-    }
-
-    /// The volume hole `index` (0-based) removed.
-    #[must_use]
-    pub fn removed_by(&self, index: usize) -> Option<f64> {
-        Some(self.volume_ahead_of(index)? - self.holes.get(index)?.volume_after?)
-    }
-}
-
-/// Whether `measured` is smaller than `calculated` by more than [`HOLE_VOLUME_TOLERANCE`] of
-/// it: the hole only partly met material.
-#[must_use]
-pub fn falls_short(measured: f64, calculated: f64) -> bool {
-    measured < calculated * (1.0 - HOLE_VOLUME_TOLERANCE)
-}
-
+mod done;
 #[cfg(test)]
 mod tests;
+pub mod thread;

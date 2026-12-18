@@ -20,11 +20,11 @@ const STATUS_FAILED: i64 = 1_216_476_311;
 const STATUS_WARNED: i64 = 1_216_476_312;
 /// The body's volume before and after a scripted hole (cubic metres).
 const BEFORE: f64 = 2.5e-6;
-const AFTER: f64 = 2.4e-6;
+pub(super) const AFTER: f64 = 2.4e-6;
 /// A counterbore's depth (metres).
 const RECESS: f64 = 0.125 * IN;
 /// A centre off both axes, where the scripted dimensions measure right.
-const OFF_AXES: (f64, f64) = (OFFSET, OFFSET);
+pub(super) const OFF_AXES: (f64, f64) = (OFFSET, OFFSET);
 /// The two dimension calls of [`OFF_AXES`]: from the y axis for x, from the x axis for y.
 const DIM_X: &str =
     "call dims.AddDistanceBetweenObjects(basey,0,0.0127,0,false,centre,0.0127,0.0127,0,true)";
@@ -50,7 +50,7 @@ fn countersink() -> HoleKind {
 
 /// A part with a body whose hole data answers what `shape` asks, whose holes come out OK as
 /// `Hole_1` and lower the volume to [`AFTER`].
-fn drilled(shape: &HoleShape) -> Fake {
+pub(super) fn drilled(shape: &HoleShape) -> Fake {
     let mut f = model();
     f.val("models", "Count", Value::Int(1));
     f.obj("model", "Holes", "holes");
@@ -59,7 +59,7 @@ fn drilled(shape: &HoleShape) -> Fake {
     f.val("data", "HoleType", Value::Int(shape.kind.type_number()));
     f.val("data", "HoleDiameter", Value::Float(shape.diameter));
     match shape.kind {
-        HoleKind::Simple => {}
+        HoleKind::Simple | HoleKind::Tapped(_) => {}
         HoleKind::Counterbore { diameter, depth } => {
             f.val("data", "CounterboreDiameter", Value::Float(diameter));
             f.val("data", "CounterboreDepth", Value::Float(depth));
@@ -84,7 +84,7 @@ fn drilled(shape: &HoleShape) -> Fake {
 }
 
 /// A registry holding `doc-1`; the log starts empty.
-fn parted(fake: &Fake) -> Registry {
+pub(super) fn parted(fake: &Fake) -> Registry {
     let mut registry = Registry::default();
     step(fake, &mut registry, part_new).unwrap();
     fake.clear_log();
@@ -92,28 +92,32 @@ fn parted(fake: &Fake) -> Registry {
 }
 
 /// Holes of `shape` at `centres` (metres) on plane 3, into its right side.
-fn spec(centres: &[(f64, f64)], shape: HoleShape) -> HoleSpec {
+pub(super) fn spec(centres: &[(f64, f64)], shape: HoleShape) -> HoleSpec {
     let centres = centres.iter().map(|&(x, y)| Point { x, y }).collect();
     let (document, side, units) = (DOC, Side::Right, Units::Inch);
     HoleSpec { document, plane: 3, side, centres, shape, units }.checked().unwrap()
 }
 
-fn place(fake: &Fake, registry: &mut Registry, spec: &HoleSpec) -> Result<HoleDone, BackendError> {
+pub(super) fn place(
+    fake: &Fake,
+    registry: &mut Registry,
+    spec: &HoleSpec,
+) -> Result<HoleDone, BackendError> {
     step(fake, registry, |r, g| hole(r, g, spec))
 }
 
 /// One hole of `shape` at [`OFF_AXES`] in a fresh part.
-fn one(fake: &Fake, shape: HoleShape) -> Result<HoleDone, BackendError> {
+pub(super) fn one(fake: &Fake, shape: HoleShape) -> Result<HoleDone, BackendError> {
     place(fake, &mut parted(fake), &spec(&[OFF_AXES], shape))
 }
 
 /// How many log lines start with `prefix`.
-fn count(fake: &Fake, prefix: &str) -> usize {
+pub(super) fn count(fake: &Fake, prefix: &str) -> usize {
     fake.log().iter().filter(|l| l.starts_with(prefix)).count()
 }
 
 /// The cause of a failed call.
-fn cause(result: Result<HoleDone, BackendError>) -> String {
+pub(super) fn cause(result: Result<HoleDone, BackendError>) -> String {
     match result {
         Err(BackendError::Failed { cause }) => cause,
         other => panic!("{other:?}"),
@@ -128,7 +132,7 @@ fn each_kind_sends_its_own_hole_data_arguments() {
         // The two zeros stand for the counterbore, or the countersink would be ignored.
         (countersink(), "call datas.Add(35,0.00635,0,0,0.0127,82)"),
     ] {
-        let fake = drilled(&through(kind));
+        let fake = drilled(&through(kind.clone()));
         one(&fake, through(kind)).unwrap();
         position(&fake.log(), sent);
     }
