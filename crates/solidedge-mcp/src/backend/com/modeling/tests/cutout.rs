@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The cutouts against the scripted double: the members and arguments (metres, radians, plane
 //! sides), through all, the volume read before and after, a missed cut, a part without a body,
-//! and the handles released on every path.
+//! the handles released on every path, and what the volumes say with an accurate and an
+//! approximate reading.
 
 use std::f64::consts::TAU;
 
 use se_com::automation::Value;
 
 use super::fake::{Fake, disconnected, refused, timeout};
+use super::volume::outputs;
 use super::{DOC, IN, SKETCH, changed, model, position, sketched, step};
+use crate::backend::com::modeling::volume::PHYSICAL_PROPERTIES;
 use crate::backend::com::modeling::{Registry, cut_extrude, cut_revolve};
-use crate::backend::modeling::{CutDone, CutExtent, CutExtrudeSpec, RevolveSpec, Side};
+use crate::backend::modeling::{
+    CutCheck, CutDone, CutExtent, CutExtrudeSpec, RevolveSpec, Side, VolumeAccuracy,
+};
 use crate::backend::{BackendError, ErrorKind};
 
 /// The body's volume before and after a scripted cut (cubic metres).
@@ -187,4 +192,40 @@ fn a_timeout_keeps_the_registry_and_a_disconnect_clears_it() {
     assert_eq!(turn(&fake, &mut registry).unwrap_err().kind(), ErrorKind::Disconnected);
     assert!(registry.view().documents.is_empty());
     assert!(fake.live_names().is_empty(), "{:?}", fake.live_names());
+}
+
+/// [`body`] whose volume is computed, before and after a cut, through the method.
+fn computed() -> Fake {
+    let mut f = body();
+    f.val("model", PHYSICAL_PROPERTIES, outputs(Value::Float(BEFORE), 0));
+    let after = outputs(Value::Float(AFTER), 0);
+    f.effect(("cutouts", "AddFinite"), ("model", PHYSICAL_PROPERTIES), after);
+    f
+}
+
+#[test]
+fn an_accurate_reading_reports_the_volume_removed_and_a_miss_as_before() {
+    let fake = computed();
+    let mut registry = sketched(&fake, false);
+    let done = cut(&fake, &mut registry, CutExtent::Finite(IN), Side::Right);
+    assert_eq!(done.accuracy(), VolumeAccuracy::Accurate);
+    let CutCheck::Removed(removed) = done.check() else { panic!("{done:?}") };
+    assert!((removed - (BEFORE - AFTER)).abs() < 1e-18, "{removed}");
+
+    let mut fake = computed();
+    fake.no_effects_on("cutouts");
+    let mut registry = sketched(&fake, false);
+    let done = cut(&fake, &mut registry, CutExtent::Finite(IN), Side::Right);
+    assert_eq!((done.accuracy(), done.check()), (VolumeAccuracy::Accurate, CutCheck::Missed));
+}
+
+#[test]
+fn an_approximate_reading_alone_does_not_make_an_ok_cut_a_miss() {
+    let mut fake = body();
+    fake.no_effects_on("cutouts");
+    let mut registry = sketched(&fake, false);
+    let done = cut(&fake, &mut registry, CutExtent::Finite(IN), Side::Right);
+    let read = (done.before_accuracy, done.feature.volume_accuracy, done.check());
+    let approximate = VolumeAccuracy::Approximate;
+    assert_eq!(read, (approximate, approximate, CutCheck::TooSmallToSee));
 }

@@ -319,8 +319,9 @@ fn uses_lines(out: &mut String, result: &SuppressResult) {
 
 /// The body's volume before and after, or that there is no body.
 fn volume_line(out: &mut String, result: &SuppressResult) {
+    let note = result.volume_accuracy.note();
     let volume = |v: Option<f64>| match v {
-        Some(v) => format!("{v:.6e} m^3 ({:.6} in^3)", v * CUBIC_INCHES_PER_M3),
+        Some(v) => format!("{v:.6e} m^3 ({:.6} in^3){note}", v * CUBIC_INCHES_PER_M3),
         None => "none read".to_owned(),
     };
     let before = volume(result.volume_before);

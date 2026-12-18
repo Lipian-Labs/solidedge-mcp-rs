@@ -30,14 +30,15 @@
 //!   [`FormulaRefusal`](crate::backend::formula::FormulaRefusal).
 //! - `VariableTableName` put renames the variable.
 //! - With the base feature suppressed there is no body and `Body.Volume` fails; the volume is
-//!   then unknown (`None`), not an error.
+//!   then unknown (`None`), not an error. The volume is read as `volume` reads it.
 
 use se_com::automation::{Handle, Target, Value};
 
 use super::get_object;
 use super::naming::{Refused, attempt};
 use super::registry::Registry;
-use super::variable::{body_volume, features_where, read_entry, scan_table};
+use super::variable::{features_where, read_entry, scan_table};
+use super::volume::body_volume;
 use crate::backend::BackendError;
 use crate::backend::com::properties::{count, item};
 use crate::backend::com::variables::entry_name;
@@ -158,7 +159,7 @@ fn change<A: Automation>(
     if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
     }
-    let volume_before = body_volume(reader, at.doc)?;
+    let before = body_volume(reader, at.doc)?;
     let (member, value, what) = match &spec.change {
         SuppressChange::State(suppressed) => {
             let value = Value::Float(SuppressChange::state_value(*suppressed));
@@ -179,7 +180,8 @@ fn change<A: Automation>(
     let rename_refused = rename(reader, at, spec)?;
     view::frame(reader, at.doc)?;
     let mut result = after(reader, at)?;
-    result.volume_before = volume_before;
+    result.volume_before = before.volume;
+    result.volume_accuracy = result.volume_accuracy.with(before.accuracy);
     result.rename_refused = rename_refused;
     Ok(Ok(result))
 }
@@ -281,7 +283,8 @@ fn after<A: Automation>(
         }
     }
     result.variable = Some(variable);
-    result.volume_after = body_volume(reader, at.doc)?;
+    let after = body_volume(reader, at.doc)?;
+    (result.volume_after, result.volume_accuracy) = (after.volume, after.accuracy);
     let (found, read) = features_where(reader, at.doc, in_trouble)?;
     result.troubled = found.into_iter().map(|(name, status)| Troubled { name, status }).collect();
     result.features_read = read;

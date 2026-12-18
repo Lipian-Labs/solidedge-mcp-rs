@@ -3,8 +3,8 @@
 //! expected text is written by hand.
 
 use super::*;
-use crate::backend::modeling::DocId;
 use crate::backend::modeling::suppress::Troubled;
+use crate::backend::modeling::{DocId, VolumeAccuracy};
 use crate::backend::variable_set::{EntryState, Scan, UNITS_SCALAR};
 
 fn reg() -> Registered {
@@ -127,9 +127,15 @@ fn a_suppression_by_hand_lists_the_states_the_variable_and_the_volumes() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    for absent in ["se_drives", "partial", "trouble", "renamed", "none read"] {
+    for absent in ["se_drives", "partial", "trouble", "renamed", "none read", "approximate"] {
         assert!(!text.contains(absent), "{absent}: {text}");
     }
+    let coarse =
+        SuppressResult { volume_accuracy: VolumeAccuracy::Approximate, ..suppressed_result() };
+    let text = suppress_text(&spec(SuppressChange::State(true)), &done(Ok(coarse))).unwrap();
+    let said = "Body volume: 1.000000e-5 m^3 (0.610237 in^3) (approximate) before, 2.000000e-5 \
+                m^3 (1.220475 in^3) (approximate) after.\n";
+    assert!(text.contains(said), "{text}");
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! as `se_variables` reads them, for every entry's name and `Formula`; `Translate(name)`
 //! (method, returns the variable or the dimension of that name); `Add(name, formula, units type)` and
 //! `Edit(name, formula)` (methods). An entry: `Formula`, `Value`, `UnitsType` (gets).
-//! Afterwards `Models` -> `Count`, `Item(1)` -> `Body` -> `Volume`, and
+//! Afterwards `Models` -> `Count`, `Item(1)` and the body's volume (see `volume`), and
 //! `DesignEdgebarFeatures` -> `Count`, `Item` -> `Status`, `Name` (gets and methods as
 //! `se_features` reads them), and the window is framed.
 //!
@@ -23,6 +23,7 @@ use se_com::automation::{Handle, Target, Value};
 use super::get_object;
 use super::naming::{Refused, attempt};
 use super::registry::Registry;
+use super::volume::body_volume;
 use crate::backend::BackendError;
 use crate::backend::com::properties::{call_value, count, item, text};
 use crate::backend::com::variables::{entry_name, query_args};
@@ -80,7 +81,7 @@ fn change<A: Automation>(
     if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
     }
-    let volume_before = body_volume(reader, at.doc)?;
+    let before = body_volume(reader, at.doc)?;
     let (member, what) = match at.entry {
         Some(_) => ("Edit", "Variables.Edit"),
         None => ("Add", "Variables.Add"),
@@ -97,7 +98,8 @@ fn change<A: Automation>(
     }
     view::frame(reader, at.doc)?;
     let mut result = after(reader, at)?;
-    result.volume_before = volume_before;
+    result.volume_before = before.volume;
+    result.volume_accuracy = result.volume_accuracy.with(before.accuracy);
     Ok(Ok(result))
 }
 
@@ -142,7 +144,8 @@ fn after<A: Automation>(
             result.dependents.push(state);
         }
     }
-    result.volume_after = body_volume(reader, at.doc)?;
+    let after = body_volume(reader, at.doc)?;
+    (result.volume_after, result.volume_accuracy) = (after.volume, after.accuracy);
     (result.failed, result.features_read) = failed_features(reader, at.doc)?;
     Ok(result)
 }
@@ -200,26 +203,6 @@ pub(super) fn read_entry<A: Automation>(
     let units = reader.integer(t, "UnitsType", "Variable.UnitsType")?;
     reader.release(entry);
     Ok(Some(EntryState { name: name.to_owned(), value, formula, units }))
-}
-
-/// The first model's body volume, cubic metres; `None` with no body.
-pub(super) fn body_volume<A: Automation>(
-    reader: &mut Reader<'_, A>,
-    doc: Handle,
-) -> Result<Option<f64>, BackendError> {
-    let Object::Some(models) = reader.object(doc.into(), "Models", "PartDocument.Models")? else {
-        return Ok(None);
-    };
-    let has_model = count(reader, models, "Models.Count")?.is_some_and(|n| n > 0);
-    let model = if has_model { item(reader, models, 0, "Models.Item")? } else { None };
-    reader.release(models);
-    let Some(model) = model else { return Ok(None) };
-    let body = reader.object(model.into(), "Body", "Model.Body")?;
-    reader.release(model);
-    let Object::Some(body) = body else { return Ok(None) };
-    let volume = reader.float(body.into(), "Volume", "Body.Volume")?;
-    reader.release(body);
-    Ok(volume)
 }
 
 /// The names of the features whose status is failed (at most [`MAX_FEATURES_CHECKED`] are

@@ -4,8 +4,8 @@
 use std::f64::consts::PI;
 
 use super::*;
-use crate::backend::modeling::DocId;
 use crate::backend::modeling::hole::HoleMade;
+use crate::backend::modeling::{DocId, VolumeAccuracy};
 
 fn reg() -> Registered {
     Registered { documents: vec![DocId(1)], ..Registered::default() }
@@ -79,6 +79,7 @@ fn done(after: f64) -> HoleDone {
     HoleDone {
         plane_name: Some("Top".to_owned()),
         volume_before: Some(2.0e-5),
+        volume_accuracy: VolumeAccuracy::Accurate,
         holes: vec![made(driven("V417", 0.01), driven("V418", 0.005), after)],
         shells: Some(1),
     }
@@ -239,6 +240,17 @@ fn a_hole_reports_its_name_place_variables_and_volumes() {
         "Body shells: 1 (one connected solid).",
         "se_variable_set",
         "Look at the part with se_view.",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!text.contains("approximate"), "{text}");
+    let mut coarse = done(1.9e-5);
+    coarse.volume_accuracy = VolumeAccuracy::Approximate;
+    let text = hole_text(&spec, &coarse).unwrap();
+    for expected in [
+        "   Volume removed: 1.000000e-6 m^3 (0.061024 in^3) (approximate).",
+        "Body volume before: 2.000000e-5 m^3 (1.220475 in^3) (approximate).",
+        "Volume removed in all: 1.000000e-6 m^3 (0.061024 in^3) (approximate).",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");
     }

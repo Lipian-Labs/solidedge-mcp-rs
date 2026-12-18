@@ -14,6 +14,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use solidedge_mcp::backend::modeling::VolumeAccuracy;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
     DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef, ExtrudeSpec,
@@ -196,7 +197,13 @@ mod support {
                 });
             }
             let plane_name = Some("Top".to_owned());
-            Ok(HoleDone { plane_name, volume_before: Some(BEFORE), holes, shells: Some(1) })
+            Ok(HoleDone {
+                plane_name,
+                volume_before: Some(BEFORE),
+                volume_accuracy: VolumeAccuracy::Accurate,
+                holes,
+                shells: Some(1),
+            })
         }
 
         fn view(&self, _: &ViewSpec) -> Result<ViewImage, BackendError> {

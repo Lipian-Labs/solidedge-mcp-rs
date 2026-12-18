@@ -176,11 +176,13 @@ fn volume_lines(out: &mut String, done: &SweepDone) -> bool {
     if !done.had_body {
         out.push_str("The part had no body before: the sweep is its first feature.\n");
     } else if let Some(before) = done.volume_before {
-        let _ = writeln!(out, "Body volume before the sweep: {}.", volume_words(before));
+        let note = done.before_accuracy.note();
+        let _ = writeln!(out, "Body volume before the sweep: {}{note}.", volume_words(before));
     }
     match (done.gain(), done.added_material()) {
         (Some(gain), Some(true)) => {
-            let _ = writeln!(out, "Volume gained: {}.", volume_words(gain));
+            let note = done.accuracy().note();
+            let _ = writeln!(out, "Volume gained: {}{note}.", volume_words(gain));
             true
         }
         (_, Some(false)) => {

@@ -16,6 +16,7 @@ use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::constraints::ConstraintReport;
 use solidedge_mcp::backend::formula::FormulaRefusal;
+use solidedge_mcp::backend::modeling::VolumeAccuracy;
 use solidedge_mcp::backend::variable_set::{
     Change, EntryState, NameDone, NameKind, Named, Scan, SetAction, SetResult, UNITS_DISTANCE,
     ValueUnits, VariableRefusal,
@@ -75,6 +76,7 @@ mod support {
             more_dependents: 0,
             volume_before: Some(1.0e-5),
             volume_after: Some(2.25e-5),
+            volume_accuracy: VolumeAccuracy::Accurate,
             failed: Vec::new(),
             features_read: true,
         }

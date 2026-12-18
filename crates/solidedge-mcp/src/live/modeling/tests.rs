@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::backend::features::FeatureInfo;
+use crate::backend::modeling::VolumeAccuracy;
 
 fn reg() -> Registered {
     Registered {
@@ -161,11 +162,17 @@ fn a_feature_that_is_not_ok_is_an_error() {
         after: Some(after),
         feature: Some(feature(status)),
         volume: Some(1.0e-5),
+        volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),
     };
     let ok = feature_text("Revolve", DocId(1), &done(FeatureStatus::Ok, 1, 2)).unwrap();
     assert!(ok.contains("status OK") && ok.contains("1 entries before, 2 after"), "{ok}");
-    assert!(ok.contains("0.610237 in^3"), "{ok}");
+    assert!(ok.contains("Body volume: 1.000000e-5 m^3 (0.610237 in^3).\n"), "{ok}");
+    let mut coarse = done(FeatureStatus::Ok, 1, 2);
+    coarse.volume_accuracy = VolumeAccuracy::Approximate;
+    let coarse = feature_text("Revolve", DocId(1), &coarse).unwrap();
+    let said = "Body volume: 1.000000e-5 m^3 (0.610237 in^3) (approximate).\n";
+    assert!(coarse.contains(said), "{coarse}");
     let failed = feature_text("Revolve", DocId(1), &done(FeatureStatus::Failed, 1, 2));
     assert!(failed.unwrap_err().contains("status failed"));
     let same = feature_text("Revolve", DocId(1), &done(FeatureStatus::Ok, 2, 2));

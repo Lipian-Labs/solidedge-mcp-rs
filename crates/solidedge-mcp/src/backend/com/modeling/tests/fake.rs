@@ -3,13 +3,15 @@
 //! member with arguments is looked up with its arguments first (`Item(3)`), then by name
 //! alone. Objects are minted as handles and counted while live. A put becomes the property's
 //! next answer and may trigger a scripted effect on another property. Every get, call and put
-//! is logged with its arguments, objects shown by their scripted names.
+//! is logged with its arguments, objects shown by their scripted names. A call with
+//! by-reference arguments is logged with each one's kind (`byref F64`, `byref F64[]`); its
+//! answer is looked up by name, and an array value gives the by-reference outputs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use se_com::automation::{Access, AutomationError, Handle, Target, Value};
+use se_com::automation::{Access, Argument, AutomationError, CallOutputs, Handle, Target, Value};
 
 use crate::backend::DialogInfo;
 use crate::backend::com::Automation;
@@ -194,6 +196,19 @@ impl Fake {
         }
     }
 
+    /// An argument as logged: a value as [`Fake::shown`] shows it, a by-reference one by its
+    /// kind, with its start value when it has one.
+    fn shown_argument(&self, argument: &Argument) -> String {
+        match argument {
+            Argument::Value(value) => self.shown(value),
+            Argument::ByRef(byref) => {
+                let array = if byref.kind.array { "[]" } else { "" };
+                let start = byref.start.as_ref().map(|v| format!("={}", self.shown(v)));
+                format!("byref {:?}{array}{}", byref.kind.element, start.unwrap_or_default())
+            }
+        }
+    }
+
     fn apply(&self, object: &str, member: &str) {
         let mut answers = self.answers.lock().unwrap();
         for e in self.effects.iter().filter(|e| e.on == key(object, member)) {
@@ -266,6 +281,27 @@ impl Automation for Fake {
         self.answers.lock().unwrap().insert(key(&object, name), Answer::Val(value));
         self.apply(&object, name);
         Ok(())
+    }
+
+    fn call_by_ref(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Argument],
+    ) -> Result<CallOutputs, AutomationError> {
+        let object = self.name_of(target)?;
+        let shown: Vec<String> = args.iter().map(|a| self.shown_argument(a)).collect();
+        self.log.lock().unwrap().push(format!("call_by_ref {object}.{name}({})", shown.join(",")));
+        let answer = self.answers.lock().unwrap().get(&key(&object, name)).cloned();
+        let (value, outputs) = match answer {
+            None => return Err(missing()),
+            Some(Answer::Fail(f)) => return Err(f()),
+            Some(Answer::Val(Value::Array(outputs))) => (Value::Empty, outputs),
+            Some(Answer::Val(value)) => (value, Vec::new()),
+            Some(Answer::Obj(id)) => (Value::Object(self.mint(&id)), Vec::new()),
+        };
+        self.apply(&object, name);
+        Ok(CallOutputs { value, outputs })
     }
 
     fn release(&self, handle: Handle) -> Result<(), AutomationError> {

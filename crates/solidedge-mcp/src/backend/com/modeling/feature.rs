@@ -8,6 +8,7 @@ use se_com::automation::{Handle, Value};
 
 use super::added::{after_add, sent};
 use super::registry::Registry;
+use super::volume::body_facts;
 use super::{call_object, get_object, integer, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::features::feature_info;
@@ -228,9 +229,17 @@ fn reread<A: Automation>(
     }
     view::frame(reader, part.doc)?;
     let (after, last) = last_feature(reader, part.doc)?;
-    let (volume, shells) = body_facts(reader, part.models)?;
+    let facts = body_facts(reader, part.models)?;
     reader.release(part.models);
-    Ok(FeatureDone { method, before: part.before, after, feature: last, volume, shells })
+    Ok(FeatureDone {
+        method,
+        before: part.before,
+        after,
+        feature: last,
+        volume: facts.volume.volume,
+        volume_accuracy: facts.volume.accuracy,
+        shells: facts.shells,
+    })
 }
 
 /// The number of entries of the ordered feature list.
@@ -272,31 +281,4 @@ fn last_feature<A: Automation>(
     };
     reader.release(features);
     Ok((total, last))
-}
-
-/// The first model's body volume and number of shells (one for a connected body), `None`
-/// when not answered.
-pub(super) fn body_facts<A: Automation>(
-    reader: &mut Reader<'_, A>,
-    models: Handle,
-) -> Result<(Option<f64>, Option<usize>), BackendError> {
-    let Some(model) = item(reader, models, 0, "Models.Item")? else {
-        return Ok((None, None));
-    };
-    let body = reader.object(model.into(), "Body", "Model.Body")?;
-    reader.release(model);
-    let Object::Some(body) = body else {
-        return Ok((None, None));
-    };
-    let volume = reader.float(body.into(), "Volume", "Body.Volume")?;
-    let shells = match reader.object(body.into(), "Shells", "Body.Shells")? {
-        Object::Some(shells) => {
-            let n = count(reader, shells, "Shells.Count")?;
-            reader.release(shells);
-            n
-        }
-        Object::Nothing | Object::Unknown => None,
-    };
-    reader.release(body);
-    Ok((volume, shells))
 }
