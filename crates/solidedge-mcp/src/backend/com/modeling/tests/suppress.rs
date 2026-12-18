@@ -126,6 +126,17 @@ fn bringing_back_puts_zero() {
 }
 
 #[test]
+fn clearing_the_formula_puts_back_the_value_the_variable_has() {
+    for (value, put) in [(0.0, "put svar.Value=0"), (1.0, "put svar.Value=1")] {
+        let mut fake = part();
+        fake.val("svar", "Value", Value::Float(value));
+        fake.val("svar", "Formula", text("NoHole"));
+        made(&fake, SuppressChange::ClearFormula);
+        assert_eq!(puts(&fake), [put], "value {value}");
+    }
+}
+
+#[test]
 fn the_variable_the_volumes_and_the_feature_list_are_reread_and_the_window_framed() {
     let fake = part();
     let result = made(&fake, SuppressChange::State(true));
@@ -175,16 +186,6 @@ fn a_formula_is_put_on_the_variable_and_what_it_uses_is_reread() {
     };
     assert_eq!((result.uses, result.more_uses), (vec![used], 0));
     assert_eq!(fake.live_names(), ["doc"]);
-}
-
-#[test]
-fn a_blank_formula_is_put_as_an_empty_text_over_a_formula() {
-    let mut fake = part();
-    fake.val("svar", "Formula", text("NoHole"));
-    let result = made(&fake, formula(""));
-    assert_eq!(puts(&fake), ["put svar.Formula="]);
-    assert_eq!(result.variable.unwrap().formula.as_deref(), Some(""));
-    assert!(result.uses.is_empty());
 }
 
 #[test]

@@ -23,9 +23,8 @@ use solidedge_mcp::backend::formula::FormulaRefusal;
 use solidedge_mcp::backend::variable_set::{Change, ValueUnits};
 use solidedge_mcp::backend::{
     Backend, BackendError, ComBackend, DocId, Element, ErrorKind, ExtrudeSpec, FeatureStatus,
-    HoleExtent, HoleKind, HoleShape, HoleSpec, Point, Side, SketchDone, SketchSpec,
-    SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec, Units,
-    VariableSetSpec,
+    HoleExtent, HoleKind, HoleShape, HoleSpec, Point, Side, SketchDone, SketchSpec, SuppressChange,
+    SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec, Units, VariableSetSpec,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);

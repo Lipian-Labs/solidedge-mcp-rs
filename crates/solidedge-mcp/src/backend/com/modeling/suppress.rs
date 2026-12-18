@@ -24,7 +24,8 @@
 //!   so a state by hand is refused here before anything is put. `Feature.Suppress` put removes
 //!   the formula too and is never used.
 //! - `Formula` put takes a name or an expression (read back respaced) and the feature then
-//!   follows it; `Formula` put with an empty text removes the formula and keeps the value. A
+//!   follows it. An empty `formula` is sent as a `Value` put of the value the variable has,
+//!   which removes the formula and keeps the state. A
 //!   refused formula raises one of the `scode`s of
 //!   [`FormulaRefusal`](crate::backend::formula::FormulaRefusal).
 //! - `VariableTableName` put renames the variable.
@@ -163,7 +164,7 @@ fn change<A: Automation>(
             ("Formula", Value::Str(f.clone()), "SuppressVariable.Formula (put)")
         }
         SuppressChange::ClearFormula => {
-            ("Formula", Value::Str(String::new()), "SuppressVariable.Formula (put)")
+            ("Value", Value::Float(present_value(reader, at)?), "SuppressVariable.Value (put)")
         }
     };
     match attempt(reader, Act::Put, at.variable.into(), (member, &[value]), what)? {
@@ -177,6 +178,28 @@ fn change<A: Automation>(
     result.volume_before = volume_before;
     result.rename_refused = rename_refused;
     Ok(Ok(result))
+}
+
+/// A suppress variable's value at or above this reads as suppressed: Solid Edge keeps only
+/// 0 or 1, so the midpoint tells the two apart without comparing floats for equality.
+const SUPPRESSED_FROM: f64 = 0.5;
+
+/// The suppress variable's value now, as the 1.0 or 0.0 to put back. Putting the value a
+/// variable already has is how its formula is removed: Solid Edge drops the formula and keeps
+/// the state, while an empty `Formula` put was refused (0x80004005) when sent from here.
+fn present_value<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    at: &Site<'_>,
+) -> Result<f64, BackendError> {
+    let value = reader.float(at.variable.into(), "Value", "SuppressVariable.Value")?;
+    value.map(|v| SuppressChange::state_value(v >= SUPPRESSED_FROM)).ok_or_else(|| {
+        BackendError::Failed {
+            cause: format!(
+                "{} did not answer its value, so its formula was left as it is",
+                at.name
+            ),
+        }
+    })
 }
 
 /// Our own refusals, before anything is put: a new name another entry has; a state by hand
@@ -205,7 +228,7 @@ fn precheck<A: Automation>(
                 });
             };
             let has_formula = !formula.trim().is_empty();
-            Ok(has_formula.then(|| SuppressRefusal::HasFormula(formula)))
+            Ok(has_formula.then_some(SuppressRefusal::HasFormula(formula)))
         }
         SuppressChange::Formula(f) => {
             Ok(find_loop(at.name, f, at.table).map(SuppressRefusal::Loop))

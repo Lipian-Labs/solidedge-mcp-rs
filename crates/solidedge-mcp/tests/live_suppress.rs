@@ -18,11 +18,11 @@ use solidedge_mcp::backend::variable_set::{EntryState, Scan};
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
     DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef, ExtrudeSpec,
-    FeatureDone, FeatureList, FeatureState, FeatureStatus, ListOptions, NewPart,
-    OccurrenceOptions, OccurrenceTree, Page, PropertySetList, Registered, RevolveSpec, Selection,
-    SetLookup, SketchDone, SketchSpec, SuppressChange, SuppressDone, SuppressRefusal,
-    SuppressResult, SuppressSpec, Troubled, VariableQuery, VariableSetDone, VariableSetSpec,
-    VariableTable, ViewImage, ViewSpec,
+    FeatureDone, FeatureList, FeatureState, FeatureStatus, ListOptions, NewPart, OccurrenceOptions,
+    OccurrenceTree, Page, PropertySetList, Registered, RevolveSpec, Selection, SetLookup,
+    SketchDone, SketchSpec, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult,
+    SuppressSpec, Troubled, VariableQuery, VariableSetDone, VariableSetSpec, VariableTable,
+    ViewImage, ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
