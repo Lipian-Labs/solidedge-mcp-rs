@@ -111,7 +111,7 @@ pub use query::{
     Access, ClassInterface, CodeSample, Direction, EnumInfo, EnumValueHit, EnumValueInfo, HitKind,
     Index, IndexStats, MatchKind, MemberDetail, MemberKind, MemberSummary, ParamInfo, Sample,
     SampleSummary, SearchFilters, SearchHit, SearchResults, SeeAlso, TocItem, Topic,
-    TypeAttributes, TypeInfo, TypeKind,
+    TypeAttributes, TypeInfo, TypeKind, WalkSkipped,
 };
 
 /// The schema version this build reads and writes. [`Index::open`] refuses any other.
