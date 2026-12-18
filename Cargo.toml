@@ -12,6 +12,14 @@ authors = ["The solidedge-mcp-rs contributors"]
 repository = "https://github.com/Lipian-Labs/solidedge-mcp-rs"
 publish = false
 
+[workspace.dependencies]
+# HTTPS for `solidedge-mcp update` (issue #47, decision 23), MIT OR Apache-2.0. The default
+# features (rustls with ring, gzip) are off: `native-tls` uses the operating system's TLS
+# (SChannel on Windows), so there is no C build and no second certificate store.
+ureq = { version = "3.1.2", default-features = false, features = ["native-tls"] }
+# The SHA-256 of the downloaded package (`solidedge-mcp update install`), MIT OR Apache-2.0.
+sha2 = "0.10.9"
+
 [workspace.lints.rust]
 # Denied, not forbidden, so `se-com` can opt its COM modules in (see its lib.rs). `se-index` and
 # `solidedge-mcp` forbid it outright with `#![forbid(unsafe_code)]`.

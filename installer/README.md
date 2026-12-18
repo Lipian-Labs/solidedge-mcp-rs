@@ -48,6 +48,7 @@ WiX **7.0.1**, the newest release, pinned in the tool manifest for local and CI 
 | `MSIINSTALLPERUSER` | `1` (authored), empty | With `ALLUSERS=2`: `1` per user, `""` per machine. |
 | `INSTALLFOLDER` | a folder | Where the files go. Default `%LOCALAPPDATA%\Programs\solidedge-mcp\` per user, `%ProgramFiles%\solidedge-mcp\` per machine. |
 | `ADD_TO_PATH` | `1` (default), `0` | `0` leaves the PATH feature out of a first install. |
+| `UPDATECHECK` | unset (default), `off` | `off` (any case) writes `SE_MCP_UPDATE_CHECK=off` into the environment of the installed scope (user or system), which switches the update check off: `solidedge-mcp update check`, `update install` and the `se_update_status` tool make no request. Uninstall removes the variable. Not remembered by an upgrade: pass it again when you upgrade by hand. |
 | `ADDLOCAL` / `REMOVE` | feature names `Main`, `AddToPath` | Standard feature selection: `ADDLOCAL=Main` installs without the PATH feature; `REMOVE=AddToPath` on an installed product takes the PATH entry away. |
 
 What goes where:
@@ -63,7 +64,7 @@ What goes where:
 
 The PATH entry is removed on uninstall, exactly as added. Measured: Windows Installer takes an appended entry off together with a final `;` the value already had, which is why the user entry is put first (it then round-trips byte for byte). The system entry is put last so it never comes before the Windows folders; if the system `Path` ended in `;` before the install, that final `;` is gone after the uninstall (harmless). The user `PATH` comes after the system `Path` in every process, so putting the folder first in it outranks only other user entries.
 
-The package writes no registry value of its own and runs no custom action that executes code. The index is not built during installation: it needs Solid Edge, takes about a minute, and deployment tools install as SYSTEM. After installing, each user runs `solidedge-mcp index build`; the last dialog and the installed `README.txt` say so.
+The package writes no registry value of its own (apart from the environment variables above, through the Environment table) and runs no custom action that executes code. The index is not built during installation: it needs Solid Edge, takes about a minute, and deployment tools install as SYSTEM. After installing, each user runs `solidedge-mcp index build`; the last dialog and the installed `README.txt` say so.
 
 ## Silent command lines
 
@@ -124,6 +125,12 @@ What holds for any MSI:
 - Use `/qn` (most tools add it), keep `ADD_TO_PATH=0` in mind if PATH is managed centrally, and treat 3010 and 1641 as success.
 - Detection: the product code is in the uninstall entry's key name and in Windows Installer's product list; the UpgradeCode, the same for every version, is `{4052C8D8-F462-4F60-9295-BF80076DFFBB}`.
 
+## Updating with `solidedge-mcp update install`
+
+An installed copy can update itself on request: `solidedge-mcp update install` downloads the newer release's package and `.sha256` from GitHub, checks the SHA-256 and runs `%SystemRoot%\System32\msiexec.exe /i <package> /passive /norestart` with the properties of the scope it finds the program in (`ALLUSERS=2 MSIINSTALLPERUSER=1` in `%LOCALAPPDATA%\Programs\solidedge-mcp`, `ALLUSERS=1` in `%ProgramFiles%\solidedge-mcp`; elsewhere it asks for `--scope user` or `--scope machine`). `--dry-run` prints the command without running it. The checksum proves integrity, not authorship: the package is not code-signed. The command never runs on its own, and the server never runs it. Sites that manage versions themselves install with `UPDATECHECK=off`. Details: [`crates/solidedge-mcp/README.md`](../crates/solidedge-mcp/README.md#updates).
+
+`test-install.ps1` does not cover this yet: it would need a local release feed serving a test package over HTTPS or on `127.0.0.1` (`SE_MCP_UPDATE_FEED`) and a way to run the installed copy against it. Until it does, check it by hand on the clean VM (below, steps 9 and 10).
+
 ## What uninstall leaves behind
 
 The four installed files, the install folder (when empty) and the PATH entry go. These stay, per user, on purpose:
@@ -165,3 +172,5 @@ Use a fresh Windows 10 or 11 x64 VM with a standard user and an administrator ac
 6. **Repair.** Delete `README.txt` from the install folder; `msiexec /fa <msi of the installed version> /qn /l*v repair.log` (elevated for per machine): exit 0, the file is back. Also Settings > Apps > Modify > Repair in the UI.
 7. **Silent uninstall.** `msiexec /x <msi> /qn /norestart /l*v x.log` (elevated for per machine): exit 0; the install folder is gone, the PATH entry is gone (compare `reg query` output with the one saved before step 1; for the system `Path` a final `;` may be gone), the app is not in Settings > Apps, `solidedge-mcp --version` in a new terminal is "not recognized"; `%LOCALAPPDATA%\solidedge-mcp-rs` is still there if `index build` was run.
 8. **System context.** Install with `ALLUSERS=1` as SYSTEM (for example through the deployment tool or `psexec -s`), then check step 3's result; and once without any property, to see the per-user install into SYSTEM's profile that the deployment note warns about.
+9. **Update, per user.** Install an older package per user (step 4, with a version below the latest release). Run `solidedge-mcp update check`: it names both versions and says a newer one is available. Run `solidedge-mcp update install --dry-run`: it prints the trust note, `checksum matches: <hash>` (compare with the release's `.sha256`), `Installing per user (from the folder this copy runs from)` and the `msiexec` command with `ALLUSERS=2 MSIINSTALLPERUSER=1`, and leaves the package in a folder under `%TEMP%`. Then run `solidedge-mcp update install` with no MCP client open: no elevation prompt, exit 0, `solidedge-mcp --version` in a new terminal shows the new version, Settings > Apps shows one entry. Repeat with an MCP client holding the server open and note the exit code (3010 means Windows finishes at the next restart).
+10. **Update, per machine, and the off switch.** With an older package installed per machine (step 3), run `solidedge-mcp update install` from a standard prompt: it says Windows will ask for elevation, the prompt appears; accept, expect exit 0 and the new version for both users. Uninstall, install the older package again with `UPDATECHECK=off` (each scope in turn): `reg query HKCU\Environment /v SE_MCP_UPDATE_CHECK` (per user) or the system environment key (per machine) shows `off`; in a new terminal `solidedge-mcp update check` prints "update checks are switched off on this machine (SE_MCP_UPDATE_CHECK)" and exits 1; after uninstalling, the variable is gone.

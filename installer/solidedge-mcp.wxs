@@ -59,6 +59,14 @@
     -->
     <Property Id="ADD_TO_PATH" Value="1" Secure="yes" />
 
+    <!--
+      UPDATECHECK=off on the command line writes SE_MCP_UPDATE_CHECK=off into the environment of
+      the installed scope (the UpdateCheck* components below), which switches the update check
+      off: `solidedge-mcp update check`, `update install` and the se_update_status tool then make
+      no request. Unset by default. Secure, so it reaches a per-machine install.
+    -->
+    <Property Id="UPDATECHECK" Secure="yes" />
+
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="solidedge-mcp" />
     </StandardDirectory>
@@ -73,6 +81,7 @@
       AllowAdvertise="no"
       ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="ProductFiles" />
+      <ComponentGroupRef Id="UpdateCheckSetting" />
 
       <Feature
         Id="AddToPath"
@@ -130,6 +139,26 @@
       <Component Id="PathSystem" Guid="E5E7B9BF-D60A-4491-BF6A-4672959A5F2D" Condition="ALLUSERS = 1" Bitness="always64">
         <CreateFolder />
         <Environment Id="PathSystem" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set" System="yes" Permanent="no" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <!--
+      SE_MCP_UPDATE_CHECK=off, only with UPDATECHECK=off (compared ignoring case: ~=), one
+      component per scope for the reason given for the PATH components above. Uninstall removes
+      the variable. An upgrade run by hand must pass UPDATECHECK=off again to keep it
+      (`solidedge-mcp update install` itself never runs while checks are off). The key path is
+      the install folder, so no registry value is needed. These GUIDs are fixed too.
+    -->
+    <ComponentGroup Id="UpdateCheckSetting" Directory="INSTALLFOLDER">
+      <Component Id="UpdateCheckUser" Guid="78983FA4-0656-4DC8-B3A1-B815989DBB57" Condition="UPDATECHECK ~= &quot;off&quot; AND NOT ALLUSERS" Bitness="always64">
+        <CreateFolder />
+        <Environment Id="UpdateCheckUser" Name="SE_MCP_UPDATE_CHECK" Value="off" Action="set" System="no" Permanent="no" />
+      </Component>
+      <Component Id="UpdateCheckSystem" Guid="F819F998-D6C1-43A1-8359-99E69855A26B" Condition="UPDATECHECK ~= &quot;off&quot; AND ALLUSERS = 1" Bitness="always64">
+        <CreateFolder />
+        <Environment Id="UpdateCheckSystem" Name="SE_MCP_UPDATE_CHECK" Value="off" Action="set" System="yes" Permanent="no" />
       </Component>
     </ComponentGroup>
   </Fragment>

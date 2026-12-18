@@ -32,7 +32,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_document_tools_are_listed_in_engineer_and_full_mode_only() {
-    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 40)] {
+    for (mode, count) in [(Mode::ReadOnly, 22), (Mode::Engineer, 27), (Mode::Full, 41)] {
         let client = connect(mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

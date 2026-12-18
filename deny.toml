@@ -25,6 +25,9 @@ allow = [
   "ISC",
   "Zlib",
   "Unicode-3.0",
+  # Data, not code: the Mozilla root certificate list in `webpki-root-certs`, which `ureq`'s
+  # `native-tls` feature brings in (the update check uses the Windows store, not this list).
+  "CDLA-Permissive-2.0",
   # File-level copyleft only: a dependency under it stays a separate work.
   "MPL-2.0",
 ]

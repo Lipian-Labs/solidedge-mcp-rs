@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The command line: `index build`, `index stats`, `sdk status`, `sdk install`, `coverage` and
-//! `serve`.
+//! The command line: `index build`, `index stats`, `sdk status`, `sdk install`, `coverage`,
+//! `update check`, `update install` and `serve`.
 //!
-//! The parser is written by hand: six commands and nine options do not need an
+//! The parser is written by hand: eight commands and eleven options do not need an
 //! argument-parsing crate, and keeping it here keeps every byte of console output under
 //! [`crate::output`]. Usage errors exit with code 2, runtime failures with 1.
 
@@ -21,6 +21,7 @@ use crate::mode::Mode;
 use crate::output::Console;
 use crate::paths::{self, Env, Origin};
 use crate::sdk::{self, Audience, InstallTarget, SdkView};
+use crate::update::{self, UpdateArgs};
 
 /// Exit code: success.
 pub const EXIT_OK: u8 = 0;
@@ -43,6 +44,8 @@ Usage:
   solidedge-mcp sdk status [--sdk <path>] [--install <folder>]
   solidedge-mcp sdk install <archive or folder>... [--sdk <home>] [--install <folder>] [--replace]
   solidedge-mcp coverage [--index <file>] [--out <file>]
+  solidedge-mcp update check
+  solidedge-mcp update install [--dry-run] [--scope user|machine]
   solidedge-mcp serve [--index <file>]
   solidedge-mcp --help | --version
 
@@ -56,6 +59,12 @@ Commands:
                 unpack them into the SDK home. Never downloads anything.
   coverage      Count how much of the API in the index se_get and se_call can reach, and
                 why the rest is refused (Markdown, counts only, no names).
+  update check  Ask the project's GitHub releases for the latest version and compare it with
+                this one. Downloads nothing.
+  update install
+                If a newer version exists: download its package and checksum file, check the
+                SHA-256 (integrity only: the package is not code-signed) and run Windows
+                Installer in the scope of this install. MCP clients must restart the server.
   serve         Run the MCP server on stdin/stdout (started by an MCP client).
 
 Options:
@@ -72,6 +81,9 @@ Options:
   --index <file>      The index file (default: SE_MCP_INDEX, else the per-user data folder).
   --out <file>        coverage: write the report to this file instead of stdout.
   --replace           sdk install: replace parts already in the SDK home.
+  --dry-run           update install: do everything but run the installer.
+  --scope <scope>     update install: user or machine, when it cannot be told from the folder
+                      this copy runs from.
   --quiet, -q         No progress on stderr.
 
 Environment:
@@ -83,6 +95,10 @@ Environment:
                       se_sdk_install tool. Any other value means readonly.
   SE_MCP_TIMEOUT_MS   serve: how long each call to the running Solid Edge may take, in
                       milliseconds (default 10000, 100 to 600000).
+  SE_MCP_UPDATE_CHECK off (or 0, false, no) switches update checks off: update check,
+                      update install and se_update_status then make no request.
+  SE_MCP_UPDATE_FEED  Another release feed URL, for tests and private mirrors only: https://,
+                      or http://127.0.0.1 or http://localhost.
 ";
 
 /// What the command line asks for.
@@ -110,6 +126,8 @@ pub enum Command {
     SdkInstall(InstallArgs),
     /// `coverage`.
     Coverage(CoverageArgs),
+    /// `update check` and `update install`.
+    Update(UpdateArgs),
     /// `serve`.
     Serve {
         /// `--index`.
@@ -275,6 +293,13 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             None => return Err(usage("missing sdk command: status or install")),
         },
         "coverage" => "coverage",
+        "update" => match args.next().as_deref().and_then(OsStr::to_str) {
+            Some("check") => "update check",
+            Some("install") => "update install",
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some(other) => return Err(usage(format!("unknown update command '{other}'"))),
+            None => return Err(usage("missing update command: check or install")),
+        },
         "serve" => "serve",
         other => return Err(usage(format!("unknown command '{other}'"))),
     };
@@ -282,6 +307,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
     let mut build = BuildArgs::default();
     let mut install = InstallArgs::default();
     let mut out = None;
+    let (mut dry_run, mut scope) = (false, None);
     while let Some(next) = options.next() {
         let (name, inline) = match next? {
             Arg::Positional(value) if command == "install" => {
@@ -293,8 +319,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             }
             Arg::Option(name, inline) => (name, inline),
         };
-        let takes_value =
-            matches!(name.as_str(), "--index" | "--install" | "--sdk" | "--idl" | "--out");
+        let takes_value = matches!(
+            name.as_str(),
+            "--index" | "--install" | "--sdk" | "--idl" | "--out" | "--scope"
+        );
         if !takes_value && inline.is_some() {
             return Err(usage(format!("{name} takes no value")));
         }
@@ -313,6 +341,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             ("build", "--quiet" | "-q") => set_flag(&mut build.quiet, &name)?,
             ("install", "--replace") => set_flag(&mut install.replace, &name)?,
             ("coverage", "--out") => set_once(&mut out, &name, options.value(&name, inline)?)?,
+            ("update install", "--dry-run") => set_flag(&mut dry_run, &name)?,
+            ("update install", "--scope") => {
+                set_once(&mut scope, &name, options.value(&name, inline)?)?;
+            }
             _ => return Err(usage(format!("unknown option '{name}' for {command}"))),
         }
     }
@@ -325,6 +357,11 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         }
         "stats" => Ok(Command::Stats { index: build.index }),
         "coverage" => Ok(Command::Coverage(CoverageArgs { index: build.index, out })),
+        "update check" => Ok(Command::Update(UpdateArgs::check())),
+        "update install" => {
+            let scope = scope.as_deref().map(|s| s.to_string_lossy().into_owned());
+            UpdateArgs::install(dry_run, scope.as_deref()).map(Command::Update).map_err(UsageError)
+        }
         "status" => Ok(Command::SdkStatus { sdk: build.sdk, install: build.install }),
         "install" => {
             if install.sources.is_empty() {
@@ -381,6 +418,7 @@ pub fn run_with<O: Write, E: Write>(
         }
         Command::SdkInstall(args) => run_sdk_install(&args, env, console, hooks.writable),
         Command::Coverage(args) => coverage::run(&args, env, console),
+        Command::Update(args) => update::run(&args, env, console),
         Command::Serve { index } => run_serve(index, env, console),
     };
     console.flush();
