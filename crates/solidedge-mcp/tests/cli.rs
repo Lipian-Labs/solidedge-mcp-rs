@@ -258,3 +258,32 @@ fn stats_without_an_index_exits_1_and_says_how_to_build() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("(with SE_MCP_INDEX set as now)"));
 }
+
+#[test]
+fn tool_members_usage_errors_exit_2_and_a_missing_index_exits_1() {
+    for args in [
+        &["tool-members", "--out"][..],
+        &["tool-members", "--names=yes"][..],
+        &["tool-members", "--names", "--names"][..],
+        &["tool-members", "--sdk", "x"][..],
+        &["tool-members", "extra"][..],
+        &["coverage", "--names"][..],
+    ] {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(text(&out.stderr).contains("Run 'solidedge-mcp --help' for usage."), "{args:?}");
+    }
+    let out = run(&["--help"]);
+    let help = text(&out.stdout);
+    assert!(help.contains("solidedge-mcp tool-members [--index <file>] [--out <file>] [--names]"));
+
+    let dir = scratch("cli-tool-members-missing");
+    let index = dir.join("nothing.db");
+    let out = run(&["tool-members", "--index", s(&index)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("no index at"), "{stderr}");
+    assert!(stderr.contains("Build it first: solidedge-mcp index build --index"), "{stderr}");
+}

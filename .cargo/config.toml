@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# `cargo xtask <command>`: the repository's development commands (crates/xtask). It works in the
+# root workspace only; crates/se-index-browser is its own workspace and has no xtask package.
+[alias]
+xtask = "run --quiet --package xtask --"

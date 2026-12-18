@@ -97,7 +97,7 @@ pub fn percent(part: u64, whole: u64) -> String {
 }
 
 /// A Markdown table: the first column left-aligned, the others right-aligned.
-fn table(header: &[&str], rows: &[Vec<String>]) -> Vec<String> {
+pub(crate) fn table(header: &[&str], rows: &[Vec<String>]) -> Vec<String> {
     let align: Vec<&str> =
         header.iter().enumerate().map(|(i, _)| if i == 0 { "---" } else { "---:" }).collect();
     let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
@@ -110,17 +110,6 @@ fn table(header: &[&str], rows: &[Vec<String>]) -> Vec<String> {
 /// A row of a label, a count and its share of `whole`.
 fn share_row(label: &str, count: u64, whole: u64) -> Vec<String> {
     vec![label.to_owned(), thousands(count), percent(count, whole)]
-}
-
-/// The line under the title: the index's version and build date.
-fn provenance_line(tally: &Tally) -> String {
-    let p = &tally.provenance;
-    match (&p.solid_edge_version, &p.built_on) {
-        (Some(version), Some(date)) => format!("Index: Solid Edge {version}, built {date}."),
-        (Some(version), None) => format!("Index: Solid Edge {version}."),
-        (None, Some(date)) => format!("Index built {date}."),
-        (None, None) => "The index records no version or build date.".to_owned(),
-    }
 }
 
 /// The totals table and the line on writable properties.
@@ -233,7 +222,7 @@ pub fn render(tally: &Tally) -> String {
     let mut lines = vec![
         "# Coverage of the generic tools".to_owned(),
         String::new(),
-        provenance_line(tally),
+        tally.provenance.line(),
         String::new(),
         "Each member of a dispatchable type in the API index, and what `se_get` and `se_call` \
          do with it. Made by `solidedge-mcp coverage`; counts only."

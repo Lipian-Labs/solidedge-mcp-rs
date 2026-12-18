@@ -145,6 +145,8 @@ The server starts even before the index exists; the tools then answer with the c
 
 To see how much of the API `se_get` and `se_call` reach, and why the rest is refused, run `solidedge-mcp coverage` (`--out <file>` writes the report to a file). It reads only the index and writes counts per verdict, per refusal reason and per library, and how many writable properties `se_set` writes, never a type or member name; [`docs/coverage.md`](docs/coverage.md) is made with it.
 
+To see how many members of the API types each modeling tool drives it uses, offers as an option or leaves out, run `solidedge-mcp tool-members` (`--out <file>` writes the report to a file, `--names` adds the missing member names for local use). It fails when a tool's manifest names a member the index does not have. [`docs/tool-members.md`](docs/tool-members.md) is made with it.
+
 ## Alerts
 
 Solid Edge's question dialogs (`DisplayAlerts`) stay on. `se_open`, `se_call` and `se_set` take `alerts: "off"` to turn them off for that one call, so opening a sub-assembly does not stop to ask whether to open its parent; they are turned back on when the call ends, also when it fails. With alerts off Solid Edge would also overwrite a file on save without asking, so `se_save` and `se_export` never take the argument. Every write call checks alerts at its start and end and turns them back on if something left them off, and says so in its answer; `se_status` shows them, and the server turns them on when it attaches and when it shuts down. Details in [the server's README](crates/solidedge-mcp/README.md#alerts).
