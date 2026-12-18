@@ -38,8 +38,8 @@ mod scratch;
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
 mod support {
-    use super::*;
     use super::scratch::Scratch;
+    use super::*;
 
     /// What the stand-in holds and saw.
     #[derive(Debug, Default)]

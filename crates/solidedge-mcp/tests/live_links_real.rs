@@ -42,8 +42,8 @@ mod scratch;
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
 mod support {
-    use super::*;
     use super::scratch::Scratch;
+    use super::*;
 
     /// The named file, or `None` (said) when the variable is unset.
     pub(crate) fn named_file() -> Option<String> {
