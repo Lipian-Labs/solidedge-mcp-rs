@@ -24,7 +24,9 @@
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::constraints::DIM_DRIVING;
-use solidedge_mcp::backend::generic::{CallKind, CallPlan, GenericTarget, GenericValue, ObjectType};
+use solidedge_mcp::backend::generic::{
+    CallKind, CallPlan, GenericTarget, GenericValue, ObjectType,
+};
 use solidedge_mcp::backend::modeling::{angle, length};
 use solidedge_mcp::backend::{
     Backend, BackendError, CloseSpec, ComBackend, DocId, Element, ErrorKind, FeatureDone,

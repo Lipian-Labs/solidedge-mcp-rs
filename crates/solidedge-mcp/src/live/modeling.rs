@@ -14,8 +14,9 @@ use super::selection::type_text;
 use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, MAX_ELEMENTS, Needs, NewPart,
-    Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle, length,
+    DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, MAX_ELEMENTS, Needs,
+    NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle,
+    length,
 };
 use crate::backend::{FeatureStatus, ModelingMode};
 
