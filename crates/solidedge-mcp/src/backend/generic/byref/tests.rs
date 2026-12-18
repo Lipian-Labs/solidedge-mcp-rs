@@ -88,7 +88,7 @@ fn each_declared_type_maps_to_its_kind_or_is_refused() {
 fn a_plan_finds_its_outputs_by_position() {
     let kind = ByRefKind { element: ByRefElement::F64, array: false };
     let low = OutputParam { position: 2, name: "Low".to_owned(), kind };
-    let plan = CallPlan { outputs: vec![low.clone()] };
+    let plan = CallPlan { outputs: vec![low.clone()], ..CallPlan::default() };
     assert_eq!(plan.output_at(2), Some(&low));
     assert_eq!(plan.output_at(1), None);
     assert_eq!(CallPlan::default().output_at(0), None);

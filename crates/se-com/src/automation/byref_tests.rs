@@ -472,3 +472,5 @@ fn start_values_of_another_type_are_refused_before_anything_is_sent() {
     let byref = kind(ByRefElement::F64, false).sent_vartype();
     assert_eq!(byref, VT_BYREF.0 | VT_R8.0);
 }
+
+mod typed_array;

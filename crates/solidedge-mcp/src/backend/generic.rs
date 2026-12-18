@@ -19,6 +19,13 @@
 //! the declared type, never guessed), and the answer carries each output by its parameter's
 //! name ([`GenericOutput`]).
 //!
+//! # Inputs
+//!
+//! An input written with one pointer to a value type takes the plain value, and an input array
+//! of objects takes object handles ([`GenericArg::ObjectArray`]), sent as a typed array of
+//! objects; an input array of plain values goes as a typed array of its declared element type
+//! (decision 18 in `docs/plan.md`, [`signature`], [`arrays`]).
+//!
 //! # Kept handles
 //!
 //! An object a generic call returns is kept past the call, so the client can pass it as a
@@ -31,11 +38,13 @@
 
 use std::fmt;
 
+pub mod arrays;
 pub mod byref;
 pub mod policy;
 pub mod refusal;
 pub mod signature;
 
+pub use arrays::InputArray;
 pub use byref::{CallPlan, OutputParam};
 pub use refusal::{GenericRefusal, HandlePlace, LiveReason};
 
@@ -135,6 +144,9 @@ pub enum GenericArg {
     Null,
     /// A one-dimensional array of plain values, at most [`MAX_ARG_ARRAY_ITEMS`].
     Array(Vec<Scalar>),
+    /// A one-dimensional array of objects generic calls kept, 1 to [`MAX_ARG_ARRAY_ITEMS`] (an
+    /// empty JSON array is an [`Array`](Self::Array)).
+    ObjectArray(Vec<HandleText>),
     /// `{"out": true}`: an `out` or `in out` parameter whose value comes back in the answer.
     Out,
 }
@@ -152,6 +164,7 @@ impl GenericArg {
             Self::Missing => "a left-out argument",
             Self::Null => "null",
             Self::Array(_) => "an array",
+            Self::ObjectArray(_) => "an array of object handles",
             Self::Out => "{\"out\": true}",
         }
     }

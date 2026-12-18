@@ -44,8 +44,10 @@ pub struct InvokeArgs {
     pub member: String,
     /// Positional arguments (default none, at most 32): booleans, integers, numbers, strings,
     /// {"handle": "obj-..."} for an object, {"missing": true} to leave an optional argument
-    /// out, null for no object, or an array of booleans, numbers or strings. For an output
-    /// parameter (se_call only) {"out": true}; for an in-out one {"out": true} or a start value.
+    /// out, null for no object, an array of booleans, numbers or strings, or an array of
+    /// object handles ([{"handle": "obj-..."}, ...]) for an array of objects. An input declared
+    /// with a pointer (double*, BSTR*) takes a plain value. For an output parameter (se_call
+    /// only) {"out": true}; for an in-out one {"out": true} or a start value.
     pub args: Option<Vec<serde_json::Value>>,
 }
 

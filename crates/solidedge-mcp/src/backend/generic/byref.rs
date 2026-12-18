@@ -31,11 +31,13 @@
 //! An `out` parameter takes `{"out": true}`, or `{"missing": true}` when it is optional (then
 //! nothing comes back for it). An `in out` parameter also takes a start value of its type: a
 //! number, an integer in its range, a boolean, a string, an object handle or null, any value for
-//! a `VARIANT`, an array of such plain values for an array (an object array only empty).
+//! a `VARIANT`, an array of such plain values for an array, and an array of object handles for an
+//! array of objects (or of `VARIANT`s).
 
 use se_com::automation::{ByRefElement, ByRefKind};
 use se_index::db::{Direction, ParamInfo};
 
+use super::arrays::InputArray;
 use super::refusal::GenericRefusal;
 use super::signature::{
     MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref,
@@ -60,12 +62,18 @@ pub struct OutputParam {
     pub kind: ByRefKind,
 }
 
-/// How to send a checked call: its by-reference parameters. The default has none.
+/// How to send a checked call: its by-reference parameters and its input arrays of objects
+/// and of plain values. The default has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallPlan {
     /// The `out` and `in out` parameters given an argument other than `{"missing": true}`, in
     /// parameter order.
     pub outputs: Vec<OutputParam>,
+    /// The 0-based positions of the input arrays of objects given an array, in parameter order:
+    /// sent as a typed array of objects, an empty one included.
+    pub object_arrays: Vec<usize>,
+    /// The input arrays of plain values sent as typed arrays, in parameter order.
+    pub typed_arrays: Vec<InputArray>,
 }
 
 impl CallPlan {
@@ -141,18 +149,24 @@ pub fn by_ref_kind(type_text: &str, named: &NamedKinds) -> Option<ByRefKind> {
     if d.depth != VALUE_DEPTH {
         return None;
     }
-    // An element is placed as if it were the by-reference value of its own type.
-    let inner = declared(d.base);
+    let element = array_element(d.base, named)?;
+    Some(ByRefKind { element, array: true })
+}
+
+/// The element type of an array whose element is declared `element_text` (the text inside
+/// `SAFEARRAY(...)`), by the table in the module docs: an element is placed as if it were the
+/// by-reference value of its own type. `None` when the table cannot place it.
+pub(super) fn array_element(element_text: &str, named: &NamedKinds) -> Option<ByRefElement> {
+    let inner = declared(element_text);
     if inner.array {
         return None;
     }
     let depth = inner.depth.saturating_add(VALUE_DEPTH);
-    let element = element_of(inner.base, depth, (named, MAX_ALIAS_DEPTH))?;
-    Some(ByRefKind { element, array: true })
+    element_of(inner.base, depth, (named, MAX_ALIAS_DEPTH))
 }
 
 /// Whether a plain value fits an element.
-fn scalar_fits(element: ByRefElement, value: &Scalar) -> bool {
+pub(super) fn scalar_fits(element: ByRefElement, value: &Scalar) -> bool {
     match (element, value) {
         (ByRefElement::Variant, _)
         | (ByRefElement::F64 | ByRefElement::F32, Scalar::Int(_) | Scalar::Number(_))
@@ -173,12 +187,15 @@ fn start_fits(kind: ByRefKind, arg: &GenericArg) -> bool {
         GenericArg::Array(items) if kind.array => {
             items.iter().all(|item| scalar_fits(kind.element, item))
         }
+        GenericArg::ObjectArray(_) if kind.array => {
+            matches!(kind.element, ByRefElement::Object | ByRefElement::Variant)
+        }
         _ if kind.array => false,
         GenericArg::Scalar(value) => scalar_fits(kind.element, value),
         GenericArg::Handle(_) | GenericArg::Null => {
             matches!(kind.element, ByRefElement::Object | ByRefElement::Variant)
         }
-        GenericArg::Array(_) => kind.element == ByRefElement::Variant,
+        GenericArg::Array(_) | GenericArg::ObjectArray(_) => kind.element == ByRefElement::Variant,
         GenericArg::Missing => false,
     }
 }
@@ -197,7 +214,9 @@ fn start_expected(kind: ByRefKind) -> &'static str {
         (true, ByRefElement::F64 | ByRefElement::F32) => "{\"out\": true} or an array of numbers",
         (true, ByRefElement::Bool) => "{\"out\": true} or an array of booleans",
         (true, ByRefElement::Str) => "{\"out\": true} or an array of strings",
-        (true, ByRefElement::Object) => "{\"out\": true} or an empty array",
+        (true, ByRefElement::Object) => {
+            "{\"out\": true} or an array of object handles ([{\"handle\": \"obj-...\"}, ...])"
+        }
         (true, ByRefElement::Variant) => "{\"out\": true} or an array of plain values",
         (true, _) => "{\"out\": true} or an array of integers in the range of its type",
     }

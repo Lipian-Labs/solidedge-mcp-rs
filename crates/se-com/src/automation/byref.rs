@@ -147,13 +147,13 @@ fn com(context: &str, source: windows::core::Error) -> AutomationError {
 fn mismatch(kind: ByRefKind, context: &str) -> AutomationError {
     AutomationError::UnsupportedType {
         vartype: kind.sent_vartype(),
-        context: format!("{context}: a start value of another type"),
+        context: format!("{context}: a value of another type than declared"),
     }
 }
 
 fn out_of_range(context: &str, value: i64) -> AutomationError {
     AutomationError::OutOfRange {
-        context: format!("{context}: start value {value} does not fit the parameter's type"),
+        context: format!("{context}: value {value} does not fit the parameter's type"),
     }
 }
 
@@ -263,7 +263,9 @@ fn passed_as_is(
         ByRefElement::Object => matches!(value, Value::Object(_) | Value::Nothing),
         // Inside an array a variant cannot be an array itself; on its own it can.
         ByRefElement::Variant => {
-            !kind.array || !matches!(value, Value::Array(_) | Value::ObjectArray(_))
+            let array =
+                matches!(value, Value::Array(_) | Value::ObjectArray(_) | Value::TypedArray { .. });
+            !kind.array || !array
         }
         _ => false,
     };
@@ -306,6 +308,37 @@ fn array(
         Some(Value::Array(items)) => items,
         Some(_) => return Err(mismatch(kind, making.context)),
     };
+    filled(kind, items, making)
+}
+
+/// A plain (not by-reference) zero-based `VT_ARRAY | <element>` holding `items`: the variant of
+/// [`Value::TypedArray`], built like a by-reference array's storage and owned like any argument.
+///
+/// # Errors
+///
+/// An item that does not fit the element ([`AutomationError::UnsupportedType`], its `VARTYPE`
+/// without `VT_BYREF`, or [`AutomationError::OutOfRange`]), too many items, or a failure to
+/// build the array.
+pub(crate) fn typed_array(
+    element: ByRefElement,
+    items: &[Value],
+    making: &mut Making<'_>,
+) -> Result<OwnedVariant, AutomationError> {
+    let kind = ByRefKind { element, array: true };
+    filled(kind, items, making).map_err(|error| match error {
+        AutomationError::UnsupportedType { vartype, context } => {
+            AutomationError::UnsupportedType { vartype: vartype & !VT_BYREF.0, context }
+        }
+        other => other,
+    })
+}
+
+/// A zero-based array of `kind`'s element type holding `items`.
+fn filled(
+    kind: ByRefKind,
+    items: &[Value],
+    making: &mut Making<'_>,
+) -> Result<OwnedVariant, AutomationError> {
     making.budget.elements(items.len())?;
     let too_large = || AutomationError::TooLarge {
         what: "an array",

@@ -3,8 +3,9 @@
 //!
 //! # A call
 //!
-//! 1. The arguments' handles and a handle target must be ones the generic tools keep
-//!    ([`Kept`]); a gone one is refused as stale, any other as unknown. Nothing is sent yet.
+//! 1. The arguments' handles (those in an array of objects too) and a handle target must be
+//!    ones the generic tools keep ([`Kept`]); a gone one is refused as stale, any other as
+//!    unknown. Nothing is sent yet.
 //! 2. The target is resolved: the application (the root), the active document
 //!    (`Application.ActiveDocument`, a read-only property get, released after the call), or the
 //!    kept handle.
@@ -13,10 +14,11 @@
 //! 4. The caller's check runs on it (index lookup, argument types, permission mode).
 //! 5. Only then the get or call is sent. A call whose check answered by-reference parameters
 //!    ([`CallPlan`]) goes as `Session::call_by_ref`, each `{"out": true}` or start value sent
-//!    as the type the plan names. A refusal of Solid Edge for the member or its arguments
-//!    (member not found, argument count, type, parameter not found) is a refusal naming the
-//!    argument when Solid Edge named one; an exception fails the call with Solid Edge's own
-//!    description, as the modeling tools do.
+//!    as the type the plan names; an input array of objects the plan names goes as a typed
+//!    array of objects, an empty one included. A refusal of Solid Edge for the member or its
+//!    arguments (member not found, argument count, type, parameter not found) is a refusal
+//!    naming the argument when Solid Edge named one; an exception fails the call with Solid
+//!    Edge's own description, as the modeling tools do.
 //! 6. Objects in the answer and its outputs are kept only when all of them fit under the cap;
 //!    otherwise the reader releases them with everything else and the call is refused. Each
 //!    kept object's type identity is read first, so an error there keeps nothing. A null object
@@ -104,6 +106,11 @@ fn arguments(kept: &Kept, args: &[GenericArg]) -> Result<Vec<Option<Value>>, Sto
             GenericArg::Missing => Value::MISSING,
             GenericArg::Null => Value::Nothing,
             GenericArg::Array(items) => Value::Array(items.iter().map(scalar).collect()),
+            GenericArg::ObjectArray(texts) => {
+                let place = HandlePlace::Argument(position);
+                let handles = texts.iter().map(|text| kept_handle(kept, text, place));
+                Value::ObjectArray(handles.collect::<Result<_, _>>()?)
+            }
             GenericArg::Out => {
                 out.push(None);
                 continue;
@@ -151,12 +158,24 @@ fn gone(kept: &mut Kept, handle: Handle) -> Stop {
     }
 }
 
+/// Whether `value` is or holds `handle`.
+fn holds(value: &Value, handle: Handle) -> bool {
+    match value {
+        Value::Object(h) => *h == handle,
+        Value::ObjectArray(handles) => handles.contains(&handle),
+        Value::Array(items) | Value::TypedArray { items, .. } => {
+            items.iter().any(|item| holds(item, handle))
+        }
+        _ => false,
+    }
+}
+
 /// The kept handle an error names as gone (stale, or its object went away), when there is one.
 fn gone_handle(error: &AutomationError, resolved: Resolved, args: &[Value]) -> Option<Handle> {
     match error {
-        AutomationError::StaleHandle { handle } => Some(*handle).filter(|h| {
-            resolved.kept == Some(*h) || args.iter().any(|a| a.as_handle() == Some(*h))
-        }),
+        AutomationError::StaleHandle { handle } => {
+            Some(*handle).filter(|h| resolved.kept == Some(*h) || args.iter().any(|a| holds(a, *h)))
+        }
         AutomationError::ObjectGone { .. } => resolved.kept,
         _ => None,
     }

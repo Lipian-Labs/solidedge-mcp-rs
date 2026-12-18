@@ -21,7 +21,9 @@ fn objects(value: &Value, out: &mut Vec<Handle>) {
     match value {
         Value::Object(handle) => out.push(*handle),
         Value::ObjectArray(handles) => out.extend(handles),
-        Value::Array(items) => items.iter().for_each(|item| objects(item, out)),
+        Value::Array(items) | Value::TypedArray { items, .. } => {
+            items.iter().for_each(|item| objects(item, out));
+        }
         _ => {}
     }
 }
@@ -65,7 +67,7 @@ fn plain(value: Value, found: &[Found]) -> GenericValue {
         Value::Decimal(d) => GenericValue::Decimal(d.to_string()),
         Value::Error(code) => GenericValue::ErrorCode(code),
         Value::Object(handle) => kept_object(handle, found),
-        Value::Array(items) => {
+        Value::Array(items) | Value::TypedArray { items, .. } => {
             GenericValue::Array(items.into_iter().map(|item| plain(item, found)).collect())
         }
         Value::ObjectArray(handles) => GenericValue::Array(

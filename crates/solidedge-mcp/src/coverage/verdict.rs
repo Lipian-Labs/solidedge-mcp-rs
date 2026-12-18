@@ -65,7 +65,7 @@ pub enum Refusal {
 /// Why a parameter's type cannot be passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ParamReason {
-    /// An array of objects.
+    /// An array of objects the tools cannot pass (one written with more than one pointer).
     ArrayOfObjects,
     /// A record, or a named type the index does not know as one kind.
     NamedType,
@@ -88,7 +88,8 @@ fn sample(class: ParamClass) -> GenericArg {
         ParamClass::Integer => GenericArg::Scalar(Scalar::Int(0)),
         ParamClass::Number => GenericArg::Scalar(Scalar::Number(0.0)),
         ParamClass::Boolean => GenericArg::Scalar(Scalar::Bool(false)),
-        ParamClass::Array => GenericArg::Array(Vec::new()),
+        // An empty array fits an array of objects too.
+        ParamClass::Array | ParamClass::ObjectArray => GenericArg::Array(Vec::new()),
         ParamClass::Anything | ParamClass::Object | ParamClass::Unsupported => GenericArg::Null,
     }
 }

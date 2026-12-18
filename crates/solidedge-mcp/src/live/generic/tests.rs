@@ -6,7 +6,8 @@ use serde_json::json;
 use super::args::{arguments, member, release, target};
 use super::*;
 use crate::backend::generic::{
-    CallKind, GenericArg, GenericTarget, HandleText, MAX_ARG_TEXT_CHARS, ObjectType, Scalar,
+    CallKind, GenericArg, GenericTarget, HandleText, MAX_ARG_ARRAY_ITEMS, MAX_ARG_TEXT_CHARS,
+    ObjectType, Scalar,
 };
 
 fn handle(text: &str) -> HandleText {
@@ -108,7 +109,37 @@ fn other_argument_shapes_are_refused_with_a_sentence() {
         (
             json!([[[1]]]),
             "Argument 1 is an array holding something other than booleans, numbers and \
-             strings; arrays of objects, arrays of arrays and null items are not taken.",
+             strings; an array takes only plain values, or only object handles ({\"handle\": \
+             \"obj-...\"}). Arrays of arrays and null items are not taken.",
+        ),
+        (
+            json!([[1, null]]),
+            "Argument 1 is an array holding something other than booleans, numbers and \
+             strings; an array takes only plain values, or only object handles ({\"handle\": \
+             \"obj-...\"}). Arrays of arrays and null items are not taken.",
+        ),
+        (
+            json!([1, [{"handle": "obj-1-1-2-1"}, 2]]),
+            "Argument 2 is an array mixing object handles with other items; an array of \
+             objects takes only object handles ({\"handle\": \"obj-...\"}), with no null \
+             items.",
+        ),
+        (
+            json!([[null, {"handle": "obj-1-1-2-1"}]]),
+            "Argument 1 is an array mixing object handles with other items; an array of \
+             objects takes only object handles ({\"handle\": \"obj-...\"}), with no null \
+             items.",
+        ),
+        (
+            json!([[{"handle": "obj-1-1-2-1"}, {"missing": true}]]),
+            "Argument 1 is an array mixing object handles with other items; an array of \
+             objects takes only object handles ({\"handle\": \"obj-...\"}), with no null \
+             items.",
+        ),
+        (
+            json!([[{"handle": "obj-1-1-2-1"}, {"handle": "doc-1"}]]),
+            "Argument 1: \"doc-1\" is not a handle; give one that se_get or se_call returned, \
+             such as obj-1-1-2-1.",
         ),
         (json!([long]), "Argument 1 is a string of 4097 characters; at most 4096 are taken."),
     ];
@@ -117,6 +148,30 @@ fn other_argument_shapes_are_refused_with_a_sentence() {
     }
     let many = serde_json::Value::Array(vec![json!(1); 33]);
     assert_eq!(parse(many), Err("33 arguments given; at most 32 are passed.".to_owned()));
+}
+
+#[test]
+fn an_array_of_handles_is_an_array_of_objects() {
+    let parsed = parse(json!([
+        [{"handle": "obj-1-1-2-1"}, {"handle": " obj-1-1-3-1 "}],
+        [{"handle": "obj-1-1-2-1"}],
+        []
+    ]));
+    assert_eq!(
+        parsed,
+        Ok(vec![
+            GenericArg::ObjectArray(vec![handle("obj-1-1-2-1"), handle("obj-1-1-3-1")]),
+            GenericArg::ObjectArray(vec![handle("obj-1-1-2-1")]),
+            // An empty array says nothing of its items: the check decides what it fits.
+            GenericArg::Array(Vec::new()),
+        ])
+    );
+    let many: Vec<serde_json::Value> =
+        vec![json!({"handle": "obj-1-1-2-1"}); MAX_ARG_ARRAY_ITEMS + 1];
+    assert_eq!(
+        parse(json!([many])),
+        Err("Argument 1 is an array of 1025 items; at most 1024 are taken.".to_owned())
+    );
 }
 
 #[test]

@@ -79,6 +79,11 @@ fn output(position: usize, name: &str, element: ByRefElement, array: bool) -> Ou
     OutputParam { position, name: name.to_owned(), kind: ByRefKind { element, array } }
 }
 
+/// The plan of a call with `outputs` and no array of objects.
+fn with_outputs(outputs: Vec<OutputParam>) -> CallPlan {
+    CallPlan { outputs, ..CallPlan::default() }
+}
+
 /// Runs one get or call with a check that answers `plan`; any refusal or error stops the test.
 fn answered(backend: &ComBackend, request: &GenericRequest, plan: &CallPlan) -> GenericAnswer {
     let check = |_: &ObjectType| Ok::<CallPlan, GenericRefusal>(plan.clone());
@@ -144,7 +149,7 @@ fn active_part(backend: &ComBackend, name: Option<&str>) -> HandleText {
 /// The edge's parameter range: two numbers, the first below the second.
 fn parameter_range(backend: &ComBackend, edge: &HandleText) {
     let low = output(0, "Low", ByRefElement::F64, false);
-    let plan = CallPlan { outputs: vec![low, output(1, "High", ByRefElement::F64, false)] };
+    let plan = with_outputs(vec![low, output(1, "High", ByRefElement::F64, false)]);
     let answer = outputs_of(backend, (edge, "GetParamExtents"), &plan);
     let [low, high] = [&answer.outputs[0].value, &answer.outputs[1].value].map(number);
     assert!(low < high, "{low} {high}");
@@ -154,7 +159,7 @@ fn parameter_range(backend: &ComBackend, edge: &HandleText) {
 fn body_range(backend: &ComBackend, body: &HandleText) {
     let low = output(0, "Low", ByRefElement::F64, true);
     let high = output(1, "High", ByRefElement::F64, true);
-    let answer = outputs_of(backend, (body, "GetRange"), &CallPlan { outputs: vec![low, high] });
+    let answer = outputs_of(backend, (body, "GetRange"), &with_outputs(vec![low, high]));
     let low = numbers(&answer.outputs[0].value, RANGE_COORDINATES);
     let high = numbers(&answer.outputs[1].value, RANGE_COORDINATES);
     assert!(low.iter().zip(&high).all(|(l, h)| l < h), "{low:?} {high:?}");
@@ -163,7 +168,7 @@ fn body_range(backend: &ComBackend, body: &HandleText) {
 /// The edge's faces: a count of 2 and two kept objects; answers how many handles are kept.
 fn faces(backend: &ComBackend, edge: &HandleText) -> usize {
     let count = output(0, "Count", ByRefElement::I32, false);
-    let plan = CallPlan { outputs: vec![count, output(1, "Faces", ByRefElement::Object, true)] };
+    let plan = with_outputs(vec![count, output(1, "Faces", ByRefElement::Object, true)]);
     let answer = outputs_of(backend, (edge, "GetFaces"), &plan);
     let expected = i64::try_from(FACES_AT_EDGE).unwrap();
     assert_eq!(answer.outputs[0].value, GenericValue::Int(expected), "{answer:?}");
