@@ -80,9 +80,10 @@ fn not_modelled(spec: &HoleSpec, place: &str, cleaned: &str) -> String {
             safe_text(&thread.size, MAX_THREAD_TEXT),
             safe_text(&thread.standard, MAX_THREAD_TEXT)
         ),
-        HoleKind::Simple | HoleKind::Counterbore { .. } | HoleKind::Countersink { .. } => {
-            "the thread".to_owned()
-        }
+        HoleKind::Simple
+        | HoleKind::Counterbore { .. }
+        | HoleKind::Countersink { .. }
+        | HoleKind::Counterdrill { .. } => "the thread".to_owned(),
     };
     format!(
         "{thread} of the hole at {place} could not be modelled: Solid Edge made the hole with a \

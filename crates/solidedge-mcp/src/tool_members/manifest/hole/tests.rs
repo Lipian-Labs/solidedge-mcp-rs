@@ -8,9 +8,10 @@ use crate::tool_members::manifest::Mark;
 use crate::tool_members::source::mismatches;
 
 /// The COM source of `se_hole`.
-const SOURCES: [&str; 4] = [
+const SOURCES: [&str; 5] = [
     include_str!("../../../backend/com/modeling/hole.rs"),
     include_str!("../../../backend/com/modeling/hole/data.rs"),
+    include_str!("../../../backend/com/modeling/hole/options.rs"),
     include_str!("../../../backend/com/modeling/hole/thread.rs"),
     include_str!("../../../backend/com/modeling/hole/locate.rs"),
 ];
@@ -39,6 +40,7 @@ fn the_manifest_lists_each_type_once_and_each_member_once() {
 fn every_offered_member_names_an_argument_of_the_tool() {
     let arguments = [
         "at",
+        "kind",
         "diameter",
         "counterbore_diameter",
         "counterbore_depth",
@@ -49,10 +51,16 @@ fn every_offered_member_names_an_argument_of_the_tool() {
         "thread_depth",
         "left_handed",
         "physical_thread",
+        "cut_diameter",
+        "thread_clearance",
         "depth",
         "through_all",
         "through_next",
         "bottom_angle",
+        "depth_to",
+        "start_chamfer",
+        "end_chamfer",
+        "neck_chamfer",
     ];
     let holes = include_str!("../../../live/holes.rs");
     for t in SE_HOLE.types {

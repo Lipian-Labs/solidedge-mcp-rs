@@ -1669,12 +1669,20 @@ impl SolidEdgeServer {
     /// cosmetic unless `physical_thread: true` models it in the solid, which needs a pitch for
     /// the size in the hole database: a thread Solid Edge does not model is deleted again with
     /// its hole and is an error result. The part must already have a body.
+    /// More kinds and options: "counterdrill" (`counterbore_diameter`, `counterbore_depth` and
+    /// the cone's `countersink_angle`, 118 degrees by default); the chamfers `start_chamfer`,
+    /// `end_chamfer` (only on a hole that goes through) and `neck_chamfer` (counterbore only),
+    /// each {"setback": length, "angle": degrees, 45 by default}; `depth_to: "tip"` measures
+    /// the depth of a hole with a `bottom_angle` to the cone's tip; a tapped hole takes
+    /// `cut_diameter` ("minor" by default, "tap_drill" or "nominal") or, with
+    /// `physical_thread: true`, a `thread_clearance`.
     /// Each centre gets its own feature and two driving dimensions from the base axes, whose
     /// variable names are reported for se_variable_set. Reports each hole's name and the
     /// volume it removed, against the calculated volume for a hole with a depth (a tapped hole
     /// at the thread's minor diameter, read back with its nominal and tap drill diameters). A
     /// hole that removes nothing (centre off the part, wrong side, sizes that do not fit) is
     /// deleted again and is an error result that names the holes added before it.
+    /// A chamfer adds to the calculated volume, so only a removal below it is reported.
     /// `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
         title = "Place holes in a Solid Edge part",

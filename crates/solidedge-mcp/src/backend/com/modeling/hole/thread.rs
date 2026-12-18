@@ -21,7 +21,9 @@
 //! - `ThreadDepthMethod` (44 the full depth of the hole, 16 through all, 13 finite; a
 //!   through-next hole gets 16 too) and, when finite, `ThreadDepth` (metres). It reads 13 with
 //!   a default depth once the treatment is set, so it is always put;
-//! - `IsThreadLeftHanded` (bool).
+//! - `IsThreadLeftHanded` (bool);
+//! - the hole's options (see `options`), after the size: the diameter the hole is cut at must
+//!   be put after `ThreadDataByDescription`.
 //!
 //! Solid Edge raises no error for an unknown standard or size (see the plain data's `thread`),
 //! so the description and diameters are read back and checked. Refused, the hole data is
@@ -30,6 +32,7 @@
 
 use se_com::automation::{Handle, Target, Value};
 
+use super::options::put_options;
 use crate::backend::BackendError;
 use crate::backend::com::modeling::refusal;
 use crate::backend::com::{Act, Automation, Reader};
@@ -52,7 +55,7 @@ pub(super) fn tap<A: Automation>(
     }
 }
 
-/// Put the thread's members, read them back and check them.
+/// Put the thread's members and the hole's options, read the thread back and check it.
 fn set_and_check<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
@@ -62,6 +65,7 @@ fn set_and_check<A: Automation>(
         let what = format!("HoleData.{member} (put)");
         reader.act(Act::Put, data.into(), member, &[value], &what)?;
     }
+    put_options(reader, data, spec)?;
     let read = read_back(reader, data)?;
     let nominal = read.check(thread).map_err(|cause| BackendError::Failed { cause })?;
     spec.check_spacing(nominal).map_err(|cause| BackendError::Failed { cause })?;

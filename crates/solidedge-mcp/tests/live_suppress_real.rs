@@ -23,8 +23,9 @@ use solidedge_mcp::backend::formula::FormulaRefusal;
 use solidedge_mcp::backend::variable_set::{Change, ValueUnits};
 use solidedge_mcp::backend::{
     Backend, BackendError, ComBackend, DocId, Element, ErrorKind, ExtrudeSpec, FeatureStatus,
-    HoleExtent, HoleKind, HoleShape, HoleSpec, Point, Side, SketchDone, SketchSpec, SuppressChange,
-    SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec, Units, VariableSetSpec,
+    HoleExtent, HoleKind, HoleOptions, HoleShape, HoleSpec, Point, Side, SketchDone, SketchSpec,
+    SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec, Units,
+    VariableSetSpec,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -102,7 +103,8 @@ mod support {
         let shape = HoleShape { diameter, kind: HoleKind::Simple, extent: HoleExtent::ThroughAll };
         let centres = vec![mm(-12.0, -6.0)];
         let (plane, side, units) = (1, Side::Right, Units::Millimetre);
-        let spec = HoleSpec { document: doc, plane, side, centres, shape, units };
+        let options = HoleOptions::default();
+        let spec = HoleSpec { document: doc, plane, side, centres, shape, options, units };
         let spec = spec.checked().unwrap();
         let done = timed("hole", || backend.hole(&spec));
         let made = done.holes.first().expect("one hole");

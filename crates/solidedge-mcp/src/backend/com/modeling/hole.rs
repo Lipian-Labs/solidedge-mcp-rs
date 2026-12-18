@@ -7,7 +7,7 @@
 //! Measured on Solid Edge 2026 in a scratch part. Lengths are metres, hole angles degrees.
 //!
 //! - `PartDocument.HoleDataCollection` (property) and its `Add`: see `data`; a tapped hole's
-//!   thread: see `thread`.
+//!   thread: see `thread`; chamfers and the other options of the hole data: see `options`.
 //! - `PartDocument.ProfileSets.Add()` -> `ProfileSet.Profiles.Add(plane)` as for a sketch,
 //!   then `Profile.Holes2d` (property) -> `Holes2d.Add(x, y)` (method, the centre) and
 //!   `Profile.End(1)`, which answers 0 for a valid profile. One centre per profile: with
@@ -401,4 +401,5 @@ pub(super) fn hide<A: Automation>(
 mod data;
 mod errors;
 mod locate;
+mod options;
 mod thread;

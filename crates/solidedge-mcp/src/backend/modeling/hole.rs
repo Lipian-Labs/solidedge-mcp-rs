@@ -16,13 +16,19 @@
 //! given but comes from the thread size in the hole database, and the hole is cut at the
 //! thread's minor diameter ([`HoleShape::cut_at`]). A modelled thread
 //! ([`HoleShape::models_thread`]) removes more than that cylinder.
+//!
+//! A counterdrilled hole is in [`counterdrill`]. What a hole takes beside its kind and extent
+//! (chamfers, what a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut
+//! at, a modelled thread's clearance) is in [`options`].
 
 use std::f64::consts::PI;
 
 use super::geometry::check_point;
 use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
 
+pub use self::counterdrill::COUNTERDRILL_ANGLE_DEFAULT_DEG;
 pub use self::done::{HoleDone, HoleMade, Located, falls_short};
+pub use self::options::{Chamfer, ChamferAt, CutDiameter, DepthTo, HoleOptions};
 pub use self::thread::{Thread, ThreadDepth, ThreadRead};
 
 /// The most centres one call takes.
@@ -34,6 +40,8 @@ pub const HOLE_TYPE_SIMPLE: i64 = 33;
 pub const HOLE_TYPE_COUNTERBORE: i64 = 34;
 /// The hole type number of a countersunk hole.
 pub const HOLE_TYPE_COUNTERSINK: i64 = 35;
+/// The hole type number of a counterdrilled hole (`igCounterdrillHole`).
+pub const HOLE_TYPE_COUNTERDRILL: i64 = 36;
 /// The countersink angle used when none is given, in degrees.
 pub const COUNTERSINK_ANGLE_DEFAULT_DEG: f64 = 82.0;
 /// The smallest countersink angle taken, in degrees.
@@ -70,6 +78,15 @@ pub enum HoleKind {
     },
     /// A threaded cylinder whose sizes come from the hole database.
     Tapped(Thread),
+    /// A wider flat-bottomed recess at the top that narrows to the hole through a cone.
+    Counterdrill {
+        /// The recess's diameter, larger than the hole's.
+        diameter: f64,
+        /// The recess's depth, down to where the cone starts.
+        depth: f64,
+        /// The cone's full angle, in degrees.
+        angle_deg: f64,
+    },
 }
 
 impl HoleKind {
@@ -80,10 +97,11 @@ impl HoleKind {
             Self::Simple | Self::Tapped(_) => HOLE_TYPE_SIMPLE,
             Self::Counterbore { .. } => HOLE_TYPE_COUNTERBORE,
             Self::Countersink { .. } => HOLE_TYPE_COUNTERSINK,
+            Self::Counterdrill { .. } => HOLE_TYPE_COUNTERDRILL,
         }
     }
 
-    /// `simple`, `counterbore`, `countersink` or `tapped`.
+    /// `simple`, `counterbore`, `countersink`, `counterdrill` or `tapped`.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -91,6 +109,7 @@ impl HoleKind {
             Self::Counterbore { .. } => "counterbore",
             Self::Countersink { .. } => "countersink",
             Self::Tapped(_) => "tapped",
+            Self::Counterdrill { .. } => "counterdrill",
         }
     }
 }
@@ -163,19 +182,20 @@ impl HoleShape {
         matches!(&self.kind, HoleKind::Tapped(thread) if thread.physical)
     }
 
-    /// The largest diameter of the hole: the counterbore's or countersink's, or its own (0
-    /// for a tapped hole until its thread is read).
+    /// The largest diameter of the hole: the counterbore's, countersink's or counterdrill's,
+    /// or its own (0 for a tapped hole until its thread is read).
     #[must_use]
     pub fn widest(&self) -> f64 {
         match self.kind {
             HoleKind::Simple | HoleKind::Tapped(_) => self.diameter,
-            HoleKind::Counterbore { diameter, .. } | HoleKind::Countersink { diameter, .. } => {
-                diameter.max(self.diameter)
-            }
+            HoleKind::Counterbore { diameter, .. }
+            | HoleKind::Countersink { diameter, .. }
+            | HoleKind::Counterdrill { diameter, .. } => diameter.max(self.diameter),
         }
     }
 
-    /// The depth of the countersink's cone, from the surface to where it meets the hole.
+    /// The height of a cone that narrows from `diameter` to the hole's: a countersink's depth
+    /// from the surface to where it meets the hole.
     fn countersink_depth(&self, diameter: f64, angle_deg: f64) -> f64 {
         (diameter - self.diameter) / 2.0 / (angle_deg.to_radians() / 2.0).tan()
     }
@@ -207,6 +227,9 @@ impl HoleShape {
                 let head = ("The countersink's cone", cone, "a smaller `countersink_diameter`");
                 check_head_fits(head, finite, units)
             }
+            HoleKind::Counterdrill { diameter, depth, angle_deg } => {
+                self.check_counterdrill((diameter, depth, angle_deg), finite, units)
+            }
         }
     }
 
@@ -224,7 +247,17 @@ impl HoleShape {
         Ok(())
     }
 
-    /// The volume the counterbore's ring or the countersink's cone adds to the cylinder.
+    /// The volume a cone that narrows from `diameter` to the hole's adds to the cylinder: a
+    /// frustum from the wide radius down to the hole's, less the cylinder already counted over
+    /// the same height.
+    fn cone_volume(&self, diameter: f64, angle_deg: f64) -> f64 {
+        let (wide, r) = (diameter / 2.0, self.diameter / 2.0);
+        let height = self.countersink_depth(diameter, angle_deg);
+        PI * height * (wide * wide + wide * r - 2.0 * r * r) / 3.0
+    }
+
+    /// The volume the counterbore's ring, the countersink's cone or the counterdrill's ring
+    /// and cone adds to the cylinder.
     fn head_volume(&self) -> f64 {
         let r = self.diameter / 2.0;
         match self.kind {
@@ -233,12 +266,9 @@ impl HoleShape {
                 let wide = diameter / 2.0;
                 PI * (wide * wide - r * r) * depth
             }
-            HoleKind::Countersink { diameter, angle_deg } => {
-                // A cone frustum from the wide radius down to the hole's, less the cylinder
-                // already counted over the same height.
-                let wide = diameter / 2.0;
-                let height = self.countersink_depth(diameter, angle_deg);
-                PI * height * (wide * wide + wide * r - 2.0 * r * r) / 3.0
+            HoleKind::Countersink { diameter, angle_deg } => self.cone_volume(diameter, angle_deg),
+            HoleKind::Counterdrill { diameter, depth, angle_deg } => {
+                self.counterdrill_volume((diameter, depth, angle_deg))
             }
         }
     }
@@ -254,7 +284,8 @@ impl HoleShape {
 
     /// The volume a hole of this shape removes from solid material when its cylinder is
     /// `length` long from the plane, in cubic metres: the cylinder, plus the counterbore's
-    /// ring or the countersink's cone frustum, plus a V bottom's cone.
+    /// ring, the countersink's cone frustum or the counterdrill's ring and cone, plus a V
+    /// bottom's cone.
     #[must_use]
     pub fn volume_over(&self, length: f64) -> f64 {
         let r = self.diameter / 2.0;
@@ -358,6 +389,8 @@ pub struct HoleSpec {
     pub centres: Vec<Point>,
     /// The shape of every hole.
     pub shape: HoleShape,
+    /// What every hole takes beside its kind and extent.
+    pub options: HoleOptions,
     /// The unit the caller gave, for texts.
     pub units: Units,
 }
@@ -383,6 +416,7 @@ impl HoleSpec {
             check_point(*centre, &format!("centre {}", at.saturating_add(1)))?;
         }
         self.shape.check(self.units)?;
+        self.options.check(&self.shape, self.units)?;
         self.check_spacing(self.shape.widest())?;
         Ok(self)
     }
@@ -414,7 +448,9 @@ impl HoleSpec {
     }
 }
 
+pub mod counterdrill;
 mod done;
+pub mod options;
 #[cfg(test)]
 mod tests;
 pub mod thread;

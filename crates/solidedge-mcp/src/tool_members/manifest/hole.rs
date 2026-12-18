@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The manifest of `se_hole`, from `backend/com/modeling/hole.rs` and its `data`, `thread` and
-//! `locate` modules (the members named in their `what` labels and calls) and the arguments of
-//! `live/holes.rs` (`HoleArgs`).
+//! The manifest of `se_hole`, from `backend/com/modeling/hole.rs` and its `data`, `options`,
+//! `thread` and `locate` modules (the members named in their `what` labels and calls) and the
+//! arguments of `live/holes.rs` (`HoleArgs`).
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
@@ -72,11 +72,18 @@ const HOLE_DATA: TypeManifest = TypeManifest {
         ("CountersinkDiameter", Offered("countersink_diameter")),
         ("CountersinkAngle", Offered("countersink_angle")),
         ("BottomAngle", Offered("bottom_angle")),
+        ("VBottomDimType", Offered("depth_to")),
+        ("HeadClearance", Offered("kind")),
+        ("SetStartChamfer", Offered("start_chamfer")),
+        ("SetEndChamfer", Offered("end_chamfer")),
+        ("SetNeckChamfer", Offered("neck_chamfer")),
         ("Standard", Offered("standard")),
         ("Fit", Used),
         ("SubType", Used),
         ("TreatmentType", Used),
         ("ThreadDataByDescription", Offered("size")),
+        ("ThreadDiameterOption", Offered("cut_diameter")),
+        ("SetPhysicalThreadClearance", Offered("thread_clearance")),
         ("ThreadDepthMethod", Used),
         ("ThreadDepth", Offered("thread_depth")),
         ("IsThreadLeftHanded", Offered("left_handed")),

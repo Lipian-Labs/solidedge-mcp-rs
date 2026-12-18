@@ -10,7 +10,7 @@ use super::{DIAMETER, DOC, IN, OFFSET, STATUS_OK, changed, model, position, step
 use crate::backend::com::modeling::{Registry, hole, part_new};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::{
-    HoleDone, HoleExtent, HoleKind, HoleShape, HoleSpec, Located,
+    HoleDone, HoleExtent, HoleKind, HoleOptions, HoleShape, HoleSpec, Located,
 };
 use crate::backend::modeling::{Point, Side, Units};
 use crate::backend::{BackendError, ErrorKind};
@@ -77,6 +77,11 @@ pub(super) fn drilled(shape: &HoleShape) -> Fake {
             f.val("data", "CountersinkDiameter", Value::Float(diameter));
             f.val("data", "CountersinkAngle", Value::Float(angle_deg));
         }
+        HoleKind::Counterdrill { diameter, depth, angle_deg } => {
+            f.val("data", "CounterboreDiameter", Value::Float(diameter));
+            f.val("data", "HeadClearance", Value::Float(depth));
+            f.val("data", "CountersinkAngle", Value::Float(angle_deg));
+        }
     }
     f.obj("profile", "Holes2d", "centres");
     f.obj("centres", "Add", "centre");
@@ -100,11 +105,12 @@ pub(super) fn parted(fake: &Fake) -> Registry {
     registry
 }
 
-/// Holes of `shape` at `centres` (metres) on plane 3, into its right side.
+/// Holes of `shape` at `centres` (metres) on plane 3, into its right side, without options.
 pub(super) fn spec(centres: &[(f64, f64)], shape: HoleShape) -> HoleSpec {
     let centres = centres.iter().map(|&(x, y)| Point { x, y }).collect();
     let (document, side, units) = (DOC, Side::Right, Units::Inch);
-    HoleSpec { document, plane: 3, side, centres, shape, units }.checked().unwrap()
+    let options = HoleOptions::default();
+    HoleSpec { document, plane: 3, side, centres, shape, options, units }.checked().unwrap()
 }
 
 pub(super) fn place(

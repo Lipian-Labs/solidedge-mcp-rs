@@ -17,17 +17,28 @@
 //! test stops at once without retrying. When Solid Edge is not running it says so and passes.
 //!
 //! The tapped part (`live_holes_real/tapped.rs`) creates another part with the same block and
-//! a tapped hole in it, and closes it without saving; see there.
+//! a tapped hole in it, and closes it without saving; see there. The options part
+//! (`live_holes_real/options.rs`) does the same in two more parts for chamfers, a
+//! counterdrill, a depth to the tip, the cut diameter and a thread clearance.
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
     Backend, BackendError, ComBackend, DocId, Element, ErrorKind, ExtrudeSpec, FeatureStatus,
-    HoleDone, HoleExtent, HoleKind, HoleShape, HoleSpec, Located, Point, Side, SketchDone,
-    SketchId, SketchSpec, Units,
+    HoleDone, HoleExtent, HoleKind, HoleOptions, HoleShape, HoleSpec, Located, Point, Side,
+    SketchDone, SketchId, SketchSpec, Units,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Held by the one test that is driving Solid Edge: each makes its own part and works on the
+/// active document, so two at once would take each other's.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Wait for this test's turn with Solid Edge; a test that failed before does not block it.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 /// The block: half its length and width, and its height (millimetres).
 const HALF_X: f64 = 20.0;
 const HALF_Y: f64 = 15.0;
@@ -102,11 +113,13 @@ mod support {
         height
     }
 
-    /// One hole of `shape` at `centre` (millimetres) on plane 1 of `doc`, into its right side.
+    /// One hole of `shape` at `centre` (millimetres) on plane 1 of `doc`, into its right side,
+    /// without options.
     pub(crate) fn one_hole(doc: DocId, centre: (f64, f64), shape: &HoleShape) -> HoleSpec {
         let centres = vec![mm(centre.0, centre.1)];
         let (plane, side, units, shape) = (1, Side::Right, Units::Millimetre, shape.clone());
-        HoleSpec { document: doc, plane, side, centres, shape, units }.checked().unwrap()
+        let options = HoleOptions::default();
+        HoleSpec { document: doc, plane, side, centres, shape, options, units }.checked().unwrap()
     }
 
     /// Check one placed hole: its status, and the volume removed against `expected` (cubic
@@ -137,12 +150,16 @@ mod support {
 use support::*;
 
 #[cfg(test)]
+#[path = "live_holes_real/options.rs"]
+mod options;
+#[cfg(test)]
 #[path = "live_holes_real/tapped.rs"]
 mod tapped;
 
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]
 fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an_error() {
+    let _turn = one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
     let part = match backend.part_new() {
         Ok(part) => part,
