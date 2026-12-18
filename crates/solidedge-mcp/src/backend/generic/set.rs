@@ -258,10 +258,18 @@ pub fn check(detail: &MemberDetail, call: &SetCall<'_>) -> Result<SetPlan, Gener
     Ok(SetPlan { readable })
 }
 
-/// Whether `a` and `b` are the same number, within [`RELATIVE_TOLERANCE`].
+/// Whether `a` and `b` are the same number, within [`RELATIVE_TOLERANCE`]. A number that is
+/// not finite is the same as nothing (the tolerance would be infinite).
 #[must_use]
 pub fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= RELATIVE_TOLERANCE * a.abs().max(b.abs())
+    a.is_finite() && b.is_finite() && (a - b).abs() <= RELATIVE_TOLERANCE * a.abs().max(b.abs())
+}
+
+/// Whether the number read back is the number sent: [`close`], or exactly the sent number as a
+/// single-precision property stores it (`0.02` reads back `0.019999999552965164`).
+#[allow(clippy::cast_possible_truncation, reason = "the rounding to single precision is the point")]
+fn read_back(sent: f64, now: f64) -> bool {
+    close(sent, now) || (sent.is_finite() && now.to_bits() == f64::from(sent as f32).to_bits())
 }
 
 /// Whether the plain value `now` is the plain value `sent`: the same kind and value; an integer
@@ -271,9 +279,9 @@ fn same(sent: &Scalar, now: &GenericValue) -> bool {
         (Scalar::Bool(a), GenericValue::Bool(b)) => a == b,
         (Scalar::Text(a), GenericValue::Text(b)) => a == b,
         (Scalar::Int(a), GenericValue::Int(b)) => a == b,
-        (Scalar::Int(a), GenericValue::Number(b)) => close(*a as f64, *b),
-        (Scalar::Number(a), GenericValue::Number(b)) => close(*a, *b),
-        (Scalar::Number(a), GenericValue::Int(b)) => close(*a, *b as f64),
+        (Scalar::Int(a), GenericValue::Number(b)) => read_back(*a as f64, *b),
+        (Scalar::Number(a), GenericValue::Number(b)) => read_back(*a, *b),
+        (Scalar::Number(a), GenericValue::Int(b)) => read_back(*a, *b as f64),
         _ => false,
     }
 }

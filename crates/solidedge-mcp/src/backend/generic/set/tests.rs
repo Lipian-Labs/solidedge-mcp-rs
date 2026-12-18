@@ -250,6 +250,27 @@ fn a_value_read_back_says_whether_the_value_sent_took() {
         (int(99), read(GenericValue::Int(0)), Some(false)),
         (GenericArg::Scalar(Scalar::Number(0.02)), read(GenericValue::Number(0.02)), Some(true)),
         (GenericArg::Scalar(Scalar::Number(2.5)), read(GenericValue::Int(2)), Some(false)),
+        // A single-precision property stores 0.02 as this number.
+        (
+            GenericArg::Scalar(Scalar::Number(0.02)),
+            read(GenericValue::Number(0.019_999_999_552_965_164)),
+            Some(true),
+        ),
+        (
+            GenericArg::Scalar(Scalar::Number(0.02)),
+            read(GenericValue::Number(0.020_000_01)),
+            Some(false),
+        ),
+        (
+            GenericArg::Scalar(Scalar::Number(0.02)),
+            read(GenericValue::Number(f64::INFINITY)),
+            Some(false),
+        ),
+        (
+            GenericArg::Scalar(Scalar::Number(0.02)),
+            read(GenericValue::Number(f64::NAN)),
+            Some(false),
+        ),
         (GenericArg::Scalar(Scalar::Text("Spur".to_owned())), read(text("Spur")), Some(true)),
         (GenericArg::Scalar(Scalar::Text("Spur".to_owned())), read(text("spur")), Some(false)),
         (GenericArg::Scalar(Scalar::Text("5".to_owned())), read(GenericValue::Int(5)), Some(false)),
