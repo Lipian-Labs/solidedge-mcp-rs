@@ -62,8 +62,7 @@ const HELP_ONLY_SQL: &str = "SELECT d.id, d.page_kind, d.api_kind, coalesce(l.na
     ORDER BY d.file_name, d.id";
 
 /// How many member pages are not linked to a signature.
-const UNMATCHED_SQL: &str =
-    "SELECT count(*) FROM docs WHERE matched = 0 AND page_kind = 'member'";
+const UNMATCHED_SQL: &str = "SELECT count(*) FROM docs WHERE matched = 0 AND page_kind = 'member'";
 
 fn to_count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)

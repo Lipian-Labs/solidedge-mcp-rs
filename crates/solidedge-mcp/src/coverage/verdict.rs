@@ -127,9 +127,7 @@ fn refusal(refused: &GenericRefusal, named: &NamedKinds) -> Refusal {
         GenericRefusal::HelpOnly(_) => Refusal::HelpOnly,
         GenericRefusal::Restricted(_) => Refusal::Restricted,
         GenericRefusal::WrongKind { found: FoundKind::Event, .. } => Refusal::Event,
-        GenericRefusal::WrongKind { found: FoundKind::WriteOnlyProperty, .. } => {
-            Refusal::WriteOnly
-        }
+        GenericRefusal::WrongKind { found: FoundKind::WriteOnlyProperty, .. } => Refusal::WriteOnly,
         GenericRefusal::VariableArguments(_) => Refusal::VariableArguments,
         GenericRefusal::ByReference { .. } => Refusal::ByReference,
         GenericRefusal::UnsupportedType { type_text, .. } => {
