@@ -76,6 +76,12 @@
 //! kept) and nothing is released. Only a gone answer goes on as above: on the root a full
 //! disconnect, on a handle the root probe, both with the exception's `scode` as the code. A
 //! server-gone code returned by `Invoke` itself is not a candidate and keeps the rule above.
+//!
+//! Neither probe is made for a caller that has already timed out (issue #61, `gone.rs`): the
+//! answer would reach nobody, and a root that accepts the probe and never returns would keep the
+//! worker busy. Without the probe of the called object the original error stays and nothing is
+//! released, as after an inconclusive answer; without the root probe only the handle that
+//! reported its object gone is released, as after a busy refusal.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -95,6 +101,7 @@ use windows::core::PCWSTR;
 use super::connect::{ActiveObject, Connector};
 use super::error::{Access, AutomationError, StartCause};
 use super::filter::{CallScope, FilterRegistration, MessageFilter, RetryPolicy};
+use super::gone::{Asked, confirm_gone, handle_of, probe_awaited};
 use super::handles::{DEFAULT_MAX_HANDLES, HandleTable};
 use super::invoke::{self, Liveness, MAX_ARGUMENTS};
 use super::value::{Handle, Value};
@@ -188,46 +195,6 @@ pub enum Target {
 impl From<Handle> for Target {
     fn from(handle: Handle) -> Self {
         Self::Object(handle)
-    }
-}
-
-/// The handle a request addresses, `None` for the root.
-fn handle_of(target: Target) -> Option<Handle> {
-    match target {
-        Target::Root => None,
-        Target::Object(handle) => Some(handle),
-    }
-}
-
-/// The object a request was made on, and what it addresses, for [`confirm_gone`].
-#[derive(Clone, Copy)]
-struct Asked<'a> {
-    object: &'a IDispatch,
-    target: Target,
-}
-
-/// Confirms a gone candidate ([`invoke::gone_candidate`]): probes the object the request was made
-/// on once. Only [`Liveness::Gone`] turns the error into a [`AutomationError::Disconnected`]
-/// naming `member`, for [`Worker::watch`] to decide on (on a handle, the root probe next). Any
-/// other answer, busy or failed included, keeps the original error, so a live object loses
-/// nothing: no handle is released and the session stays.
-fn confirm_gone<T>(
-    asked: Asked<'_>,
-    member: &str,
-    result: Result<T, AutomationError>,
-) -> Result<T, AutomationError> {
-    let error = match result {
-        Ok(value) => return Ok(value),
-        Err(error) => error,
-    };
-    let on_handle = handle_of(asked.target).is_some();
-    let hresult = match invoke::gone_candidate(&error, on_handle) {
-        Some(hresult) => hresult,
-        None => return Err(error),
-    };
-    match invoke::probe(asked.object) {
-        Liveness::Gone => Err(AutomationError::Disconnected { member: member.to_owned(), hresult }),
-        Liveness::Alive | Liveness::Busy | Liveness::Failed => Err(error),
     }
 }
 
@@ -476,22 +443,30 @@ impl Worker {
     /// object gone, and a handle never names another object (epochs and generations), so no
     /// handle can end up pointing at a wrong object either way. If the server did die, the next
     /// call on the root or on another handle finds out and disconnects fully.
+    ///
+    /// When the caller has already timed out, the root is not probed at all
+    /// ([`probe_awaited`]): nobody waits for the answer, and a root that takes the probe and
+    /// never returns would keep the worker busy for nothing. The outcome is then the busy one.
     fn object_gone(
         &mut self,
         gone: Option<Handle>,
         member: String,
         hresult: i32,
     ) -> AutomationError {
-        let probe = self.root.as_ref().map(invoke::probe);
+        let probe = self.root.as_ref().map(probe_awaited);
         match probe {
-            Some(Liveness::Alive | Liveness::Busy) => {
+            // No probe (`Some(None)`: the caller timed out) leaves the root's state unknown, as a
+            // busy refusal does, so it takes the same branch: release only the handle that
+            // reported its object gone. That is the least today's rule ever releases, it keeps no
+            // dead handle, and it drops no live one; a dead server is found by the next call.
+            Some(None | Some(Liveness::Alive | Liveness::Busy)) => {
                 if let Some(handle) = gone {
                     // Stale from here on; released while the caller still waits with its timeout.
                     drop(self.table.remove(handle));
                 }
                 AutomationError::ObjectGone { member, hresult }
             }
-            Some(Liveness::Gone | Liveness::Failed) | None => {
+            Some(Some(Liveness::Gone | Liveness::Failed)) | None => {
                 self.disconnect();
                 AutomationError::Disconnected { member, hresult }
             }

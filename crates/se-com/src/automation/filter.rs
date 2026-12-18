@@ -182,6 +182,12 @@ pub(crate) fn waited() -> Duration {
     current().map_or(Duration::ZERO, |c| c.started.elapsed())
 }
 
+/// Whether the caller of the running request has given up (it timed out, so nobody waits for the
+/// answer); `false` outside a request.
+pub(crate) fn caller_gone() -> bool {
+    current().is_some_and(|c| c.gone.load(Ordering::Relaxed))
+}
+
 /// Tells the filter, for as long as it lives, which request the worker thread runs: when it
 /// started, when its retry budget ends and whether its caller has given up. Restores the
 /// enclosing scope when dropped, so scopes nest. Not `Send`: it belongs to the thread.
