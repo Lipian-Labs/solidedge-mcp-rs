@@ -34,12 +34,14 @@
 //! that every handle is released before a call returns. Only handles kept this way are
 //! accepted by the generic tools; any other handle text is refused as unknown, so a client
 //! cannot reach objects other tools hold. A handle is plain text here ([`HandleText`]): the
-//! backend maps it to its own handle.
+//! backend maps it to its own handle. `se_items` ([`items`]) keeps the items it lists in the
+//! same place, under the same cap, but only when asked.
 
 use std::fmt;
 
 pub mod arrays;
 pub mod byref;
+pub mod items;
 pub mod policy;
 pub mod refusal;
 pub mod signature;

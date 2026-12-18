@@ -222,6 +222,7 @@ async fn read_tools_write_nothing() {
         ("se_sdk_status", json!({})),
         ("se_api_search", json!({"query": "widget"})),
         ("se_release", json!({"all": true})),
+        ("se_items", json!({"target": "application"})),
     ] {
         let _ = call_tool(&client, tool, args).await;
     }

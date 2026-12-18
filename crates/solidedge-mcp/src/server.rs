@@ -7,6 +7,7 @@
 //! Design Manager; `se_links_repoint` changes them (`full` mode only). `se_get`, `se_call` and
 //! `se_release` reach any indexed member by name, checked against the index and the target's
 //! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
+//! `se_items` lists a collection in one call, checked the same way.
 //! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
 //! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
 //!
@@ -116,7 +117,9 @@ files; it is a dry run unless `apply` is true.
 results are kept as handles (at most 64; se_release gives them back). se_call runs only Item \
 unless SE_MCP_MODE=full. For an output parameter of a method give {\"out\": true} (an in out one \
 also takes a start value); its value comes back under `Outputs:` by the parameter's name. An \
-array of objects takes an array of handles ([{\"handle\": \"obj-...\"}, ...]).
+array of objects takes an array of handles ([{\"handle\": \"obj-...\"}, ...]). \
+se_items lists a collection (a type with Count and Item) in one call: each item's type and Name \
+(or other plain `properties`), 20 at a time from `start`; items are kept only with `keep`.
 12. se_open opens a Solid Edge file by absolute path and returns an id (doc-1, ...); se_save saves \
 such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
 or full). A file already open in Solid Edge that this session did not open is not taken over. \
@@ -2050,6 +2053,35 @@ impl SolidEdgeServer {
             Err(text) => return error_result(text),
         };
         live_result(self.run_live(move |b| live::generic::release_answer(b, &request)).await)
+    }
+
+    /// List a collection of the running Solid Edge in one call: `target` ("application",
+    /// "active_document", or a handle se_get or se_call returned) must be a type the API index
+    /// gives Count and Item. Reads Count, then Item(i) from `start` (default 1) for at most
+    /// `limit` items (default 20, at most 100), and for each item its type and the values of
+    /// `properties` (default ["Name"], at most 5) where the index has them for that type.
+    /// Items are not kept unless `keep` is true. Changes nothing. Works in every mode.
+    #[tool(annotations(
+        title = "List a Solid Edge collection",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_items(
+        &self,
+        Parameters(args): Parameters<live::items::ItemsArgs>,
+    ) -> CallToolResult {
+        let spec = match live::items::spec(&args) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        let index = match self.open_index() {
+            Ok(index) => index,
+            Err(result) => return result,
+        };
+        let checker = live::items::ItemsChecker::new(index, self.mode);
+        live_result(self.run_live(move |b| live::items::answer(b, &checker, &spec)).await)
     }
 }
 
