@@ -203,6 +203,13 @@ Backend B: the C# add-in and its named-pipe protocol, with an A-versus-B benchma
 
 Sketch, extrude, cut, revolve, hole, pattern and sheet metal, each with dry-run validation before it changes a model. A first slice (new part, sketch, extrude, revolve, view) came early; see decision 11.
 
+Where it stands (December 2026):
+
+- **In:** new part, sketch, extrude, revolve, extruded and revolved cuts, a first slice of sweeps, holes of all four types (decision 24), views, a first drawing tool, setting variables, suppressing features, and reading and repointing links.
+- **Open:** the check of the data files Solid Edge reads (issue #103), drawings of an assembly (issue #59), drawing profiles (issue #104), the rest of sweeps (issue #54).
+- **Parked:** external threads (issue #53). Measured on Solid Edge 2026: a physical (modelled) thread cannot be made through automation. `Hole.CreatePhysicalThreadAndReturnStatus` answers "invalid pitch value" for every hole made through automation, the hole data has no pitch member, and the same hole made by hand in the Hole command takes a physical thread. So `se_hole` makes cosmetic tapped holes only.
+- **Not started:** patterns and sheet metal.
+
 ## Release and packaging
 
 The server ships as one Windows Installer package, `solidedge-mcp-<version>-x64.msi`, built from `installer/` (how to build, the properties, the silent command lines and the test checklist are in [`installer/README.md`](../installer/README.md)). It has its own milestone, outside the phases.
