@@ -84,7 +84,7 @@ pub enum FoundKind {
 pub enum Rule {
     /// Not on the list of methods known to change nothing (`readonly` and `engineer`).
     ReadOnlyList,
-    /// On the list of methods never called (every mode).
+    /// Matched by the rule of methods never called (every mode).
     DenyList,
 }
 
@@ -283,9 +283,9 @@ fn not_allowed(member: &str, mode: Mode, rule: Rule) -> String {
             READ_ONLY_METHODS.join(", ")
         ),
         Rule::DenyList => format!(
-            "se_call never runs {member}, in any mode ({} mode now): ending Solid Edge, running \
-             macros and saving or closing documents will get tools of their own with their own \
-             checks.",
+            "se_call never runs {member}, and no mode allows it ({} mode now): opening, saving \
+             and closing documents and ending Solid Edge are left to the document tools of a \
+             later phase, and methods that run macros or commands run code.",
             mode.as_str()
         ),
     }

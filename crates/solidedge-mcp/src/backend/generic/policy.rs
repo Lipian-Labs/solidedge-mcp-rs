@@ -8,11 +8,14 @@
 //!
 //! - In `readonly` and `engineer` mode only the methods of [`READ_ONLY_METHODS`] are called:
 //!   methods known to change nothing.
-//! - In `full` mode any indexed method is called except those of [`DENIED_METHODS`]: ending
-//!   Solid Edge, running macros, and saving or closing documents, which phase 3 gives tools of
-//!   their own with their own rules.
+//! - In `full` mode any indexed method is called except those [`denied`] matches, in every
+//!   mode and on every type: document and application lifecycle (names starting with `Save`,
+//!   `Close`, `Quit` or `Open`, which phase 3 gives tools of their own with their own rules) and
+//!   anything that runs code or a user-interface command (names starting with `Run`, containing
+//!   `Macro`, or exactly `StartCommand`).
 //!
-//! Names are compared ignoring ASCII case, as automation does.
+//! The rule is checked against the member name as the API index resolved it, not the text the
+//! client typed. Names are compared ignoring ASCII case, as automation does.
 
 use super::CallKind;
 use super::refusal::{GenericRefusal, Rule};
@@ -22,24 +25,47 @@ use crate::mode::Mode;
 /// `Item` is the collection lookup.
 pub const READ_ONLY_METHODS: [&str; 1] = ["Item"];
 
-/// The methods `se_call` never runs, in any mode.
-pub const DENIED_METHODS: [&str; 6] = ["Quit", "RunMacro", "Close", "Save", "SaveAs", "SaveCopyAs"];
+/// Name starts `se_call` never runs: lifecycle (`Save`, `Close`, `Quit`, `Open`) and running
+/// code (`Run`).
+pub const DENIED_PREFIXES: [&str; 5] = ["Save", "Close", "Quit", "Open", "Run"];
 
-fn listed(list: &[&str], member: &str) -> bool {
-    list.iter().any(|name| name.eq_ignore_ascii_case(member))
+/// Name parts `se_call` never runs: anything about macros.
+pub const DENIED_CONTAINS: [&str; 1] = ["Macro"];
+
+/// Whole names `se_call` never runs: starting a user-interface command.
+pub const DENIED_NAMES: [&str; 1] = ["StartCommand"];
+
+/// Whether `name` starts with `prefix`, ignoring ASCII case.
+fn starts_with(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
 }
 
-/// Whether `mode` lets a generic call of `kind` reach `member`.
+/// Whether `se_call` never runs a method named `name`, in any mode.
+///
+/// The rule is coarse on purpose: any name starting with `Open` is denied, so a harmless
+/// method named like `OpeningCount` is refused too; a false refusal is cheaper than a method
+/// that opens, saves, closes or runs something.
+#[must_use]
+pub fn denied(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    DENIED_PREFIXES.iter().any(|prefix| starts_with(name, prefix))
+        || DENIED_CONTAINS.iter().any(|part| lower.contains(&part.to_ascii_lowercase()))
+        || DENIED_NAMES.iter().any(|whole| whole.eq_ignore_ascii_case(name))
+}
+
+/// Whether `mode` lets a generic call of `kind` reach `member`, the name as the index
+/// resolved it.
 ///
 /// # Errors
 ///
-/// [`GenericRefusal::NotAllowed`] naming the list that refused it.
+/// [`GenericRefusal::NotAllowed`] naming the rule that refused it.
 pub fn check(mode: Mode, kind: CallKind, member: &str) -> Result<(), GenericRefusal> {
     let refuse = |rule| Err(GenericRefusal::NotAllowed { member: member.to_owned(), mode, rule });
+    let allowed = READ_ONLY_METHODS.iter().any(|name| name.eq_ignore_ascii_case(member));
     match kind {
         CallKind::Get => Ok(()),
-        CallKind::Call if listed(&DENIED_METHODS, member) => refuse(Rule::DenyList),
-        CallKind::Call if mode == Mode::Full || listed(&READ_ONLY_METHODS, member) => Ok(()),
+        CallKind::Call if denied(member) => refuse(Rule::DenyList),
+        CallKind::Call if mode == Mode::Full || allowed => Ok(()),
         CallKind::Call => refuse(Rule::ReadOnlyList),
     }
 }
@@ -49,12 +75,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_deny_rule_matches_lifecycle_and_code_running_names() {
+        let cases = [
+            ("Quit", true),
+            ("RunMacro", true),
+            ("runmacro", true),
+            ("Close", true),
+            ("Save", true),
+            ("SaveAs", true),
+            ("SaveCopyAs", true),
+            ("SaveAsJT", true),
+            ("CloseDocument", true),
+            ("Open", true),
+            ("OpenInBackground", true),
+            ("StartCommand", true),
+            ("startcommand", true),
+            ("ExecuteMacroFile", true),
+            ("Item", false),
+            ("Add", false),
+            ("AddFiniteExtrudedProtrusion", false),
+            ("Delete", false),
+            ("Activate", false),
+            ("StartCommandLater", false),
+            ("Sa", false),
+        ];
+        for (name, expected) in cases {
+            assert_eq!(denied(name), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn the_mode_decides_which_methods_se_call_runs() {
         let read_only = Err(Rule::ReadOnlyList);
         let denied = Err(Rule::DenyList);
-        let cases: [(Mode, CallKind, &str, Result<(), Rule>); 12] = [
+        let cases: [(Mode, CallKind, &str, Result<(), Rule>); 13] = [
             (Mode::ReadOnly, CallKind::Get, "Documents", Ok(())),
-            (Mode::ReadOnly, CallKind::Get, "Quit", Ok(())),
+            (Mode::ReadOnly, CallKind::Get, "OpenDocuments", Ok(())),
             (Mode::ReadOnly, CallKind::Call, "Item", Ok(())),
             (Mode::ReadOnly, CallKind::Call, "item", Ok(())),
             (Mode::ReadOnly, CallKind::Call, "Add", read_only),
@@ -63,8 +119,9 @@ mod tests {
             (Mode::Engineer, CallKind::Call, "Quit", denied),
             (Mode::Full, CallKind::Call, "Add", Ok(())),
             (Mode::Full, CallKind::Call, "Item", Ok(())),
-            (Mode::Full, CallKind::Call, "saveas", denied),
+            (Mode::Full, CallKind::Call, "SaveAsJT", denied),
             (Mode::Full, CallKind::Call, "RunMacro", denied),
+            (Mode::Full, CallKind::Call, "StartCommand", denied),
         ];
         for (mode, kind, member, expected) in cases {
             let got = check(mode, kind, member).map_err(|refusal| match refusal {
@@ -84,12 +141,12 @@ mod tests {
              not one of them. Set SE_MCP_MODE=full in the MCP client's configuration to call \
              other methods."
         );
-        let text = check(Mode::Full, CallKind::Call, "Quit").unwrap_err().to_string();
+        let text = check(Mode::Full, CallKind::Call, "SaveAsJT").unwrap_err().to_string();
         assert_eq!(
             text,
-            "se_call never runs Quit, in any mode (full mode now): ending Solid Edge, running \
-             macros and saving or closing documents will get tools of their own with their own \
-             checks."
+            "se_call never runs SaveAsJT, and no mode allows it (full mode now): opening, saving \
+             and closing documents and ending Solid Edge are left to the document tools of a \
+             later phase, and methods that run macros or commands run code."
         );
     }
 }

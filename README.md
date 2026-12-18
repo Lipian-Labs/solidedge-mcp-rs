@@ -23,7 +23,7 @@ MCP client ──stdio──▶ solidedge-mcp (one binary)
 - One stdio binary, `solidedge-mcp`, with no runtime besides Solid Edge itself.
 - Backend A (primary): pure-Rust late-bound COM from a dedicated single-threaded-apartment thread attached to `SolidEdge.Application`.
 - Backend B (later, fallback only): a thin .NET Framework 4.8 add-in reached over a named pipe, for what A cannot do well (bulk traversals, main-thread-only calls, events). A measured benchmark decides what routes to it.
-- No tool runs arbitrary code. Permission modes (`SE_MCP_MODE`): `readonly` (default), `engineer`, `full`; an unknown value falls back to `readonly`.
+- No tool runs arbitrary code; `se_call` never runs methods named for macros, commands, opening, saving, closing or quitting, in any mode. Permission modes (`SE_MCP_MODE`): `readonly` (default), `engineer`, `full`; an unknown value falls back to `readonly`.
 
 ## Where the API data comes from
 
@@ -128,6 +128,9 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_feature_suppress` | Suppresses a feature of such a part or brings it back, by hand or with a formula on the feature's suppress variable (suppressed when it gives 1, present when it gives 0: `NoHole`, `IF(Width < 0.025, 1, 0)`), so one model switches features on and off from its variable table; refuses a state by hand when the variable has a formula, and a loop between formulas; then re-reads the feature, the variable and what its formula uses, the body volume before and after, and any feature now failed. `full` mode only |
 | `se_links` | The links between Solid Edge files on disk below a file named by absolute path, read through Design Manager without opening anything in Solid Edge: each link's status, missing files, links that lead outside a `folder` (a copied assembly whose links lead to the original's folder opens the originals), totals; `depth` up to 10 (read-only, every mode) |
 | `se_links_repoint` | Points direct links of a file at other files inside one folder, after checking every path and change; a dry run unless `apply` is true; each change is written at once and re-read, and the answer says how to go back. `full` mode only |
+| `se_get` | Reads one property by name of the application, the active document or an object handle it returned, after checking the member and its arguments against the API index for the object's live type; object results are kept as handles (at most 64). Every mode |
+| `se_call` | Calls one method by name the same way. In `readonly` and `engineer` mode only methods known to change nothing (the collection lookup `Item`); in `full` mode any indexed method except names starting `Open`, `Save`, `Close`, `Quit` or `Run`, containing `Macro`, or `StartCommand`, which no mode allows |
+| `se_release` | Gives back handles `se_get` and `se_call` kept: some by name, or all. Every mode |
 
 `se_status` through `se_features`, and `se_drives`, read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The twelve modeling tools, `se_part_new` to `se_feature_suppress`, are offered only with `SE_MCP_MODE=full` and change only documents the session created; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
 

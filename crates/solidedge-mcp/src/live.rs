@@ -4,7 +4,7 @@
 //! plus the document-name rules (Windows file-name comparison, escaping of odd names) and the
 //! choice of one document by name. The occurrence tree and the bill of materials are in
 //! [`occurrences`] and [`bom`]; the selection and the feature list in [`selection`] and
-//! [`features`].
+//! [`features`]; the generic `se_get`, `se_call` and `se_release` in [`generic`].
 
 use std::fmt::Write as _;
 
@@ -475,6 +475,7 @@ pub mod cutouts;
 pub mod drawing;
 pub mod drives;
 pub mod features;
+pub mod generic;
 pub mod holes;
 pub mod links;
 pub mod modeling;

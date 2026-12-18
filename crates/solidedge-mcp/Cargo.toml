@@ -35,6 +35,9 @@ tokio = { version = "1.54.2", default-features = false, features = ["rt", "sync"
 # Encodes se_view's PNG picture for the MCP image block, MIT OR Apache-2.0. rmcp's own copy
 # comes only with its default features, which are off.
 base64 = "0.22.1"
+# The positional `args` of se_get and se_call are free-form JSON values, MIT OR Apache-2.0.
+# Already required by rmcp and schemars.
+serde_json = "1.0.157"
 
 [target.'cfg(windows)'.dependencies]
 # Finds the Solid Edge installation and reads its type libraries.
@@ -43,5 +46,4 @@ se-com = { path = "../se-com" }
 [dev-dependencies]
 # The client side of rmcp, to drive the server end to end in tests.
 rmcp = { version = "3.15.0", default-features = false, features = ["client", "server", "macros", "transport-io"] }
-serde_json = "1.0.157"
 tokio = { version = "1.54.2", default-features = false, features = ["rt", "macros", "io-util"] }
