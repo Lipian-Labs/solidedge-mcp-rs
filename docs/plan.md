@@ -207,7 +207,8 @@ Where it stands (December 2026):
 
 - **In:** new part, sketch, extrude, revolve, extruded and revolved cuts, a first slice of sweeps, holes of all four types (decision 24), views, a first drawing tool, setting variables, suppressing features, and reading and repointing links.
 - **Open:** the check of the data files Solid Edge reads (issue #103), drawings of an assembly (issue #59), drawing profiles (issue #104), the rest of sweeps (issue #54).
-- **Parked:** external threads (issue #53). Measured on Solid Edge 2026: a physical (modelled) thread cannot be made through automation. `Hole.CreatePhysicalThreadAndReturnStatus` answers "invalid pitch value" for every hole made through automation, the hole data has no pitch member, and the same hole made by hand in the Hole command takes a physical thread. So `se_hole` makes cosmetic tapped holes only.
+- **Open on holes (issue #52):** a physical (modelled) thread as an option. Measured on Solid Edge 2026: `Fit` must be put to `"Exact"` before `ThreadDataByDescription`; then `HoleDiameter` reads the nominal diameter and `Hole.CreatePhysicalThreadAndReturnStatus` answers 0. Without it `HoleDiameter` reads the table value in the wrong unit and the call answers "invalid pitch value". The size also needs a pitch in the hole database. Today `se_hole` makes cosmetic tapped holes.
+- **Parked:** external threads (issue #53); the Thread feature's arguments are not measured yet.
 - **Not started:** patterns and sheet metal.
 
 ## Release and packaging
