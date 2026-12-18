@@ -18,7 +18,9 @@ use crate::backend::generic::refusal::{FoundKind, MemberRef, Rule};
 use crate::backend::generic::signature::{
     self, MAX_ALIAS_DEPTH, NamedKind, NamedKinds, ParamClass, SignatureCall, classify, declared,
 };
-use crate::backend::generic::{CallKind, GenericArg, GenericRefusal, ObjectType, Scalar, policy};
+use crate::backend::generic::{
+    CallKind, GenericArg, GenericRefusal, ObjectType, Scalar, byref, policy,
+};
 use crate::mode::Mode;
 
 /// The base names of dates and exact numbers, which the tools cannot pass.
@@ -104,7 +106,12 @@ fn sample_for(param: &ParamInfo, named: &NamedKinds) -> GenericArg {
 
 /// One argument per parameter of `detail`.
 fn sample_args(detail: &MemberDetail, named: &NamedKinds) -> Vec<GenericArg> {
-    detail.params.iter().map(|p| sample_for(p, named)).collect()
+    let is_method = matches!(detail.kind, MemberKind::Method);
+    let one = |p: &ParamInfo| match is_method && byref::is_output(p) {
+        true => GenericArg::Out,
+        false => sample_for(p, named),
+    };
+    detail.params.iter().map(one).collect()
 }
 
 /// The fewest arguments a call of `detail` passes: up to its last required parameter, as
@@ -150,7 +157,9 @@ fn refusal(refused: &GenericRefusal, named: &NamedKinds) -> Refusal {
         GenericRefusal::WrongKind { found: FoundKind::Event, .. } => Refusal::Event,
         GenericRefusal::WrongKind { found: FoundKind::WriteOnlyProperty, .. } => Refusal::WriteOnly,
         GenericRefusal::VariableArguments(_) => Refusal::VariableArguments,
-        GenericRefusal::ByReference { .. } => Refusal::ByReference,
+        GenericRefusal::ByReference { .. } | GenericRefusal::UnsupportedOutput { .. } => {
+            Refusal::ByReference
+        }
         GenericRefusal::UnsupportedType { type_text, .. } => {
             Refusal::Parameter(param_reason(type_text, named))
         }

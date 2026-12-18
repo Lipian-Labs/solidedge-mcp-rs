@@ -37,7 +37,9 @@ use se_com::automation::{ByRefElement, ByRefKind};
 use se_index::db::{Direction, ParamInfo};
 
 use super::refusal::GenericRefusal;
-use super::signature::{MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref};
+use super::signature::{
+    MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref,
+};
 use super::{GenericArg, Scalar};
 
 /// The base name of the object type a by-reference object is declared with (`IDispatch**`).

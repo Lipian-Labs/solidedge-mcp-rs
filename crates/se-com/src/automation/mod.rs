@@ -175,6 +175,8 @@ mod value;
 
 // COM calls need `unsafe`; these modules opt in, each block with a `// SAFETY:` note.
 #[allow(unsafe_code)]
+mod array_kind;
+#[allow(unsafe_code)]
 mod byref;
 mod byref_call;
 #[allow(unsafe_code)]

@@ -196,11 +196,7 @@ fn float(kind: ByRefKind, value: &Value, context: &str) -> Result<OwnedVariant, 
 }
 
 /// A `VT_I4`, `VT_UI4`, `VT_I2` or `VT_UI1` holding an integer in its range.
-fn integer(
-    kind: ByRefKind,
-    value: &Value,
-    context: &str,
-) -> Result<OwnedVariant, AutomationError> {
+fn integer(kind: ByRefKind, value: &Value, context: &str) -> Result<OwnedVariant, AutomationError> {
     let Value::Int(n) = value else {
         return Err(mismatch(kind, context));
     };

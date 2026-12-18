@@ -149,8 +149,6 @@ impl Session {
         }
         let args = args.to_vec();
         let owned = name.to_owned();
-        self.submit(name, move |worker, ticket| {
-            worker.call_by_ref(ticket, target, &owned, &args)
-        })
+        self.submit(name, move |worker, ticket| worker.call_by_ref(ticket, target, &owned, &args))
     }
 }

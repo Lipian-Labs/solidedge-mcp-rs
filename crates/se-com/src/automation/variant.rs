@@ -28,6 +28,7 @@ use windows::Win32::System::Variant::{
 };
 use windows::core::{BSTR, IUnknown, Interface};
 
+use super::array_kind;
 use super::error::AutomationError;
 use super::handles::HandleTable;
 use super::invoke::is_disconnect;
@@ -519,6 +520,10 @@ fn array_from(
     }
     let element_vt = VARENUM(vt & VT_TYPEMASK.0);
     let expected = element_size(element_vt).ok_or_else(|| unsupported(vt, context))?;
+    // SAFETY: as above.
+    if !unsafe { array_kind::agrees(psa, element_vt) } {
+        return Err(unsupported(vt, &format!("{context} (array of another element type)")));
+    }
     // SAFETY: as above; dimension 1 exists.
     let actual = unsafe { SafeArrayGetElemsize(psa) };
     if usize::try_from(actual).ok() != Some(expected) {

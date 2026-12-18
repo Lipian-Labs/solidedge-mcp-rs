@@ -425,8 +425,7 @@ const NOT_AN_OUTPUT: &str =
     "is not an output; {\"out\": true} is taken only for out and in out parameters.";
 const OUTPUT_NEEDED: &str = "is an output: give {\"out\": true} for it ({\"missing\": true} when \
                              it is optional); its value comes back in the answer.";
-const UNSUPPORTED_OUTPUT: &str =
-    ", a type these tools cannot pass by reference; nothing was sent.";
+const UNSUPPORTED_OUTPUT: &str = ", a type these tools cannot pass by reference; nothing was sent.";
 
 impl fmt::Display for GenericRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

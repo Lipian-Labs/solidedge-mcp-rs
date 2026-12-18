@@ -64,6 +64,8 @@ fn each_member_gets_the_first_verdict_that_applies() {
     let vararg = MemberDetail { vararg: true, ..method("Spin", &["VARIANT"]) };
     let mut by_ref = method("Spin", &["double"]);
     by_ref.params.push(param("double*", Direction::Out));
+    let mut by_ref_date = method("Spin", &[]);
+    by_ref_date.params.push(param("DATE*", Direction::Out));
     let restricted_event =
         MemberDetail { restricted: true, ..member("Spun", MemberKind::Event, &[]) };
     let cases: Vec<(&str, MemberDetail, Verdict)> = vec![
@@ -83,7 +85,8 @@ fn each_member_gets_the_first_verdict_that_applies() {
         ("event", member("Spun", MemberKind::Event, &[]), refused(Refusal::Event)),
         ("write-only property", property(&["put"], &[]), refused(Refusal::WriteOnly)),
         ("variable arguments", vararg, refused(Refusal::VariableArguments)),
-        ("by reference", by_ref, refused(Refusal::ByReference)),
+        ("by reference", by_ref, Verdict::Call),
+        ("by reference, no kind", by_ref_date, refused(Refusal::ByReference)),
         ("constant", member("Pi", MemberKind::Constant, &["const"]), refused(Refusal::Other)),
         ("denied", method("SaveAll", &[]), refused(Refusal::Denied)),
         ("type before deny", method("SaveAll", &["DATE"]), parameter(ParamReason::DateLike)),

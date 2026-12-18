@@ -25,8 +25,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement};
 use windows::Win32::System::Variant::{
-    VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4, VT_R8,
-    VT_UI1, VT_UI4, VT_VARIANT,
+    VARENUM, VARIANT, VT_ARRAY, VT_BOOL, VT_BSTR, VT_BYREF, VT_DISPATCH, VT_I2, VT_I4, VT_R4,
+    VT_R8, VT_UI1, VT_UI4, VT_VARIANT,
 };
 use windows::core::{BSTR, GUID, Interface, PCWSTR, implement};
 
