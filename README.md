@@ -53,6 +53,8 @@ The one package installs in either of two ways:
 
 `ADD_TO_PATH=0` leaves `PATH` alone. Then, in a new terminal: `solidedge-mcp --version`, `solidedge-mcp index build` (needs Solid Edge, about a minute; the installer does not build the index, and every user builds their own), and add the server to your MCP client with the full path of `solidedge-mcp.exe` in the install folder (the client configuration is below; the installed `README.txt` shows it for both folders). Uninstalling (Settings > Apps) removes the program and its `PATH` entry and keeps your index in `%LOCALAPPDATA%\solidedge-mcp-rs`. Silent upgrade, repair and uninstall command lines, exit codes and deployment notes for administrators are in [`installer/README.md`](installer/README.md).
 
+To update an installed copy, run `solidedge-mcp update check` (asks the project's GitHub releases for the latest version, downloads nothing) and `solidedge-mcp update install` (downloads the newer package and its `.sha256`, checks the SHA-256 and runs Windows Installer in the scope of your install; a per-machine install makes Windows ask for elevation; `--dry-run` stops before running it). The checksum proves the download is intact, not who made it: the package is not code-signed. Restart your MCP clients afterwards. The MCP tool `se_update_status` tells a client whether an update exists; the server never updates itself and never checks in the background. `SE_MCP_UPDATE_CHECK=off`, or the installer property `UPDATECHECK=off`, switches all of this off. Details: [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#updates).
+
 ## Getting started
 
 Build the binary (it lands in `target/release/solidedge-mcp.exe`):
@@ -103,6 +105,7 @@ The server starts even before the index exists; the tools then answer with the c
 | `se_api_enum` | One enumeration with its values, or the constants matching a name or number |
 | `se_api_guide` | The programmer's guide contents, a topic's text, or a sample or sample-program file (needs the SDK) |
 | `se_sdk_status` | Where the SDK is, which of its parts are there and what to do next (read-only) |
+| `se_update_status` | The running version and whether a newer release exists, with the command the user runs to install it (the server never updates itself); asks GitHub at most once an hour; switched off by `SE_MCP_UPDATE_CHECK=off` (read-only, every mode) |
 | `se_sdk_install` | Sets the SDK up from downloads the user names by absolute path; only in `engineer` or `full` mode. Afterwards run `solidedge-mcp index build` |
 | `se_status` | Whether Solid Edge is running: name, version, visible, the active document, the document count and whether a dialog holds it, plus the permission mode and whether the index is built (read-only; never starts Solid Edge) |
 | `se_documents` | The open documents: name, type (part, assembly, sheet metal, draft, ...), active, modified and read-only flags; names only, no paths; paged with `offset` (read-only) |

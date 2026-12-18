@@ -42,7 +42,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 40)] {
+    for (mode, count) in [(Mode::ReadOnly, 22), (Mode::Engineer, 27), (Mode::Full, 41)] {
         let client = connect("list", mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

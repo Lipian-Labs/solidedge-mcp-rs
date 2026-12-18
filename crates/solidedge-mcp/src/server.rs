@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The MCP server on the official `rmcp` SDK: five read-only lookup tools over the local index,
-//! `se_sdk_status` (read-only), `se_sdk_install` (writes the SDK home; `engineer` and `full`
+//! `se_sdk_status` (read-only), `se_update_status` (read-only; asks the project's release
+//! feed, [`crate::update`]), `se_sdk_install` (writes the SDK home; `engineer` and `full`
 //! mode only), and nine read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
 //! `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
 //! and `se_features`. `se_links` (read-only) reads the links between files on disk through
@@ -76,6 +77,7 @@ use crate::mode::Mode;
 use crate::paths;
 use crate::render::{self, MAX_RESULT_CHARS, MemberGroup};
 use crate::sdk::{self, Audience, InstallTarget, SdkView};
+use crate::update::{UpdateStatus, UpdateStatusArgs};
 
 /// The server name announced in `initialize`.
 pub const SERVER_NAME: &str = "solidedge-mcp";
@@ -139,7 +141,10 @@ Dirty, ReadOnly or DisplayAlerts. \
 alerts: \"off\" \
 to turn them off for that one call (opening a sub-assembly then does not ask whether to open its \
 parent); they are turned back on when it ends. Every write call checks them at its start and end \
-and turns them back on if they were left off, and says so; se_status shows them.";
+and turns them back on if they were left off, and says so; se_status shows them.
+15. se_update_status says whether a newer solidedge-mcp release exists (it asks the project's \
+releases on GitHub, at most once an hour). The server never updates itself: the user runs \
+`solidedge-mcp update install`.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -488,6 +493,7 @@ pub struct SolidEdgeServer {
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
     audit_folder: Option<PathBuf>,
     alerts: Option<Arc<AlertsState>>,
+    update: Arc<UpdateStatus>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -574,6 +580,7 @@ impl SolidEdgeServer {
             help_cache: Arc::default(),
             audit_folder,
             alerts: alerts_state,
+            update: Arc::new(UpdateStatus::from_env(&paths::ProcessEnv)),
             tool_router,
         }
     }
@@ -1046,6 +1053,24 @@ impl SolidEdgeServer {
         let mut text = sdk::status_lines(&view, paths::SDK_ENV, Audience::Tool).join("\n");
         text.push('\n');
         text_result(text, "")
+    }
+
+    /// Whether a newer solidedge-mcp release exists: the running version, and up to date, a
+    /// newer version (with the command the user runs to install it; the server never updates
+    /// itself), switched off (SE_MCP_UPDATE_CHECK), or could not check (the reason). Asks the
+    /// project's releases on GitHub at most once an hour; needs no Solid Edge.
+    #[tool(annotations(
+        title = "Check for a newer solidedge-mcp release",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = true
+    ))]
+    pub async fn se_update_status(
+        &self,
+        Parameters(_args): Parameters<UpdateStatusArgs>,
+    ) -> CallToolResult {
+        text_result(self.update.answer().await, "")
     }
 
     /// Whether Solid Edge is running and attached: application name and version, whether its

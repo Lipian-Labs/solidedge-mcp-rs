@@ -8,7 +8,7 @@
 //! - [`audit`]: the audit log of every call of a tool that is not read-only.
 //! - [`backend`]: the interface to Solid Edge the live tools use, and its COM implementation.
 //! - [`cli`]: the command line (`index build`, `index stats`, `sdk status`, `sdk install`,
-//!   `coverage`, `serve`) and exit codes.
+//!   `coverage`, `update check`, `update install`, `serve`) and exit codes.
 //! - [`coverage`]: the counts-only report of how much of the API `se_get` and `se_call` reach.
 //! - [`index_build`]: building the index from type libraries or IDL files, plus the optional SDK.
 //! - [`live`]: the live tools' text and document-name rules.
@@ -18,6 +18,7 @@
 //! - [`server`]: the MCP server: five read-only lookup tools, two SDK tools and five read-only
 //!   live tools.
 //! - [`render`]: typed query results to compact text for a model.
+//! - [`update`]: the update check and install, and `se_update_status`.
 //! - [`output`]: the only writer to stdout and stderr.
 #![forbid(unsafe_code)]
 
@@ -38,6 +39,7 @@ pub mod paths;
 pub mod render;
 pub mod sdk;
 pub mod server;
+pub mod update;
 
 /// A scratch folder for one test, removed when the test ends (test code only).
 #[cfg(test)]
