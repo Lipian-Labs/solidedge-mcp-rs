@@ -193,7 +193,7 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
 /// The base x and y axes of a profile on plane `index`: the other two base planes projected
 /// (`Profile.ProjectRefPlane`), told apart by their `Line2d.Angle`. `None` when they cannot be
 /// told apart; both projected lines are released then.
-fn base_axes<A: Automation>(
+pub(super) fn base_axes<A: Automation>(
     reader: &mut Reader<'_, A>,
     profile: Handle,
     planes: Handle,

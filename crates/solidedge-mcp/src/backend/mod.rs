@@ -48,6 +48,7 @@ pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
+pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
     NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
@@ -624,6 +625,21 @@ pub trait Backend: Send + Sync + fmt::Debug {
     ///
     /// As [`Backend::cut_extrude`].
     fn cut_revolve(&self, spec: &CutRevolveSpec) -> Result<CutDone, BackendError>;
+
+    /// Place hole features of one kind at the centres of `spec` on a base reference plane of
+    /// a registered part: one feature per centre, each located by two driving dimensions from
+    /// the base axes, with the body's volume read before the call and after every hole. A hole
+    /// that removes nothing (Solid Edge adds it with a failed status) is deleted again and
+    /// ends the call with an error; the holes added before it stay. The default answers that
+    /// this backend cannot place holes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::cut_extrude`]; [`ErrorKind::Failed`] also for hole data that does not
+    /// hold what was asked and for a hole that removed nothing.
+    fn hole(&self, _spec: &HoleSpec) -> Result<HoleDone, BackendError> {
+        Err(BackendError::Unsupported { what: "placing holes".to_owned() })
+    }
 
     /// Show a registered document from the named view of `spec`, fit the model in its window,
     /// and return the window as a PNG picture. Changes what the window shows, never the model.

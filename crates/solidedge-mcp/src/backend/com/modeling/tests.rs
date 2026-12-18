@@ -22,6 +22,7 @@ use crate::backend::{BackendError, DocumentKind, ErrorKind};
 mod added;
 mod cutout;
 pub(in crate::backend::com) mod fake;
+mod hole;
 mod variable;
 
 /// Metres per inch.

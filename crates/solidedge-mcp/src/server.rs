@@ -112,13 +112,14 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 9] = [
+pub const MODELING_TOOLS: [&str; 10] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
     "se_revolve",
     "se_cut_extrude",
     "se_cut_revolve",
+    "se_hole",
     "se_view",
     "se_variable_set",
     "se_drawing",
@@ -1526,6 +1527,47 @@ impl SolidEdgeServer {
             .run_live(move |b| {
                 let done = b.cut_revolve(&spec)?;
                 Ok(live::cutouts::cut_text("Revolved cutout", spec.document, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Place hole features (not circles cut through the part) in a part's body, so kind and
+    /// sizes stay editable: 1 to 16 centres `at` on base reference `plane` 1, 2 or 3, all of
+    /// one `kind` ("simple" by default, "counterbore" with `counterbore_diameter` and
+    /// `counterbore_depth`, or "countersink" with `countersink_diameter` and
+    /// `countersink_angle`, 82 degrees by default), `diameter`, and `depth` (with an optional
+    /// V `bottom_angle`) or `through_all: true`, into the plane's `side` "right" (default) or
+    /// "left"; lengths in `units`. The part must already have a body. Each centre gets its
+    /// own feature and two driving dimensions from the base axes, whose variable names are
+    /// reported for se_variable_set. Reports each hole's name and the volume it removed,
+    /// against the calculated volume for a hole with a depth. A hole that removes nothing
+    /// (centre off the part, wrong side, sizes that do not fit) is deleted again and is an
+    /// error result that names the holes added before it. Tapped holes are not offered yet.
+    /// `dry_run: true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Place holes in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_hole(
+        &self,
+        Parameters(args): Parameters<live::holes::HoleArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let spec = match live::holes::prepare_hole(&args, &registered) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::holes::hole_dry_run(&spec), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.hole(&spec)?;
+                Ok(live::holes::hole_text(&spec, &done))
             })
             .await;
         live_result(answer)
