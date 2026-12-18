@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The command line: `index build`, `index stats`, `sdk status`, `sdk install`, `coverage`,
-//! `update check`, `update install` and `serve`.
+//! `tool-members`, `update check`, `update install` and `serve`.
 //!
-//! The parser is written by hand: eight commands and eleven options do not need an
+//! The parser is written by hand: nine commands and twelve options do not need an
 //! argument-parsing crate, and keeping it here keeps every byte of console output under
 //! [`crate::output`]. Usage errors exit with code 2, runtime failures with 1.
 
@@ -21,6 +21,7 @@ use crate::mode::Mode;
 use crate::output::Console;
 use crate::paths::{self, Env, Origin};
 use crate::sdk::{self, Audience, InstallTarget, SdkView};
+use crate::tool_members::{self, ToolMembersArgs};
 use crate::update::{self, UpdateArgs};
 
 /// Exit code: success.
@@ -44,6 +45,7 @@ Usage:
   solidedge-mcp sdk status [--sdk <path>] [--install <folder>]
   solidedge-mcp sdk install <archive or folder>... [--sdk <home>] [--install <folder>] [--replace]
   solidedge-mcp coverage [--index <file>] [--out <file>]
+  solidedge-mcp tool-members [--index <file>] [--out <file>] [--names]
   solidedge-mcp update check
   solidedge-mcp update install [--dry-run] [--scope user|machine]
   solidedge-mcp serve [--index <file>]
@@ -59,6 +61,9 @@ Commands:
                 unpack them into the SDK home. Never downloads anything.
   coverage      Count how much of the API in the index se_get and se_call can reach, and
                 why the rest is refused (Markdown, counts only, no names).
+  tool-members  For each se_ modeling tool, count the members of the API types it drives that
+                it uses, offers as an option, leaves out as not applicable, or does not list
+                yet (Markdown, counts only). Fails when a tool lists a member the index lacks.
   update check  Ask the project's GitHub releases for the latest version and compare it with
                 this one. Downloads nothing.
   update install
@@ -79,7 +84,8 @@ Options:
                       of the type libraries. Works on every platform. The SDK lookup then uses
                       SE_MCP_INSTALL but not the registry.
   --index <file>      The index file (default: SE_MCP_INDEX, else the per-user data folder).
-  --out <file>        coverage: write the report to this file instead of stdout.
+  --out <file>        coverage, tool-members: write the report to this file instead of stdout.
+  --names             tool-members: also list the missing member names (for local use only).
   --replace           sdk install: replace parts already in the SDK home.
   --dry-run           update install: do everything but run the installer.
   --scope <scope>     update install: user or machine, when it cannot be told from the folder
@@ -126,6 +132,8 @@ pub enum Command {
     SdkInstall(InstallArgs),
     /// `coverage`.
     Coverage(CoverageArgs),
+    /// `tool-members`.
+    ToolMembers(ToolMembersArgs),
     /// `update check` and `update install`.
     Update(UpdateArgs),
     /// `serve`.
@@ -293,6 +301,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             None => return Err(usage("missing sdk command: status or install")),
         },
         "coverage" => "coverage",
+        "tool-members" => "tool-members",
         "update" => match args.next().as_deref().and_then(OsStr::to_str) {
             Some("check") => "update check",
             Some("install") => "update install",
@@ -308,6 +317,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
     let mut install = InstallArgs::default();
     let mut out = None;
     let (mut dry_run, mut scope) = (false, None);
+    let mut names = false;
     while let Some(next) = options.next() {
         let (name, inline) = match next? {
             Arg::Positional(value) if command == "install" => {
@@ -328,7 +338,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         }
         match (command, name.as_str()) {
             (_, "-h" | "--help") => return Ok(Command::Help),
-            ("build" | "stats" | "serve" | "coverage", "--index") => {
+            ("build" | "stats" | "serve" | "coverage" | "tool-members", "--index") => {
                 set_once(&mut build.index, &name, options.value(&name, inline)?)?;
             }
             ("build" | "status" | "install", "--install") => {
@@ -340,7 +350,10 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             ("build", "--idl") => set_once(&mut build.idl, &name, options.value(&name, inline)?)?,
             ("build", "--quiet" | "-q") => set_flag(&mut build.quiet, &name)?,
             ("install", "--replace") => set_flag(&mut install.replace, &name)?,
-            ("coverage", "--out") => set_once(&mut out, &name, options.value(&name, inline)?)?,
+            ("coverage" | "tool-members", "--out") => {
+                set_once(&mut out, &name, options.value(&name, inline)?)?;
+            }
+            ("tool-members", "--names") => set_flag(&mut names, &name)?,
             ("update install", "--dry-run") => set_flag(&mut dry_run, &name)?,
             ("update install", "--scope") => {
                 set_once(&mut scope, &name, options.value(&name, inline)?)?;
@@ -357,6 +370,9 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
         }
         "stats" => Ok(Command::Stats { index: build.index }),
         "coverage" => Ok(Command::Coverage(CoverageArgs { index: build.index, out })),
+        "tool-members" => {
+            Ok(Command::ToolMembers(ToolMembersArgs { index: build.index, out, names }))
+        }
         "update check" => Ok(Command::Update(UpdateArgs::check())),
         "update install" => {
             let scope = scope.as_deref().map(|s| s.to_string_lossy().into_owned());
@@ -418,6 +434,7 @@ pub fn run_with<O: Write, E: Write>(
         }
         Command::SdkInstall(args) => run_sdk_install(&args, env, console, hooks.writable),
         Command::Coverage(args) => coverage::run(&args, env, console),
+        Command::ToolMembers(args) => tool_members::run(&args, env, console),
         Command::Update(args) => update::run(&args, env, console),
         Command::Serve { index } => run_serve(index, env, console),
     };

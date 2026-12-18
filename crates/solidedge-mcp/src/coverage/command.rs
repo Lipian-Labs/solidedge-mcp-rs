@@ -28,7 +28,7 @@ fn fail<O: Write, E: Write>(console: &mut Console<O, E>, message: &str) -> u8 {
 }
 
 /// The index `--index`, `SE_MCP_INDEX` or the default names, opened; a message on failure.
-fn open_index(flag: Option<&Path>, env: &dyn Env) -> Result<Index, String> {
+pub(crate) fn open_index(flag: Option<&Path>, env: &dyn Env) -> Result<Index, String> {
     let (path, origin) = paths::index_path(flag, env).map_err(|e| e.to_string())?;
     Index::open(&path).map_err(|err| match err {
         DbError::Missing { .. } => format!(
