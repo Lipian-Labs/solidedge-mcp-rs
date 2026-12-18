@@ -15,6 +15,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use solidedge_mcp::backend::modeling::VolumeAccuracy;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
     DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef, Element, ExtrudeSpec,
@@ -187,11 +188,13 @@ mod support {
                 after: Some(1),
                 feature: Some(info),
                 volume: Some(SWEPT),
+                volume_accuracy: VolumeAccuracy::Accurate,
                 shells: Some(1),
             };
             Ok(SweepDone {
                 plane_name: Some("Top".to_owned()),
                 volume_before: None,
+                before_accuracy: VolumeAccuracy::Accurate,
                 had_body: false,
                 tangents_refused: Vec::new(),
                 feature,

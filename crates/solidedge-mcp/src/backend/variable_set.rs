@@ -21,7 +21,9 @@
 
 use super::constraints::{ConstraintPlan, Dimension, Ref, VALUE_TOLERANCE};
 use super::formula::{self, FormulaRefusal};
-use super::modeling::{DocId, Element, MAX_COORDINATE_M, MAX_ELEMENTS, SketchSpec, Units};
+use super::modeling::{
+    DocId, Element, MAX_COORDINATE_M, MAX_ELEMENTS, SketchSpec, Units, VolumeAccuracy,
+};
 
 /// The most entries of the variable table read for the loop check.
 pub const MAX_SCAN: usize = 1000;
@@ -266,6 +268,8 @@ pub struct SetResult {
     pub volume_before: Option<f64>,
     /// And after.
     pub volume_after: Option<f64>,
+    /// How the two volumes were read: approximate when either was.
+    pub volume_accuracy: VolumeAccuracy,
     /// The names of the features whose status is failed.
     pub failed: Vec<String>,
     /// Whether the feature list was read.

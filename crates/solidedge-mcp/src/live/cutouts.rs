@@ -16,7 +16,8 @@ use super::modeling::{
 };
 use crate::backend::FeatureStatus;
 use crate::backend::modeling::{
-    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Registered, Side, angle, length,
+    CutCheck, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Registered, Side, angle,
+    length,
 };
 
 /// Refusals of `se_cut_extrude`'s extent.
@@ -124,52 +125,63 @@ pub fn cut_revolve_dry_run(spec: &CutRevolveSpec, angle_deg: f64) -> String {
     ))
 }
 
-/// `se_cut_extrude` / `se_cut_revolve`'s text: the feature as the protrusions report it, the
-/// volume before and the volume removed. An error when the feature is not OK or no new entry
-/// appeared (as for a protrusion), or when the volume did not go down or could not be read.
-///
-/// # Errors
-///
-/// The text of an error result.
-pub fn cut_text(what: &str, document: DocId, done: &CutDone) -> Result<String, String> {
-    let (mut out, mut ok) = match feature_text(what, document, &done.feature) {
-        Ok(text) => (text, true),
-        Err(text) => (text, false),
-    };
-    if let Some(v) = done.volume_before {
-        let _ = writeln!(
-            out,
-            "Body volume before the cut: {v:.6e} m^3 ({:.6} in^3).",
-            v * CUBIC_INCHES_PER_M3
-        );
-    }
-    let removed = done.removed_material();
-    match (done.removed(), removed) {
-        (Some(r), Some(true)) => {
-            let _ =
-                writeln!(out, "Volume removed: {r:.6e} m^3 ({:.6} in^3).", r * CUBIC_INCHES_PER_M3);
+/// The line of what the cut removed. Whether its removal stands (`ok`) and whether it missed
+/// on volume.
+fn removal_line(out: &mut String, done: &CutDone) -> (bool, bool) {
+    match done.check() {
+        CutCheck::Removed(r) => {
+            let (inches, note) = (r * CUBIC_INCHES_PER_M3, done.accuracy().note());
+            let _ = writeln!(out, "Volume removed: {r:.6e} m^3 ({inches:.6} in^3){note}.");
+            (true, false)
         }
-        (_, Some(false)) => {
-            ok = false;
+        CutCheck::TooSmallToSee => {
+            out.push_str(
+                "Volume removed: too small to see in the approximate volume; the feature's status \
+                 is OK, so the cut is not taken as a miss. Look at it with se_view.\n",
+            );
+            (true, false)
+        }
+        CutCheck::Missed => {
             out.push_str("Volume removed: none; the body's volume did not go down.\n");
+            (false, true)
         }
-        _ => {
-            ok = false;
+        CutCheck::Unknown => {
             out.push_str(
                 "Volume removed: unknown (a volume could not be read), so the cut is not \
                  confirmed. The cutout was added; check it with se_features and se_view before \
                  cutting again.\n",
             );
+            (false, false)
         }
     }
+}
+
+/// `se_cut_extrude` / `se_cut_revolve`'s text: the feature as the protrusions report it, the
+/// volume before and the volume removed. An error when the feature is not OK or no new entry
+/// appeared (as for a protrusion), or when the volume did not go down or could not be read. A
+/// volume read approximately that did not go down is no error when the feature is OK.
+///
+/// # Errors
+///
+/// The text of an error result.
+pub fn cut_text(what: &str, document: DocId, done: &CutDone) -> Result<String, String> {
+    let (mut out, feature_ok) = match feature_text(what, document, &done.feature) {
+        Ok(text) => (text, true),
+        Err(text) => (text, false),
+    };
+    if let Some(v) = done.volume_before {
+        let (inches, note) = (v * CUBIC_INCHES_PER_M3, done.before_accuracy.note());
+        let _ = writeln!(out, "Body volume before the cut: {v:.6e} m^3 ({inches:.6} in^3){note}.");
+    }
+    let (removal_ok, missed) = removal_line(&mut out, done);
     let status = done.feature.feature.as_ref().and_then(|f| f.status);
-    if removed == Some(false) || status == Some(FeatureStatus::Failed) {
+    if missed || status == Some(FeatureStatus::Failed) {
         out.push_str(
             "The cut missed the body or went the wrong way. The cutout is still in the feature \
              list (nothing was deleted); try the other `side`, or check where the sketch lies.\n",
         );
     }
-    if ok { Ok(out) } else { Err(out) }
+    if feature_ok && removal_ok { Ok(out) } else { Err(out) }
 }
 
 #[cfg(test)]

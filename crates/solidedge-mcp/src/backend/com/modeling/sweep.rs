@@ -30,10 +30,11 @@
 use se_com::automation::{Handle, Value};
 
 use super::added::{after_add, sent};
-use super::feature::{Part, body_facts, finish, open_part};
+use super::feature::{Part, finish, open_part};
 use super::hole::hide;
 use super::registry::Registry;
 use super::sketch::{Collections, Opened, open_profile};
+use super::volume::{VolumeRead, body_facts};
 use super::{call_object, get_object, integer, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::properties::{count, item};
@@ -81,7 +82,10 @@ pub(in crate::backend::com) fn sweep<A: Automation>(
     let entry = registry.sketch(spec.section, spec.document)?;
     let (part, existing) = open_part(reader, doc)?;
     let had_body = existing > 0;
-    let volume_before = if had_body { body_facts(reader, part.models)?.0 } else { None };
+    let mut before = VolumeRead::default();
+    if had_body {
+        before = body_facts(reader, part.models)?.volume;
+    }
     let path = draw_path(reader, doc, spec)?;
     let added = match add(reader, &part, had_body, (path.profile, entry.profile)) {
         Ok(added) => added,
@@ -96,7 +100,14 @@ pub(in crate::backend::com) fn sweep<A: Automation>(
     reader.release(path.set);
     let feature = finish(reader, part, entry.profile, added.method)?;
     let Path { plane_name, tangents_refused, .. } = path;
-    Ok(SweepDone { plane_name, volume_before, had_body, tangents_refused, feature })
+    Ok(SweepDone {
+        plane_name,
+        volume_before: before.volume,
+        before_accuracy: before.accuracy,
+        had_body,
+        tangents_refused,
+        feature,
+    })
 }
 
 /// A new profile on the path's plane with its elements drawn, its joints tied, and ended as

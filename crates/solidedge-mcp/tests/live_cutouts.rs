@@ -15,6 +15,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
+use solidedge_mcp::backend::modeling::VolumeAccuracy;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtent, CutExtrudeSpec,
     CutRevolveSpec, DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef,
@@ -85,9 +86,11 @@ mod support {
                 after: Some(3),
                 feature: Some(feature),
                 volume,
+                volume_accuracy: VolumeAccuracy::Accurate,
                 shells: Some(1),
             };
-            Ok(CutDone { volume_before: Some(BEFORE), feature: done })
+            let before_accuracy = VolumeAccuracy::Accurate;
+            Ok(CutDone { volume_before: Some(BEFORE), before_accuracy, feature: done })
         }
     }
 

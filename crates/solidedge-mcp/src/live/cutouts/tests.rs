@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::backend::features::FeatureInfo;
-use crate::backend::modeling::{FeatureDone, SketchId};
+use crate::backend::modeling::{FeatureDone, SketchId, VolumeAccuracy};
 use crate::backend::{ModelingMode, Text};
 
 fn reg() -> Registered {
@@ -38,15 +38,25 @@ fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {
     };
     CutDone {
         volume_before: Some(before),
+        before_accuracy: VolumeAccuracy::Accurate,
         feature: FeatureDone {
             method: "ExtrudedCutouts.AddFinite",
             before: Some(2),
             after: Some(3),
             feature: Some(feature),
             volume: Some(after),
+            volume_accuracy: VolumeAccuracy::Accurate,
             shells: Some(1),
         },
     }
+}
+
+/// [`done`] with both volumes read approximately.
+fn approximate(status: FeatureStatus, before: f64, after: f64) -> CutDone {
+    let mut cut = done(status, before, after);
+    cut.before_accuracy = VolumeAccuracy::Approximate;
+    cut.feature.volume_accuracy = VolumeAccuracy::Approximate;
+    cut
 }
 
 #[test]
@@ -117,6 +127,31 @@ fn a_cut_reports_the_volume_removed() {
     assert!(text.contains("Body volume before the cut: 2.000000e-5 m^3"), "{text}");
     assert!(text.contains("Volume removed: 5.000000e-6 m^3 (0.305119 in^3)."), "{text}");
     assert!(!text.contains("missed"), "{text}");
+    assert!(!text.contains("approximate"), "{text}");
+}
+
+#[test]
+fn an_approximate_volume_says_so_after_each_volume() {
+    let cut = approximate(FeatureStatus::Ok, 2.0e-5, 1.5e-5);
+    let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();
+    for said in [
+        "Body volume: 1.500000e-5 m^3 (0.915356 in^3) (approximate).",
+        "Body volume before the cut: 2.000000e-5 m^3 (1.220475 in^3) (approximate).",
+        "Volume removed: 5.000000e-6 m^3 (0.305119 in^3) (approximate).",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+}
+
+#[test]
+fn an_ok_cut_is_no_miss_on_an_approximate_volume_alone() {
+    let cut = approximate(FeatureStatus::Ok, 2.0e-5, 2.0e-5);
+    let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();
+    assert!(text.contains("Volume removed: too small to see in the approximate volume"), "{text}");
+    assert!(!text.contains("missed"), "{text}");
+    let failed = approximate(FeatureStatus::Failed, 2.0e-5, 2.0e-5);
+    let err = cut_text("Extruded cutout", DocId(1), &failed).unwrap_err();
+    assert!(err.contains("did not go down") && err.contains("try the other `side`"), "{err}");
 }
 
 #[test]

@@ -555,7 +555,8 @@ pub fn feature_text(what: &str, document: DocId, done: &FeatureDone) -> Result<S
         out.push_str("No new entry appeared in the feature list.\n");
     }
     if let Some(v) = done.volume {
-        let _ = writeln!(out, "Body volume: {v:.6e} m^3 ({:.6} in^3).", v * CUBIC_INCHES_PER_M3);
+        let (inches, note) = (v * CUBIC_INCHES_PER_M3, done.volume_accuracy.note());
+        let _ = writeln!(out, "Body volume: {v:.6e} m^3 ({inches:.6} in^3){note}.");
     }
     if let Some(n) = done.shells {
         let _ = writeln!(

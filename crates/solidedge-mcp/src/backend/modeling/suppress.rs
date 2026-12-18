@@ -14,7 +14,7 @@
 //! take the value and silently remove the formula. Before a formula is sent, the table's names
 //! and formulas are read and a loop is refused with its path, as `se_variable_set` does.
 
-use super::DocId;
+use super::{DocId, VolumeAccuracy};
 use crate::backend::features::FeatureStatus;
 use crate::backend::formula::{self, FormulaRefusal};
 use crate::backend::variable_set::{EntryState, Scan};
@@ -174,6 +174,8 @@ pub struct SuppressResult {
     pub volume_before: Option<f64>,
     /// And after.
     pub volume_after: Option<f64>,
+    /// How the two volumes were read: approximate when either was.
+    pub volume_accuracy: VolumeAccuracy,
     /// The features that are now neither OK nor suppressed.
     pub troubled: Vec<Troubled>,
     /// Whether the feature list was read.

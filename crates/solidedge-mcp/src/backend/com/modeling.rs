@@ -40,8 +40,9 @@
 //!   `Delete()` for one that cannot drive. `ProfileSet.IsUnderDefined` (read-only).
 //! - After a change: `Profile.Visible` put to false on the profile a feature used, and the
 //!   window is framed (see [`view`](super::view)).
-//! - Re-read: the feature list members `se_features` reads, and `Model.Body` -> `Body.Volume`
-//!   (cubic metres) and `Body.Shells` -> `Shells.Count` (read-only properties).
+//! - Re-read: the feature list members `se_features` reads, and the body's volume (cubic
+//!   metres, computed through `Model.ComputePhysicalPropertiesWithSpecifiedDensity`, else
+//!   `Body.Volume`) and `Body.Shells` -> `Shells.Count`: the members listed in `volume`.
 //! - Cutouts: the members listed in `cutout`.
 //! - Holes (`se_hole`): the members listed in `hole`.
 //! - Suppression (`se_feature_suppress`): the members listed in `suppress`.
@@ -51,9 +52,10 @@
 //!
 //! This file holds [`run`], [`part_new`] and the small helpers the others share; the registry
 //! is in `registry`, sketches in `sketch`, their relations and dimensions in `constrain`, and
-//! the features in `feature` and `cutout`; `se_variable_set` is in `variable`, and naming a
-//! dimension in `naming`. `added` holds what an error says once a feature may be in the model,
-//! `unfinished` the clean-up of a failed sketch and `closed` the documents closed by hand.
+//! the features in `feature` and `cutout`, the body's volume in `volume`; `se_variable_set` is
+//! in `variable`, and naming a dimension in `naming`. `added` holds what an error says once a
+//! feature may be in the model, `unfinished` the clean-up of a failed sketch and `closed` the
+//! documents closed by hand.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -233,6 +235,7 @@ mod suppress;
 mod sweep;
 mod unfinished;
 mod variable;
+mod volume;
 
 #[cfg(test)]
 pub(super) mod tests;

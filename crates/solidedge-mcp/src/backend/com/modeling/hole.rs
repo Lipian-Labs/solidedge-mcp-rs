@@ -32,14 +32,15 @@ use se_com::automation::{Handle, Target, Value};
 
 use self::data::hole_data;
 use self::locate::locate;
-use super::feature::{Part, body_facts, open_part};
+use super::feature::{Part, open_part};
 use super::registry::Registry;
+use super::volume::{VolumeRead, body_facts};
 use super::{call_object, get_object, integer, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, view};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::{HoleDone, HoleExtent, HoleMade, HoleSpec, Located, in_units};
-use crate::backend::modeling::{DocId, Needs, PROFILE_CLOSED, Point};
+use crate::backend::modeling::{DocId, Needs, PROFILE_CLOSED, Point, VolumeAccuracy};
 
 /// The objects every hole of one call needs, and what was asked.
 struct Site<'a> {
@@ -74,8 +75,8 @@ impl Site<'_> {
 
 /// What became of one centre.
 enum Placed {
-    /// A hole, and the body's shell count after it.
-    Made(Box<HoleMade>, Option<usize>),
+    /// A hole, and the body's shell count and how its volume was read after it.
+    Made(Box<HoleMade>, Option<usize>, VolumeAccuracy),
     /// A failed feature, deleted again; with what could not be deleted, if anything.
     Failed(Option<String>),
 }
@@ -89,20 +90,22 @@ pub(in crate::backend::com) fn hole<A: Automation>(
 ) -> Result<HoleDone, BackendError> {
     let doc = registry.doc(spec.document, Needs::Part)?;
     let (part, existing) = open_part(reader, doc)?;
-    // No body to put a hole in yet: refused before anything changes.
-    let volume_before = if existing == 0 { None } else { body_facts(reader, part.models)?.0 };
-    if existing == 0 || volume_before.is_some_and(|v| v <= 0.0) {
-        reader.release(part.models);
-        return Err(no_body(spec.document));
-    }
+    let before = volume_before(reader, (&part, existing), spec.document)?;
     let site = open_site(reader, &part, spec)?;
     let plane_name = site.plane_name.clone();
-    let mut done = HoleDone { plane_name, volume_before, holes: Vec::new(), shells: None };
+    let mut done = HoleDone {
+        plane_name,
+        volume_before: before.volume,
+        volume_accuracy: before.accuracy,
+        holes: Vec::new(),
+        shells: None,
+    };
     for (index, centre) in spec.centres.iter().enumerate() {
         let placed = place(reader, &site, *centre).map_err(|e| noting_added(e, &done.holes))?;
         match placed {
-            Placed::Made(made, shells) => {
+            Placed::Made(made, shells, accuracy) => {
                 done.shells = shells;
+                done.volume_accuracy = done.volume_accuracy.with(accuracy);
                 done.holes.push(*made);
             }
             Placed::Failed(kept) => {
@@ -115,6 +118,24 @@ pub(in crate::backend::com) fn hole<A: Automation>(
     site.release(reader);
     view::frame(reader, doc)?;
     Ok(done)
+}
+
+/// The body's volume before the first hole. A part with no body to put a hole in yet (no
+/// model, or a volume of zero) is refused before anything changes.
+fn volume_before<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    (part, existing): (&Part, i64),
+    document: DocId,
+) -> Result<VolumeRead, BackendError> {
+    let before = match existing {
+        0 => VolumeRead::default(),
+        _ => body_facts(reader, part.models)?.volume,
+    };
+    if existing == 0 || before.volume.is_some_and(|v| v <= 0.0) {
+        reader.release(part.models);
+        return Err(no_body(document));
+    }
+    Ok(before)
 }
 
 /// Get the plane, the first model's holes, the hole data collection and the profile sets.
@@ -192,9 +213,10 @@ fn on_profile<A: Automation>(
     reader.release(feature);
     hide(reader, profile)?;
     reader.release(profile);
-    let (volume_after, shells) = body_facts(reader, site.models)?;
+    let after = body_facts(reader, site.models)?;
+    let volume_after = after.volume.volume;
     let made = HoleMade { centre, name, status, x, y, depth, volume_after };
-    Ok(Placed::Made(Box::new(made), shells))
+    Ok(Placed::Made(Box::new(made), after.shells, after.volume.accuracy))
 }
 
 /// A profile on the site's plane with one centre, located from the base axes and ended.

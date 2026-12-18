@@ -25,7 +25,7 @@ use super::geometry::{End, check_sizes, find, meeting_ends, open_ends, union};
 use super::hole::in_units;
 use super::{
     DocId, Element, FeatureDone, Joint, KEY_ARC_START, KEY_LINE_START, MAX_ELEMENTS, Point,
-    SketchId, Units,
+    SketchId, Units, VolumeAccuracy,
 };
 use crate::backend::constraints::ANGLE_TOLERANCE;
 
@@ -352,6 +352,8 @@ pub struct SweepDone {
     /// The body's volume before the sweep, in cubic metres; `None` when the part had no body
     /// or the volume was not answered.
     pub volume_before: Option<f64>,
+    /// How `volume_before` was read.
+    pub before_accuracy: VolumeAccuracy,
     /// Whether the part had a body before; the sweep is united with it.
     pub had_body: bool,
     /// The tangent relations Solid Edge refused, each with its reason. The ends are tied all
@@ -376,6 +378,13 @@ impl SweepDone {
     pub fn added_material(&self) -> Option<bool> {
         let before = if self.had_body { self.volume_before? } else { 0.0 };
         Some(self.gain()? > before.abs() * SWEEP_VOLUME_TOLERANCE)
+    }
+
+    /// How the volumes behind [`SweepDone::gain`] were read: approximate when either was.
+    #[must_use]
+    pub fn accuracy(&self) -> VolumeAccuracy {
+        let after = self.feature.volume_accuracy;
+        if self.had_body { self.before_accuracy.with(after) } else { after }
     }
 }
 

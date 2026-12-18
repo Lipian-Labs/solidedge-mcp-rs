@@ -4,9 +4,12 @@
 //! A cutout that misses the body, or goes away from it, raises no error in Solid Edge: the
 //! feature is added with a failed status and the volume stays the same (measured on Solid Edge
 //! 2026). So the body's volume is read before and after, and a cut that did not lower it by more
-//! than [`CUT_VOLUME_TOLERANCE`] of the volume is reported as a miss.
+//! than [`CUT_VOLUME_TOLERANCE`] of the volume is reported as a miss ([`CutDone::check`]). An
+//! approximate volume (issue 63) is too coarse to tell a small cut from none, so with one a cut
+//! whose feature status is OK is not reported as a miss on its volume alone.
 
-use super::{DocId, FeatureDone, RevolveSpec, Side, SketchId};
+use super::{DocId, FeatureDone, RevolveSpec, Side, SketchId, VolumeAccuracy};
+use crate::backend::features::FeatureStatus;
 
 /// The share of the body's volume a cut must remove to count as removing material: far above
 /// the rounding of a recomputed volume, far below any real cut.
@@ -61,11 +64,27 @@ impl CutExtrudeSpec {
 /// A revolved cutout to create: the same arguments as a revolved protrusion.
 pub type CutRevolveSpec = RevolveSpec;
 
+/// What the volumes say about a cut ([`CutDone::check`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CutCheck {
+    /// It removed this volume, in cubic metres.
+    Removed(f64),
+    /// The volume did not go down, but it was read approximately and the feature's status is
+    /// OK: not taken as a miss.
+    TooSmallToSee,
+    /// The volume did not go down: the cut missed.
+    Missed,
+    /// A volume could not be read.
+    Unknown,
+}
+
 /// A cutout `se_cut_extrude` or `se_cut_revolve` created, with the volume before it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CutDone {
     /// The body's volume before the cut, in cubic metres.
     pub volume_before: Option<f64>,
+    /// How `volume_before` was read.
+    pub before_accuracy: VolumeAccuracy,
     /// The feature and the body after the cut.
     pub feature: FeatureDone,
 }
@@ -84,11 +103,34 @@ impl CutDone {
         let before = self.volume_before?;
         Some(self.removed()? > before.abs() * CUT_VOLUME_TOLERANCE)
     }
+
+    /// How the volumes were read: approximate when either was.
+    #[must_use]
+    pub fn accuracy(&self) -> VolumeAccuracy {
+        self.before_accuracy.with(self.feature.volume_accuracy)
+    }
+
+    /// What the volumes say: a cut that did not remove material ([`CutDone::removed_material`])
+    /// is a miss, unless the volumes were read approximately and the feature's status is OK.
+    #[must_use]
+    pub fn check(&self) -> CutCheck {
+        let status = self.feature.feature.as_ref().and_then(|f| f.status);
+        let coarse = self.accuracy() == VolumeAccuracy::Approximate;
+        match (self.removed(), self.removed_material()) {
+            (Some(removed), Some(true)) => CutCheck::Removed(removed),
+            (_, Some(false)) if coarse && status == Some(FeatureStatus::Ok) => {
+                CutCheck::TooSmallToSee
+            }
+            (_, Some(false)) => CutCheck::Missed,
+            _ => CutCheck::Unknown,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::features::FeatureInfo;
 
     fn done(before: Option<f64>, after: Option<f64>) -> CutDone {
         let feature = FeatureDone {
@@ -97,9 +139,22 @@ mod tests {
             after: Some(2),
             feature: None,
             volume: after,
+            volume_accuracy: VolumeAccuracy::Accurate,
             shells: Some(1),
         };
-        CutDone { volume_before: before, feature }
+        CutDone { volume_before: before, before_accuracy: VolumeAccuracy::Accurate, feature }
+    }
+
+    /// A cut that left the volume as it was, read as `(before, after)`, with the feature's
+    /// `status`.
+    fn unchanged(
+        accuracy: (VolumeAccuracy, VolumeAccuracy),
+        status: Option<FeatureStatus>,
+    ) -> CutDone {
+        let mut cut = done(Some(1.0e-4), Some(1.0e-4));
+        (cut.before_accuracy, cut.feature.volume_accuracy) = accuracy;
+        cut.feature.feature = Some(FeatureInfo { read: true, status, ..FeatureInfo::default() });
+        cut
     }
 
     #[test]
@@ -125,5 +180,30 @@ mod tests {
         assert_eq!(done(Some(1.0e-4), Some(1.1e-4)).removed_material(), Some(false));
         assert_eq!(done(None, Some(1.0e-4)).removed_material(), None);
         assert_eq!(done(Some(1.0e-4), None).removed(), None);
+    }
+
+    #[test]
+    fn an_accurate_reading_keeps_the_rule_of_the_tolerance() {
+        let cut = done(Some(1.0e-4), Some(0.9e-4));
+        assert!(matches!(cut.check(), CutCheck::Removed(r) if (r - 0.1e-4).abs() < 1e-15));
+        let accurate = (VolumeAccuracy::Accurate, VolumeAccuracy::Accurate);
+        let ok = unchanged(accurate, Some(FeatureStatus::Ok));
+        assert_eq!((ok.accuracy(), ok.check()), (VolumeAccuracy::Accurate, CutCheck::Missed));
+        assert_eq!(done(None, Some(1.0e-4)).check(), CutCheck::Unknown);
+    }
+
+    #[test]
+    fn an_approximate_reading_alone_does_not_make_an_ok_cut_a_miss() {
+        use VolumeAccuracy::{Accurate, Approximate};
+        for accuracy in [(Approximate, Accurate), (Accurate, Approximate)] {
+            let ok = unchanged(accuracy, Some(FeatureStatus::Ok));
+            assert_eq!((ok.accuracy(), ok.check()), (Approximate, CutCheck::TooSmallToSee));
+        }
+        let approximate = (Approximate, Approximate);
+        assert_eq!(unchanged(approximate, Some(FeatureStatus::Failed)).check(), CutCheck::Missed);
+        assert_eq!(unchanged(approximate, None).check(), CutCheck::Missed);
+        let mut unread = unchanged(approximate, Some(FeatureStatus::Ok));
+        unread.volume_before = None;
+        assert_eq!(unread.check(), CutCheck::Unknown);
     }
 }

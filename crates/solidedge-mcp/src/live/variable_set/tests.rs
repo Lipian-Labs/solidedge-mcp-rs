@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::backend::formula::FormulaRefusal;
-use crate::backend::modeling::DocId;
+use crate::backend::modeling::{DocId, VolumeAccuracy};
 use crate::backend::variable_set::Scan;
 
 fn reg() -> Registered {
@@ -114,7 +114,17 @@ fn an_edit_lists_the_new_values_what_follows_and_the_volumes() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(!text.contains("partial"), "{text}");
+    assert!(!text.contains("partial") && !text.contains("approximate"), "{text}");
+    let coarse = SetResult {
+        volume_before: None,
+        volume_after: Some(2.0e-5),
+        volume_accuracy: VolumeAccuracy::Approximate,
+        ..SetResult::default()
+    };
+    let change = Change::Value { value: 3.0, units: ValueUnits::Inch };
+    let text = set_text(&spec(change), &done(SetAction::Edited, Ok(coarse))).unwrap();
+    let said = "Body volume after: 2.000000e-5 m^3 (1.220475 in^3) (approximate).\n";
+    assert!(text.contains(said), "{text}");
 }
 
 #[test]

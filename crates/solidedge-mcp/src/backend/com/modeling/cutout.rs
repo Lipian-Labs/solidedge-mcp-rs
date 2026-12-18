@@ -13,8 +13,9 @@
 
 use se_com::automation::{Handle, Value};
 
-use super::feature::{ModelCall, PROFILE_SIDE, add_to_model, body_facts, finish, open_part};
+use super::feature::{ModelCall, PROFILE_SIDE, add_to_model, finish, open_part};
 use super::registry::Registry;
+use super::volume::body_facts;
 use crate::backend::BackendError;
 use crate::backend::com::{Automation, Reader};
 use crate::backend::modeling::{CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Needs};
@@ -87,14 +88,14 @@ fn cut<A: Automation>(
         reader.release(part.models);
         return Err(no_body(document));
     }
-    let (volume_before, _) = body_facts(reader, part.models)?;
-    if volume_before.is_some_and(|v| v <= 0.0) {
+    let before = body_facts(reader, part.models)?.volume;
+    if before.volume.is_some_and(|v| v <= 0.0) {
         reader.release(part.models);
         return Err(no_body(document));
     }
     add_to_model(reader, part.models, call)?;
     let feature = finish(reader, part, profile, call.method)?;
-    Ok(CutDone { volume_before, feature })
+    Ok(CutDone { volume_before: before.volume, before_accuracy: before.accuracy, feature })
 }
 
 fn no_body(document: DocId) -> BackendError {

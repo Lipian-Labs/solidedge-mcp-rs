@@ -270,7 +270,8 @@ fn result_text(spec: &VariableSetSpec, done: &VariableSetDone, result: &SetResul
     if result.more_dependents > 0 {
         let _ = writeln!(out, "... and {} more not listed.", result.more_dependents);
     }
-    let volume = |v: f64| format!("{v:.6e} m^3 ({:.6} in^3)", v * CUBIC_INCHES_PER_M3);
+    let note = result.volume_accuracy.note();
+    let volume = |v: f64| format!("{v:.6e} m^3 ({:.6} in^3){note}", v * CUBIC_INCHES_PER_M3);
     match (result.volume_before, result.volume_after) {
         (Some(b), Some(a)) => {
             let _ = writeln!(out, "Body volume: {} before, {} after.", volume(b), volume(a));

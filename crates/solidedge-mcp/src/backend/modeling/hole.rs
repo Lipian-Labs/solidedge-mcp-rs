@@ -15,7 +15,7 @@
 use std::f64::consts::PI;
 
 use super::geometry::check_point;
-use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
+use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units, VolumeAccuracy};
 use crate::backend::features::FeatureStatus;
 
 /// The most centres one call takes.
@@ -406,6 +406,8 @@ pub struct HoleDone {
     pub plane_name: Option<String>,
     /// The body's volume before the first hole, in cubic metres.
     pub volume_before: Option<f64>,
+    /// How the volumes of this call were read: approximate when any was.
+    pub volume_accuracy: VolumeAccuracy,
     /// The holes added, in the order of the centres.
     pub holes: Vec<HoleMade>,
     /// The number of shells of the body after the last hole: 1 for one connected solid.

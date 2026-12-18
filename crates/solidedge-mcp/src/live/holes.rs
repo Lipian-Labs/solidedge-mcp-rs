@@ -335,7 +335,8 @@ impl Report<'_> {
             );
             return false;
         }
-        let _ = writeln!(out, "   Volume removed: {}.", volume_words(removed));
+        let note = self.done.volume_accuracy.note();
+        let _ = writeln!(out, "   Volume removed: {}{note}.", volume_words(removed));
         if let Some(calculated) = self.spec.shape.volume()
             && falls_short(removed, calculated)
         {
@@ -349,14 +350,15 @@ impl Report<'_> {
 
     /// The lines about the whole body: its volume before and after, and its shells.
     fn body(&self, out: &mut String) {
+        let note = self.done.volume_accuracy.note();
         let volumes = [("before", self.done.volume_before), ("after", self.done.volume())];
         for (label, volume) in volumes {
             if let Some(v) = volume {
-                let _ = writeln!(out, "Body volume {label}: {}.", volume_words(v));
+                let _ = writeln!(out, "Body volume {label}: {}{note}.", volume_words(v));
             }
         }
         if let Some(removed) = self.done.removed() {
-            let _ = writeln!(out, "Volume removed in all: {}.", volume_words(removed));
+            let _ = writeln!(out, "Volume removed in all: {}{note}.", volume_words(removed));
         }
         if let Some(n) = self.done.shells {
             let _ = writeln!(

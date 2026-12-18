@@ -237,6 +237,7 @@ fn the_volume_removed_is_known_per_hole_and_in_all() {
     let done = HoleDone {
         plane_name: None,
         volume_before: Some(10.0e-6),
+        volume_accuracy: VolumeAccuracy::Accurate,
         holes: vec![made(Some(9.0e-6)), made(Some(7.5e-6))],
         shells: Some(1),
     };
@@ -252,6 +253,7 @@ fn a_volume_that_was_not_read_leaves_the_removal_unknown() {
     let done = HoleDone {
         plane_name: None,
         volume_before: None,
+        volume_accuracy: VolumeAccuracy::Accurate,
         holes: vec![made(Some(9.0e-6)), made(None), made(Some(7.0e-6))],
         shells: None,
     };

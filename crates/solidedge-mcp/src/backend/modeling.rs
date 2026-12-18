@@ -30,8 +30,11 @@ use self::geometry::{check_elements, check_point};
 use super::DocumentKind;
 use super::features::FeatureInfo;
 
-pub use self::cutout::{CUT_VOLUME_TOLERANCE, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec};
+pub use self::cutout::{
+    CUT_VOLUME_TOLERANCE, CutCheck, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec,
+};
 pub use self::leftover::Leftover;
+pub use self::volume::VolumeAccuracy;
 
 /// The most elements one sketch takes.
 pub const MAX_ELEMENTS: usize = 64;
@@ -448,6 +451,8 @@ pub struct FeatureDone {
     pub feature: Option<FeatureInfo>,
     /// The model body's volume afterwards, in cubic metres.
     pub volume: Option<f64>,
+    /// How `volume` was read.
+    pub volume_accuracy: VolumeAccuracy,
     /// The number of shells of the body afterwards: 1 for one connected solid.
     pub shells: Option<usize>,
 }
@@ -561,6 +566,7 @@ pub mod hole;
 mod leftover;
 pub mod suppress;
 pub mod sweep;
+mod volume;
 
 #[cfg(test)]
 mod tests;

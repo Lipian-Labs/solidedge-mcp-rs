@@ -30,6 +30,7 @@ mod suppress;
 mod sweep;
 mod unfinished;
 mod variable;
+mod volume;
 
 /// Metres per inch.
 const IN: f64 = 0.0254;

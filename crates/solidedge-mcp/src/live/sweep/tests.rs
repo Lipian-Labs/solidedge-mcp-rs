@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use super::*;
 use crate::backend::features::FeatureInfo;
-use crate::backend::modeling::FeatureDone;
+use crate::backend::modeling::{FeatureDone, VolumeAccuracy};
 use crate::backend::{FeatureStatus, ModelingMode, Text};
 
 /// The volume of the swept body in the scripted answers (cubic metres).
@@ -83,11 +83,13 @@ fn done(status: FeatureStatus, before: Option<f64>, after: Option<f64>) -> Sweep
         after: Some(2),
         feature: Some(info),
         volume: after,
+        volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),
     };
     SweepDone {
         plane_name: Some("Top".to_owned()),
         volume_before: before,
+        before_accuracy: VolumeAccuracy::Accurate,
         had_body: before.is_some(),
         tangents_refused: Vec::new(),
         feature,
@@ -197,6 +199,12 @@ fn a_sweep_onto_a_body_reports_the_volume_before_and_the_gain() {
     let text = text.unwrap();
     assert!(text.contains("Body volume before the sweep: 2.000000e-5 m^3"), "{text}");
     assert!(text.contains("Volume gained: 6.000000e-6 m^3"), "{text}");
+    assert!(!text.contains("approximate"), "{text}");
+    let mut coarse = done(FeatureStatus::Ok, Some(BEFORE), Some(BEFORE + SWEPT));
+    coarse.before_accuracy = VolumeAccuracy::Approximate;
+    let text = sweep_text(&spec, &coarse).unwrap();
+    assert!(text.contains("before the sweep: 2.000000e-5 m^3 (1.220475 in^3) (approximate)."));
+    assert!(text.contains("Volume gained: 6.000000e-6 m^3 (0.366142 in^3) (approximate)."));
 }
 
 #[test]

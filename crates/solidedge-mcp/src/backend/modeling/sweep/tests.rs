@@ -222,10 +222,19 @@ fn done(had_body: bool, before: Option<f64>, after: Option<f64>) -> SweepDone {
         after: Some(2),
         feature: None,
         volume: after,
+        volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),
     };
     let (plane_name, tangents_refused) = (None, Vec::new());
-    SweepDone { plane_name, volume_before: before, had_body, tangents_refused, feature }
+    let before_accuracy = VolumeAccuracy::Accurate;
+    SweepDone {
+        plane_name,
+        volume_before: before,
+        before_accuracy,
+        had_body,
+        tangents_refused,
+        feature,
+    }
 }
 
 #[test]

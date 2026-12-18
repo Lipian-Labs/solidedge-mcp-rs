@@ -55,6 +55,7 @@ impl StandIn {
                 mode: Some(ModelingMode::Ordered),
             }),
             volume: Some(1.196_093 * M3_PER_CUBIC_INCH),
+            volume_accuracy: solidedge_mcp::backend::modeling::VolumeAccuracy::Accurate,
             shells: Some(1),
         }
     }
