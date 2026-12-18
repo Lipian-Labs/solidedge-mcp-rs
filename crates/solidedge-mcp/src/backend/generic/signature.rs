@@ -20,7 +20,8 @@
 //! plain value, so it is classed and sent as the same type without the pointer. An input array
 //! of objects (`SAFEARRAY(IDispatch*)`, `SAFEARRAY(Interface*)*`) takes object handles, sent as
 //! a typed array of objects; the plan names its position ([`CallPlan::object_arrays`]) so an
-//! empty array is sent with that type too.
+//! empty array is sent with that type too. An input array of plain values is sent as a typed
+//! array of its declared element type, its items checked first ([`arrays`]).
 //!
 //! # Declared types
 //!
@@ -36,6 +37,7 @@ use std::collections::BTreeMap;
 
 use se_index::db::{MemberDetail, MemberKind, ParamInfo};
 
+use super::arrays;
 use super::byref::{self, CallPlan};
 use super::refusal::{FoundKind, GenericRefusal, MemberRef, ParamRef};
 use super::{CallKind, GenericArg, Scalar};
@@ -431,8 +433,14 @@ pub fn check(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<CallPlan
     for (position, (info, arg)) in detail.params.iter().zip(call.args).enumerate() {
         if byref::is_output(info) {
             plan.outputs.extend(byref::check_output(call, (position, info), arg)?);
-        } else if check_argument(call, (position, info), arg)? == Some(ParamClass::ObjectArray) {
-            plan.object_arrays.push(position);
+        } else {
+            match check_argument(call, (position, info), arg)? {
+                Some(ParamClass::ObjectArray) => plan.object_arrays.push(position),
+                Some(ParamClass::Array) => {
+                    plan.typed_arrays.extend(arrays::check_items(call, (position, info), arg)?);
+                }
+                _ => {}
+            }
         }
     }
     Ok(plan)

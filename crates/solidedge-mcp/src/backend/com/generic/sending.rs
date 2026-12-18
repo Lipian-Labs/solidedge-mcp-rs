@@ -6,7 +6,9 @@
 //! An input array of objects the plan names is sent as a typed array of objects
 //! ([`Value::ObjectArray`]), an empty one too (it arrives as a plain empty array). A start value
 //! of an `in out` array is an array of values for `se_com`, so an array of objects given there
-//! becomes an array of object values.
+//! becomes an array of object values. An input array of plain values the plan names is sent as
+//! a typed array of its element type ([`Value::TypedArray`]): Solid Edge refuses an array of
+//! `VARIANT`s there.
 
 use se_com::automation::{Argument, ByRef, ByRefKind, Value};
 
@@ -46,11 +48,25 @@ fn start_value(kind: ByRefKind, start: Option<Value>) -> Option<Value> {
     }
 }
 
-/// `values` with each input array of objects of `plan` sent as one.
+/// The value at `position` as `plan` sends it: an input array of objects as one, an input
+/// array of plain values as a typed array of its element type.
+fn shape(plan: &CallPlan, position: usize, value: Option<Value>) -> Option<Value> {
+    if plan.object_arrays.contains(&position) {
+        return object_array(value);
+    }
+    let typed = plan.typed_arrays.iter().find(|array| array.position == position);
+    match (typed, value) {
+        (Some(array), Some(Value::Array(items))) => {
+            Some(Value::TypedArray { element: array.element, items })
+        }
+        (_, value) => value,
+    }
+}
+
+/// `values` with each input array of `plan` sent as its type.
 fn shaped(values: Vec<Option<Value>>, plan: &CallPlan) -> Vec<Option<Value>> {
-    let at = |position: usize| plan.object_arrays.contains(&position);
     let each = values.into_iter().enumerate();
-    each.map(|(position, value)| if at(position) { object_array(value) } else { value }).collect()
+    each.map(|(position, value)| shape(plan, position, value)).collect()
 }
 
 impl Sending {

@@ -406,3 +406,4 @@ fn each_output_mistake_is_refused_with_its_own_sentence() {
 }
 
 mod inputs;
+mod typed_arrays;

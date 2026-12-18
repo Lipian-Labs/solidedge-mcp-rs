@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Input arrays of objects and inputs written with one pointer on the scripted double: what
-//! reaches it, and the handles in an array checked like single handle arguments. Every name is
-//! invented.
+//! Input arrays of objects, input arrays of plain values and inputs written with one pointer on
+//! the scripted double: what reaches it, and the handles in an array checked like single handle
+//! arguments. Every name is invented.
 
 use super::*;
+use crate::backend::generic::InputArray;
 
 /// The handle the fake minted `slot`-th.
 fn minted(slot: u32) -> Handle {
@@ -101,4 +102,31 @@ fn an_in_out_array_of_objects_starts_with_the_objects_given() {
     let start = Value::Array(vec![Value::Object(minted(1)), Value::Object(minted(2))]);
     let sent = fake.by_ref.lock().unwrap().clone();
     assert_eq!(sent, [vec![byref(ByRefElement::Object, true, Some(start))]]);
+}
+
+#[test]
+fn an_array_of_plain_values_the_plan_names_reaches_the_session_typed() {
+    let (fake, mut kept) = two_kept();
+    let element = ByRefElement::F64;
+    let planned = CallPlan {
+        typed_arrays: vec![InputArray { position: 0, element }],
+        ..CallPlan::default()
+    };
+    let numbers = GenericArg::Array(vec![Scalar::Int(1), Scalar::Number(2.5)]);
+    for args in [vec![numbers.clone()], vec![GenericArg::Array(Vec::new())]] {
+        let outcome = item(&fake, &mut kept, (args, &planned));
+        assert!(matches!(outcome, GenericOutcome::Answered(_)), "{outcome:?}");
+    }
+    // Without the plan naming it (an array of VARIANT), it stays an array of variants.
+    let outcome = item(&fake, &mut kept, (vec![numbers], &CallPlan::default()));
+    assert!(matches!(outcome, GenericOutcome::Answered(_)), "{outcome:?}");
+    let items = vec![Value::Int(1), Value::Float(2.5)];
+    assert_eq!(
+        *fake.plain.lock().unwrap(),
+        [
+            vec![Value::TypedArray { element, items: items.clone() }],
+            vec![Value::TypedArray { element, items: Vec::new() }],
+            vec![Value::Array(items)],
+        ]
+    );
 }

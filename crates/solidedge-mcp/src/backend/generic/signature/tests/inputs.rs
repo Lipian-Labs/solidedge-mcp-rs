@@ -120,13 +120,13 @@ fn fitting_arguments_pass_and_the_plan_names_the_arrays_of_objects() {
         ),
     ];
     for (args, object_arrays) in cases {
-        let expected = CallPlan { outputs: Vec::new(), object_arrays };
+        let expected = CallPlan { object_arrays, ..CallPlan::default() };
         assert_eq!(plan(CallKind::Call, &entry, &args), Ok(expected), "{args:?}");
     }
     // A get takes them too.
     let faces = vec![param("Faces", "SAFEARRAY(IDispatch*)", false)];
     let property = detail(MemberKind::Property, &["get"], faces);
-    let expected = CallPlan { outputs: Vec::new(), object_arrays: vec![0] };
+    let expected = CallPlan { object_arrays: vec![0], ..CallPlan::default() };
     assert_eq!(plan(CallKind::Get, &property, &[objects(&[1])]), Ok(expected));
 }
 

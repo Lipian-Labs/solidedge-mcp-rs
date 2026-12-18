@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `se_call` with an input array of objects and inputs written with one pointer, end to end
+//! `se_call` with input arrays of objects and of plain values, and inputs written with one
+//! pointer, end to end
 //! against the stand-in: what reaches the backend and the plan the check made, and each
 //! refusal with its hand-written text, after which nothing was sent. Every name is invented.
 
@@ -9,7 +10,7 @@ use rmcp::RoleClient;
 use rmcp::service::RunningService;
 use se_com::automation::{ByRefElement, ByRefKind};
 use serde_json::{Value, json};
-use solidedge_mcp::backend::generic::{CallPlan, GenericArg, OutputParam, Scalar};
+use solidedge_mcp::backend::generic::{CallPlan, GenericArg, InputArray, OutputParam, Scalar};
 use solidedge_mcp::mode::Mode;
 
 use super::stand_in::{DOCUMENT_HANDLE, DOCUMENTS_HANDLE, Script, StandIn, handle, object};
@@ -89,6 +90,30 @@ async fn an_in_out_array_of_objects_takes_handles_as_its_start() {
     let expected = CallPlan { outputs: vec![members], ..CallPlan::default() };
     assert_eq!(backend.plans(), [expected]);
     assert_eq!(backend.args(), [vec![GenericArg::ObjectArray(vec![handle(DOCUMENT_HANDLE)])]]);
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn arrays_of_plain_values_are_planned_typed_by_their_element() {
+    let (backend, client) = on_documents("inputs-typed").await;
+    let place = asked("Place", json!([[1, 2.5, 0], [0, 1], ["a", 1]]));
+    assert_eq!(
+        ok(&client, "se_call", place).await,
+        "Documents.Place (library DemoLib) on object obj-1-1-1-1:\nempty (no value)\n"
+    );
+    let typed_arrays = vec![
+        InputArray { position: 0, element: ByRefElement::F64 },
+        InputArray { position: 1, element: ByRefElement::I32 },
+    ];
+    // The array of VARIANT stays an array of variants.
+    assert_eq!(backend.plans(), [CallPlan { typed_arrays, ..CallPlan::default() }]);
+    let wrong = asked("Place", json!([[1, "x"], [0], []]));
+    assert_eq!(
+        err(&client, "se_call", wrong).await,
+        "Argument 1 (Point) of Documents.Place (library DemoLib) is declared SAFEARRAY(double)* \
+         and takes an array of numbers; an array holding a string was given."
+    );
+    assert_eq!(backend.sent(), ["Place"], "the wrong call sent nothing");
     client.cancel().await.unwrap();
 }
 

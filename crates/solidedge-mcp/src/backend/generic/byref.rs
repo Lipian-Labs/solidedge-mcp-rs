@@ -37,6 +37,7 @@
 use se_com::automation::{ByRefElement, ByRefKind};
 use se_index::db::{Direction, ParamInfo};
 
+use super::arrays::InputArray;
 use super::refusal::GenericRefusal;
 use super::signature::{
     MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref,
@@ -61,8 +62,8 @@ pub struct OutputParam {
     pub kind: ByRefKind,
 }
 
-/// How to send a checked call: its by-reference parameters and its input arrays of objects.
-/// The default has none.
+/// How to send a checked call: its by-reference parameters and its input arrays of objects
+/// and of plain values. The default has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallPlan {
     /// The `out` and `in out` parameters given an argument other than `{"missing": true}`, in
@@ -71,6 +72,8 @@ pub struct CallPlan {
     /// The 0-based positions of the input arrays of objects given an array, in parameter order:
     /// sent as a typed array of objects, an empty one included.
     pub object_arrays: Vec<usize>,
+    /// The input arrays of plain values sent as typed arrays, in parameter order.
+    pub typed_arrays: Vec<InputArray>,
 }
 
 impl CallPlan {
@@ -146,18 +149,24 @@ pub fn by_ref_kind(type_text: &str, named: &NamedKinds) -> Option<ByRefKind> {
     if d.depth != VALUE_DEPTH {
         return None;
     }
-    // An element is placed as if it were the by-reference value of its own type.
-    let inner = declared(d.base);
+    let element = array_element(d.base, named)?;
+    Some(ByRefKind { element, array: true })
+}
+
+/// The element type of an array whose element is declared `element_text` (the text inside
+/// `SAFEARRAY(...)`), by the table in the module docs: an element is placed as if it were the
+/// by-reference value of its own type. `None` when the table cannot place it.
+pub(super) fn array_element(element_text: &str, named: &NamedKinds) -> Option<ByRefElement> {
+    let inner = declared(element_text);
     if inner.array {
         return None;
     }
     let depth = inner.depth.saturating_add(VALUE_DEPTH);
-    let element = element_of(inner.base, depth, (named, MAX_ALIAS_DEPTH))?;
-    Some(ByRefKind { element, array: true })
+    element_of(inner.base, depth, (named, MAX_ALIAS_DEPTH))
 }
 
 /// Whether a plain value fits an element.
-fn scalar_fits(element: ByRefElement, value: &Scalar) -> bool {
+pub(super) fn scalar_fits(element: ByRefElement, value: &Scalar) -> bool {
     match (element, value) {
         (ByRefElement::Variant, _)
         | (ByRefElement::F64 | ByRefElement::F32, Scalar::Int(_) | Scalar::Number(_))

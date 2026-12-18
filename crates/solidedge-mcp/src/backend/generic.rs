@@ -23,7 +23,8 @@
 //!
 //! An input written with one pointer to a value type takes the plain value, and an input array
 //! of objects takes object handles ([`GenericArg::ObjectArray`]), sent as a typed array of
-//! objects (decision 18 in `docs/plan.md`, [`signature`]).
+//! objects; an input array of plain values goes as a typed array of its declared element type
+//! (decision 18 in `docs/plan.md`, [`signature`], [`arrays`]).
 //!
 //! # Kept handles
 //!
@@ -37,11 +38,13 @@
 
 use std::fmt;
 
+pub mod arrays;
 pub mod byref;
 pub mod policy;
 pub mod refusal;
 pub mod signature;
 
+pub use arrays::InputArray;
 pub use byref::{CallPlan, OutputParam};
 pub use refusal::{GenericRefusal, HandlePlace, LiveReason};
 

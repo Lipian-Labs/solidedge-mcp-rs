@@ -29,6 +29,7 @@ use windows::Win32::System::Variant::{
 use windows::core::{BSTR, IUnknown, Interface};
 
 use super::array_kind;
+use super::byref::{self, Making};
 use super::error::AutomationError;
 use super::handles::HandleTable;
 use super::invoke::is_disconnect;
@@ -236,6 +237,9 @@ pub(crate) fn to_variant(
         }
         Value::Array(items) => array_variant(items, budget, resolve, context)?,
         Value::ObjectArray(handles) => object_array_variant(handles, budget, resolve, context)?,
+        Value::TypedArray { element, items } => {
+            byref::typed_array(*element, items, &mut Making { budget, resolve, context })?
+        }
     })
 }
 
@@ -311,7 +315,10 @@ fn array_variant(
     context: &str,
 ) -> Result<OwnedVariant, AutomationError> {
     budget.elements(items.len())?;
-    if items.iter().any(|item| matches!(item, Value::Array(_) | Value::ObjectArray(_))) {
+    let nested = |item: &Value| {
+        matches!(item, Value::Array(_) | Value::ObjectArray(_) | Value::TypedArray { .. })
+    };
+    if items.iter().any(nested) {
         return Err(unsupported(
             VT_ARRAY.0 | VT_VARIANT.0,
             &format!("{context}: an array inside an array"),

@@ -84,6 +84,9 @@ library DemoLib
             void Gather([in, out] SAFEARRAY(IDispatch*)* Members);
             [id(0x0000000c)]
             void Nest([in] SAFEARRAY(IDispatch*)** Members);
+            [id(0x0000000d)]
+            void Place([in] SAFEARRAY(double)* Point, [in] SAFEARRAY(TurnDirection) Ways,
+                       [in] SAFEARRAY(VARIANT) Extra);
     };
 };
 "#;

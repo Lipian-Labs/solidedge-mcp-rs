@@ -163,7 +163,9 @@ fn holds(value: &Value, handle: Handle) -> bool {
     match value {
         Value::Object(h) => *h == handle,
         Value::ObjectArray(handles) => handles.contains(&handle),
-        Value::Array(items) => items.iter().any(|item| holds(item, handle)),
+        Value::Array(items) | Value::TypedArray { items, .. } => {
+            items.iter().any(|item| holds(item, handle))
+        }
         _ => false,
     }
 }
