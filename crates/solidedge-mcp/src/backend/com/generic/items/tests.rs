@@ -147,10 +147,10 @@ impl Automation for Fake {
 
     fn type_identity(&self, target: Target) -> Result<Option<TypeIdentity>, AutomationError> {
         let id = self.id(target)?;
-        Ok(TYPES.iter().find(|(i, _)| *i == id).map(|(_, name)| TypeIdentity {
-            name: (*name).to_owned(),
-            library: LIB.to_owned(),
-        }))
+        Ok(TYPES
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, name)| TypeIdentity { name: (*name).to_owned(), library: LIB.to_owned() }))
     }
 }
 

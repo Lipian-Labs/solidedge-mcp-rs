@@ -724,7 +724,7 @@ async fn sample_programs_are_listed_read_and_searched() {
 fn serve_lists_the_install_tool_only_in_engineer_mode_and_warns_on_an_unknown_mode() {
     let dir = scratch("srv-modes");
     let index = dir.join("none.db");
-    for (mode, tools, warns) in [("engineer", 25, false), ("bogus", 20, true), ("", 20, false)] {
+    for (mode, tools, warns) in [("engineer", 26, false), ("bogus", 21, true), ("", 21, false)] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
             .args(["serve", "--index", index.to_str().unwrap()])
             .env("SE_MCP_MODE", mode)

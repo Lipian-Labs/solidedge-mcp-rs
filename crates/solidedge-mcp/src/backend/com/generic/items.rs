@@ -310,8 +310,7 @@ fn list_checked<A: Automation>(
     let item_kind = members.item_kind;
     let seen = Vec::new();
     let (items, stopped) = {
-        let mut lister =
-            Lister { reader, kept: &mut *kept, resolved, item, item_kind, ask, seen };
+        let mut lister = Lister { reader, kept: &mut *kept, resolved, item, item_kind, ask, seen };
         lister.run(range)
     };
     Ok(ItemsListing { collection, count, range, items, stopped, kept: kept.len() })

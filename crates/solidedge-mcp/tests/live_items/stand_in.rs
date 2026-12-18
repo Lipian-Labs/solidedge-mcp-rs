@@ -129,11 +129,7 @@ impl StandIn {
         ListedItem { index, entry: ItemEntry::Object(object) }
     }
 
-    fn list(
-        &self,
-        spec: &ItemsSpec,
-        check: &dyn ItemsCheck,
-    ) -> Result<ItemsListing, ItemsRefusal> {
+    fn list(&self, spec: &ItemsSpec, check: &dyn ItemsCheck) -> Result<ItemsListing, ItemsRefusal> {
         let room = MAX_KEPT_HANDLES.saturating_sub(self.kept());
         if spec.keep && spec.most() > room {
             return Err(ItemsRefusal::NoRoom { room, limit: spec.most() });

@@ -80,12 +80,7 @@ impl ItemsChecker {
 
     /// Whether the generic tools would send a `kind` access with `args` to `entry` on
     /// `object`, the permission mode included.
-    fn passes(
-        &self,
-        object: &ObjectType,
-        entry: &Entry,
-        asked: (CallKind, &[GenericArg]),
-    ) -> bool {
+    fn passes(&self, object: &ObjectType, entry: &Entry, asked: (CallKind, &[GenericArg])) -> bool {
         let (kind, args) = asked;
         let at = MemberRef { object: object.clone(), member: entry.detail.name.clone() };
         let call = SignatureCall { kind, at: &at, args, named: &entry.named };

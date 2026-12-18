@@ -166,10 +166,7 @@ mod support {
         args: Value,
     ) -> CallToolResult {
         let Value::Object(args) = args else { panic!("arguments must be an object") };
-        client
-            .call_tool(CallToolRequestParams::new("se_items").with_arguments(args))
-            .await
-            .unwrap()
+        client.call_tool(CallToolRequestParams::new("se_items").with_arguments(args)).await.unwrap()
     }
 
     pub(crate) fn text(result: &CallToolResult) -> String {
