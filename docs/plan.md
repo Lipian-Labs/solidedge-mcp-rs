@@ -166,7 +166,7 @@ Open, new, save and close, limited to documents the session opened (decision 14)
 
 ### Phase 4: API coverage
 
-Use the index to find members the generic path cannot reach (by-ref outputs, SAFEARRAYs, optional arguments, collections), fix their marshaling, and publish a coverage report that holds counts only, no API text. The report is produced by `solidedge-mcp coverage` (issue #86) and committed as `docs/coverage.md`. `se_items` (issue #90) lists a collection in one call (decision 18).
+Use the index to find members the generic path cannot reach (by-ref outputs, SAFEARRAYs, optional arguments, collections), fix their marshaling, and publish a coverage report that holds counts only, no API text. The report is produced by `solidedge-mcp coverage` (issue #86) and committed as `docs/coverage.md`. `se_items` (issue #90) lists a collection in one call (decision 21).
 
 ### Phase 5: Add-in fallback
 

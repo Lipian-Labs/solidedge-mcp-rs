@@ -102,7 +102,7 @@ fn plain_value(value: Value) -> Option<GenericValue> {
         Value::Decimal(d) => GenericValue::Decimal(d.to_string()),
         Value::Error(code) => GenericValue::ErrorCode(code),
         Value::Object(_) | Value::ObjectArray(_) => return None,
-        Value::Array(items) => {
+        Value::Array(items) | Value::TypedArray { items, .. } => {
             GenericValue::Array(items.into_iter().map(plain_value).collect::<Option<_>>()?)
         }
     })
