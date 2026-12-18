@@ -10,7 +10,7 @@ use super::{call_object, get_object, integer};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, view};
 use crate::backend::constraints;
-use crate::backend::modeling::{Element, MAX_SKETCHES, SketchDone, SketchSpec};
+use crate::backend::modeling::{Element, MAX_SKETCHES, Needs, SketchDone, SketchSpec};
 
 /// The collections of a profile, taken when first needed.
 #[derive(Default)]
@@ -121,7 +121,7 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
     registry: &mut Registry,
     spec: &SketchSpec,
 ) -> Result<SketchDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     if registry.sketch_count() >= MAX_SKETCHES {
         return Err(BackendError::Failed {
             cause: format!("this session already holds {MAX_SKETCHES} sketches"),

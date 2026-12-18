@@ -486,6 +486,18 @@ impl Backend for ComBackend {
             Ok(generic::release(reader, &mut kept, request))
         })
     }
+
+    fn document_open(&self, spec: &OpenSpec) -> Result<Outcome<Opened>, BackendError> {
+        self.run_model(|reader, registry| lifecycle::open(reader, registry, spec))
+    }
+
+    fn document_save(&self, spec: &SaveSpec) -> Result<Outcome<Saved>, BackendError> {
+        self.run_model(|reader, registry| lifecycle::save(reader, registry, spec))
+    }
+
+    fn document_close(&self, spec: &CloseSpec) -> Result<Outcome<Closed>, BackendError> {
+        self.run_model(|reader, registry| lifecycle::close(reader, registry, spec))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -1024,6 +1036,7 @@ mod drawing;
 mod drives;
 mod features;
 mod generic;
+mod lifecycle;
 mod links;
 mod modeling;
 mod occurrences;
@@ -1034,6 +1047,7 @@ mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::generic::{GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest};
+use super::lifecycle::{CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 use super::modeling::hole::{HoleDone, HoleSpec};
 use super::modeling::suppress::{SuppressDone, SuppressSpec};
 use super::modeling::sweep::{SectionSketch, SweepDone, SweepSpec};

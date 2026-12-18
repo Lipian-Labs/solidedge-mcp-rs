@@ -18,12 +18,10 @@
 //! [`pdf_still_free`] checks again right before the copy is written. Nothing is ever
 //! overwritten or deleted.
 
-use std::ffi::OsStr;
-use std::fs;
-use std::io::ErrorKind as IoKind;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 
 use super::BackendError;
+use super::file_path::{self, check_shape, has_extension};
 use super::modeling::DocId;
 use super::view::ViewImage;
 
@@ -45,10 +43,8 @@ pub const ANSI_SCALES: [f64; 9] = [0.031_25, 0.0625, 0.125, 0.25, 0.5, 1.0, 2.0,
 /// The standard scales of the ISO sheets, smallest first.
 pub const ISO_SCALES: [f64; 9] = [0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0];
 
-/// Device names Windows reserves in every folder, compared without case and extension.
-const RESERVED_NAMES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
-/// Characters a Windows file name cannot hold (`:` only after the drive letter).
-const BAD_CHARS: [char; 7] = ['<', '>', '"', '|', '?', '*', ':'];
+/// The extension of the PDF copy.
+const PDF_EXTENSION: &str = "pdf";
 
 /// A sheet size and orientation (`SheetSetup.SheetSizeOption`), all wide (landscape).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -320,66 +316,16 @@ pub fn check_pdf_path(text: &str) -> Result<PathBuf, String> {
 
 /// The shape of the path: a drive letter, a root, plain names, a `.pdf` file name.
 fn check_pdf_shape(path: &Path) -> Result<(), String> {
-    let mut parts = path.components();
-    let drive = matches!(
-        parts.next(),
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_))
-    );
-    if !drive || parts.next() != Some(Component::RootDir) {
-        return Err("`pdf` must be an absolute path on a drive, like C:\\Drawings\\part.pdf (no \
-                    relative, UNC or device path)."
-            .to_owned());
-    }
-    for part in parts {
-        let Component::Normal(name) = part else {
-            return Err("`pdf` must not hold `.` or `..` parts.".to_owned());
-        };
-        check_name(name)?;
-    }
-    let is_pdf =
-        path.extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    let has_stem = path.file_stem().is_some_and(|s| !s.is_empty());
-    if !is_pdf || !has_stem {
+    check_shape(path, "pdf", r"C:\Drawings\part.pdf")?;
+    if !has_extension(path, &[PDF_EXTENSION]) {
         return Err("`pdf` must name a file ending in .pdf.".to_owned());
     }
     Ok(())
 }
 
-/// One name of the path: no odd characters, no reserved device name, no trailing dot or blank.
-fn check_name(name: &OsStr) -> Result<(), String> {
-    let Some(name) = name.to_str() else {
-        return Err("`pdf` is not valid Unicode.".to_owned());
-    };
-    if name.chars().any(|c| c.is_control() || BAD_CHARS.contains(&c)) {
-        return Err("`pdf` holds a character a file name cannot hold (< > \" | ? * : or a \
-                    control character)."
-            .to_owned());
-    }
-    if name.ends_with(['.', ' ']) {
-        return Err("A name in `pdf` ends in a dot or a blank; Windows drops those.".to_owned());
-    }
-    let stem = name.split('.').next().unwrap_or(name).trim_end();
-    let numbered = |prefix: &str| {
-        stem.len() == 4
-            && stem.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
-            && stem.chars().next_back().is_some_and(|c| c.is_ascii_digit())
-    };
-    let reserved = RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(stem));
-    if reserved || numbered("COM") || numbered("LPT") {
-        return Err(format!("`pdf` uses the reserved device name {stem}; choose another name."));
-    }
-    Ok(())
-}
-
-/// Whether nothing is at `path` (a dangling link counts as something), or the sentence why not.
+/// Whether nothing is at `path`, or the sentence why not.
 fn free(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Err("The PDF file exists already; this server never overwrites a file, so give \
-                      a new file name."
-            .to_owned()),
-        Err(e) if e.kind() == IoKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Whether the PDF file exists could not be told ({}).", e.kind())),
-    }
+    file_path::free(path, "PDF file")
 }
 
 /// The check of [`check_pdf_path`] again, right before the copy is written: the file must

@@ -167,8 +167,8 @@ pub(super) fn part_new<A: Automation>(
     if registry.document_count() >= MAX_DOCUMENTS {
         return Err(BackendError::Failed {
             cause: format!(
-                "this session already holds {MAX_DOCUMENTS} documents it created; no more are \
-                 created"
+                "this session already holds {MAX_DOCUMENTS} documents it created or opened; \
+                 close one with se_close first"
             ),
         });
     }

@@ -14,7 +14,7 @@ use crate::backend::com::features::feature_info;
 use crate::backend::com::properties::{count, item};
 use crate::backend::com::{Act, Automation, Object, Reader, view};
 use crate::backend::features::FeatureInfo;
-use crate::backend::modeling::{DocId, ExtrudeSpec, FeatureDone, RevolveSpec, SketchId};
+use crate::backend::modeling::{DocId, ExtrudeSpec, FeatureDone, Needs, RevolveSpec, SketchId};
 
 /// The profile side `AddFinite` gets (`igLeft`, as in the SDK's samples).
 pub(super) const PROFILE_SIDE: i64 = 1;
@@ -58,7 +58,7 @@ fn add_feature<A: Automation>(
     sketch: SketchId,
     feature: &Feature<'_>,
 ) -> Result<FeatureDone, BackendError> {
-    let doc = registry.doc(document)?;
+    let doc = registry.doc(document, Needs::Part)?;
     let entry = registry.sketch(sketch, document)?;
     let shape = match (*feature, entry.axis) {
         (Feature::Extrude(s), _) => Shape::Extrude(s),

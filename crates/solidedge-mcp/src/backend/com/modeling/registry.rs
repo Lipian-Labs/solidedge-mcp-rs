@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The session registry: the documents `se_part_new` created and the sketches `se_sketch`
-//! ended, by id, with the only handles kept past a call (see the module notes of `modeling`).
+//! The session registry: the documents `se_part_new` created or `se_open` opened and the
+//! sketches `se_sketch` ended, by id, with the only handles kept past a call (see the module
+//! notes of `modeling`). Each document keeps its kind, so a tool that needs a part refuses an
+//! opened assembly or draft.
 
 use se_com::automation::{AutomationError, Handle};
 
-use crate::backend::BackendError;
 use crate::backend::com::Automation;
 use crate::backend::modeling::sweep::SectionSketch;
-use crate::backend::modeling::{DocId, Registered, SketchId};
+use crate::backend::modeling::{DocId, Needs, Registered, SketchId, kind_refusal};
+use crate::backend::{BackendError, DocumentKind};
 
 /// One registered sketch.
 #[derive(Debug, Clone, Copy)]
@@ -18,12 +20,22 @@ pub(super) struct SketchEntry {
     pub(super) axis: Option<Handle>,
 }
 
-/// The documents and sketches the modeling tools created, with their handles.
+/// One registered document.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::backend::com) struct DocEntry {
+    pub(in crate::backend::com) id: DocId,
+    pub(in crate::backend::com) handle: Handle,
+    pub(in crate::backend::com) kind: DocumentKind,
+    /// Whether `se_open` registered it (else `se_part_new` created it).
+    pub(in crate::backend::com) opened: bool,
+}
+
+/// The documents and sketches the session created or opened, with their handles.
 #[derive(Debug, Default)]
 pub(in crate::backend::com) struct Registry {
     last_doc: u32,
     last_sketch: u32,
-    docs: Vec<(DocId, Handle)>,
+    docs: Vec<DocEntry>,
     sketches: Vec<SketchEntry>,
     /// How many drafts `se_drawing` added; no handle of them is kept.
     drafts: usize,
@@ -35,7 +47,8 @@ impl Registry {
     /// What it holds, as plain ids.
     pub(in crate::backend::com) fn view(&self) -> Registered {
         Registered {
-            documents: self.docs.iter().map(|(id, _)| *id).collect(),
+            documents: self.docs.iter().map(|d| d.id).collect(),
+            opened: self.docs.iter().filter(|d| d.opened).map(|d| (d.id, d.kind)).collect(),
             sketches: self.sketches.iter().map(|s| (s.id, s.doc, s.axis.is_some())).collect(),
         }
     }
@@ -51,7 +64,7 @@ impl Registry {
     }
 
     /// How many documents it holds.
-    pub(super) fn document_count(&self) -> usize {
+    pub(in crate::backend::com) fn document_count(&self) -> usize {
         self.docs.len()
     }
 
@@ -61,7 +74,7 @@ impl Registry {
     }
 
     fn handles(&self) -> Vec<Handle> {
-        let mut all: Vec<Handle> = self.docs.iter().map(|(_, h)| *h).collect();
+        let mut all: Vec<Handle> = self.docs.iter().map(|d| d.handle).collect();
         for s in &self.sketches {
             all.push(s.profile);
             all.extend(s.axis);
@@ -69,16 +82,34 @@ impl Registry {
         all
     }
 
-    /// The handle of document `id`, or why it cannot be named.
-    pub(in crate::backend::com) fn doc(&self, id: DocId) -> Result<Handle, BackendError> {
-        self.docs.iter().find(|(d, _)| *d == id).map(|(_, h)| *h).ok_or_else(|| {
-            BackendError::NotFound {
-                what: format!(
-                    "document {id} (only documents se_part_new created in this session can be \
-                     named; it may have been forgotten when the connection was lost)"
-                ),
-            }
+    /// The registered document `id`, of any kind, or why it cannot be named.
+    pub(in crate::backend::com) fn entry(&self, id: DocId) -> Result<DocEntry, BackendError> {
+        self.docs.iter().find(|d| d.id == id).copied().ok_or_else(|| BackendError::NotFound {
+            what: format!(
+                "document {id} (only documents se_part_new created or se_open opened in this \
+                 session can be named; it may have been closed, or forgotten when the \
+                 connection was lost)"
+            ),
         })
+    }
+
+    /// The handle of document `id`, which must be of a kind `needs` takes, or why it cannot
+    /// be named.
+    pub(in crate::backend::com) fn doc(
+        &self,
+        id: DocId,
+        needs: Needs,
+    ) -> Result<Handle, BackendError> {
+        let entry = self.entry(id)?;
+        if !needs.accepts(entry.kind) {
+            return Err(BackendError::Failed { cause: kind_refusal(id, entry.kind, needs) });
+        }
+        Ok(entry.handle)
+    }
+
+    /// The registered documents, in the order they were registered.
+    pub(in crate::backend::com) fn entries(&self) -> Vec<DocEntry> {
+        self.docs.clone()
     }
 
     /// Sketch `id`, which must belong to document `doc`.
@@ -96,12 +127,42 @@ impl Registry {
         Ok(entry)
     }
 
-    /// Register a new document under the next id.
+    /// Register a part `se_part_new` created under the next id.
     pub(super) fn add_doc(&mut self, handle: Handle) -> DocId {
+        self.push_doc(handle, DocumentKind::Part, false)
+    }
+
+    /// Register a document `se_open` opened under the next id.
+    pub(in crate::backend::com) fn add_opened(
+        &mut self,
+        handle: Handle,
+        kind: DocumentKind,
+    ) -> DocId {
+        self.push_doc(handle, kind, true)
+    }
+
+    fn push_doc(&mut self, handle: Handle, kind: DocumentKind, opened: bool) -> DocId {
         self.last_doc = self.last_doc.saturating_add(1);
         let id = DocId(self.last_doc);
-        self.docs.push((id, handle));
+        self.docs.push(DocEntry { id, handle, kind, opened });
         id
+    }
+
+    /// Take document `id` and its sketches out of the registry, and give back their handles
+    /// (the document's first) for the caller to release. Ids are never reused.
+    pub(in crate::backend::com) fn remove_doc(&mut self, id: DocId) -> Vec<Handle> {
+        let mut handles: Vec<Handle> =
+            self.docs.iter().filter(|d| d.id == id).map(|d| d.handle).collect();
+        self.docs.retain(|d| d.id != id);
+        let gone: Vec<SketchId> =
+            self.sketches.iter().filter(|s| s.doc == id).map(|s| s.id).collect();
+        for s in self.sketches.iter().filter(|s| s.doc == id) {
+            handles.push(s.profile);
+            handles.extend(s.axis);
+        }
+        self.sketches.retain(|s| s.doc != id);
+        self.sections.retain(|s| !gone.contains(&s.id));
+        handles
     }
 
     /// How many drafts `se_drawing` added.

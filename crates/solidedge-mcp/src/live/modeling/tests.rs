@@ -7,6 +7,7 @@ use crate::backend::features::FeatureInfo;
 fn reg() -> Registered {
     Registered {
         documents: vec![DocId(1), DocId(2)],
+        opened: Vec::new(),
         sketches: vec![(SketchId(1), DocId(1), true), (SketchId(2), DocId(1), false)],
     }
 }
@@ -50,6 +51,22 @@ fn sketches_convert_units_and_check_ids() {
 }
 
 #[test]
+fn an_opened_document_that_is_no_part_is_refused_before_anything_is_sent() {
+    let mut registered = reg();
+    registered.documents.push(DocId(3));
+    registered.opened.push((DocId(3), crate::backend::DocumentKind::Assembly));
+    let mut args = sketch_args(vec![ElementArg::Circle { xc: 1.5, yc: 0.0, r: 0.625 }]);
+    args.document = "doc-3".into();
+    assert_eq!(
+        prepare_sketch(&args, &registered).unwrap_err(),
+        "doc-3 is an opened assembly document; this tool works only on a part. Nothing was sent."
+    );
+    registered.opened.push((DocId(2), crate::backend::DocumentKind::Part));
+    args.document = "doc-2".into();
+    assert!(prepare_sketch(&args, &registered).is_ok());
+}
+
+#[test]
 fn features_check_sketch_ownership_axes_and_ranges() {
     let ex = |doc: &str, sketch: &str, distance: f64| ExtrudeArgs {
         document: doc.into(),
@@ -88,8 +105,12 @@ fn features_check_sketch_ownership_axes_and_ranges() {
 #[test]
 fn the_registry_cap_is_checked_before_creating() {
     assert!(prepare_part(&reg()).is_ok());
-    let full = Registered { documents: (1..=6).map(DocId).collect(), sketches: Vec::new() };
-    assert!(prepare_part(&full).unwrap_err().contains("already created 6"));
+    let full = Registered {
+        documents: (1..=6).map(DocId).collect(),
+        opened: Vec::new(),
+        sketches: Vec::new(),
+    };
+    assert!(prepare_part(&full).unwrap_err().contains("already holds 6"));
 }
 
 #[test]

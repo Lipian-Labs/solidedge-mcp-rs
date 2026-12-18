@@ -44,6 +44,7 @@ use crate::backend::com::variables::entry_name;
 use crate::backend::com::{Act, Automation, Reader, view};
 use crate::backend::features::FeatureStatus;
 use crate::backend::formula::{TableEntry, find_loop, names_used, same};
+use crate::backend::modeling::Needs;
 use crate::backend::modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled, in_trouble,
@@ -72,7 +73,7 @@ pub(in crate::backend::com) fn feature_suppress<A: Automation>(
     registry: &Registry,
     spec: &SuppressSpec,
 ) -> Result<SuppressDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     let (feature, feature_name) = find_feature(reader, doc, spec)?;
     let before = feature_state(reader, feature)?;
     let variable = get_object(reader, feature, "SuppressVariable", "Feature.SuppressVariable")?;

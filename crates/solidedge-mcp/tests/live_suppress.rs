@@ -244,7 +244,7 @@ mod support {
 
     /// A stand-in whose registry holds doc-1.
     pub(crate) fn seeded() -> Arc<StandIn> {
-        let registry = Registered { documents: vec![DocId(1)], sketches: Vec::new() };
+        let registry = Registered { documents: vec![DocId(1)], ..Registered::default() };
         Arc::new(StandIn(Mutex::new(Script { registry, ..Script::default() })))
     }
 
@@ -314,7 +314,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_suppress_tool_is_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 20), (Mode::Engineer, 21), (Mode::Full, 34)] {
+    for (mode, count) in [(Mode::ReadOnly, 20), (Mode::Engineer, 24), (Mode::Full, 37)] {
         let client = connect(mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

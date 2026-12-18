@@ -233,6 +233,7 @@ impl Backend for StandIn {
 pub(crate) fn seeded() -> Arc<StandIn> {
     let registry = Registered {
         documents: vec![DocId(1), DocId(2)],
+        opened: Vec::new(),
         sketches: vec![(SketchId(1), DocId(1), true), (SketchId(2), DocId(1), false)],
     };
     Arc::new(StandIn(Mutex::new(Script { registry, ..Script::default() })))

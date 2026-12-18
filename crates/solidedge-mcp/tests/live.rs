@@ -25,7 +25,9 @@ use solidedge_mcp::backend::{
     Page, PropertySetList, Selection, SetLookup, VariableQuery, VariableTable,
 };
 use solidedge_mcp::mode::Mode;
-use solidedge_mcp::server::{MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
+use solidedge_mcp::server::{
+    DOCUMENT_TOOLS, MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer,
+};
 
 const BUILD: &str = "solidedge-mcp index build";
 
@@ -401,6 +403,7 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         ]);
         if install {
             expected.push("se_sdk_install");
+            expected.extend(DOCUMENT_TOOLS);
         }
         if mode == Mode::Full {
             expected.extend(MODELING_TOOLS);

@@ -136,10 +136,37 @@ fn bad_geometry_is_refused_before_anything_is_sent() {
 
 #[test]
 fn registered_lookups() {
-    let reg =
-        Registered { documents: vec![DocId(1)], sketches: vec![(SketchId(1), DocId(1), true)] };
+    let reg = Registered {
+        documents: vec![DocId(1)],
+        opened: Vec::new(),
+        sketches: vec![(SketchId(1), DocId(1), true)],
+    };
     assert!(reg.has_document(DocId(1)));
     assert!(!reg.has_document(DocId(2)));
     assert_eq!(reg.sketch(SketchId(1)), Some((DocId(1), true)));
     assert_eq!(reg.sketch(SketchId(2)), None);
+}
+
+#[test]
+fn created_documents_are_parts_and_opened_ones_keep_their_kind() {
+    let reg = Registered {
+        documents: vec![DocId(1), DocId(2), DocId(3)],
+        opened: vec![(DocId(2), DocumentKind::Draft), (DocId(3), DocumentKind::Assembly)],
+        sketches: Vec::new(),
+    };
+    assert_eq!(reg.kind(DocId(1)), Some(DocumentKind::Part));
+    assert_eq!(reg.kind(DocId(2)), Some(DocumentKind::Draft));
+    assert_eq!(reg.kind(DocId(4)), None);
+    assert_eq!(reg.check_kind(DocId(1), Needs::Part), Ok(()));
+    assert_eq!(reg.check_kind(DocId(3), Needs::Model), Ok(()));
+    assert_eq!(reg.check_kind(DocId(4), Needs::Part), Ok(()));
+    assert_eq!(
+        reg.check_kind(DocId(2), Needs::Model).unwrap_err(),
+        "doc-2 is an opened draft document; this tool works only on a part, sheet metal or \
+         assembly document. Nothing was sent."
+    );
+    assert_eq!(
+        reg.check_kind(DocId(3), Needs::Part).unwrap_err(),
+        "doc-3 is an opened assembly document; this tool works only on a part. Nothing was sent."
+    );
 }

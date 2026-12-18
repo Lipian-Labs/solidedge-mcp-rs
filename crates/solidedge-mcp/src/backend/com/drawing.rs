@@ -31,7 +31,7 @@ use crate::backend::BackendError;
 use crate::backend::drawing::{
     DRAFT_LEFT_OPEN, DRAFT_PROG_ID, DrawingDone, DrawingSpec, MAX_DRAFTS, Room,
 };
-use crate::backend::modeling::DocId;
+use crate::backend::modeling::{DocId, Needs};
 
 /// Add a draft with the views of `spec`'s part, picture it and write the PDF asked for.
 pub(super) fn drawing<A: Automation>(
@@ -44,7 +44,7 @@ pub(super) fn drawing<A: Automation>(
             cause: format!("this session already added {MAX_DRAFTS} drafts; no more are added"),
         });
     }
-    let part = registry.doc(spec.document)?;
+    let part = registry.doc(spec.document, Needs::Part)?;
     let model = model_name(reader, part, spec.document)?;
     let draft = add_draft(reader).inspect_err(|e| {
         // Solid Edge may still add it after the wait ended, so it counts.

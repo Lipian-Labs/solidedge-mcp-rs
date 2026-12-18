@@ -228,7 +228,7 @@ mod support {
 
     /// A stand-in whose registry holds doc-1 and whose changes answer [`edited`].
     pub(crate) fn seeded() -> Arc<StandIn> {
-        let registry = Registered { documents: vec![DocId(1)], sketches: Vec::new() };
+        let registry = Registered { documents: vec![DocId(1)], ..Registered::default() };
         Arc::new(StandIn(Mutex::new(Script {
             registry,
             calls: Vec::new(),

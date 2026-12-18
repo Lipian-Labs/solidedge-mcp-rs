@@ -17,6 +17,7 @@ const BEFORE: f64 = 2.0e-5;
 fn reg() -> Registered {
     Registered {
         documents: vec![DocId(1), DocId(2)],
+        opened: Vec::new(),
         sketches: vec![
             (SketchId(1), DocId(1), false),
             (SketchId(2), DocId(1), false),

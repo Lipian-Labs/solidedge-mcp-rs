@@ -9,11 +9,11 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::modeling::document_id;
+use super::modeling::document_id_for;
 use super::safe_text;
 use crate::backend::constraints::{ConstraintPlan, ConstraintReport};
 use crate::backend::formula::loop_text;
-use crate::backend::modeling::{Registered, SketchSpec};
+use crate::backend::modeling::{Needs, Registered, SketchSpec};
 use crate::backend::variable_set::{
     Change, DimensionName, EntryState, NameDone, NameKind, Named, Scan, SetAction, SetResult,
     UNITS_ANGLE, UNITS_DISTANCE, ValueUnits, VariableRefusal, VariableSetDone, VariableSetSpec,
@@ -140,7 +140,7 @@ pub fn prepare_variable_set(
     args: &VariableSetArgs,
     registered: &Registered,
 ) -> Result<VariableSetSpec, String> {
-    let document = document_id(&args.document, registered)?;
+    let document = document_id_for(&args.document, registered, Needs::Model)?;
     let change = match (args.formula.as_deref(), args.value, args.units) {
         (Some(f), None, _) => Change::Formula(f.to_owned()),
         (None, Some(value), Some(units)) => Change::Value { value, units: units.units() },

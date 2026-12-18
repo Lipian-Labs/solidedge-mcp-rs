@@ -8,7 +8,7 @@ use crate::backend::modeling::suppress::Troubled;
 use crate::backend::variable_set::{EntryState, Scan, UNITS_SCALAR};
 
 fn reg() -> Registered {
-    Registered { documents: vec![DocId(1)], sketches: Vec::new() }
+    Registered { documents: vec![DocId(1)], ..Registered::default() }
 }
 
 fn args(suppressed: Option<bool>, formula: Option<&str>) -> FeatureSuppressArgs {
