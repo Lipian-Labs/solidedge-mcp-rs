@@ -143,7 +143,7 @@ fn gate() -> (Arc<Gate>, Receiver<()>, SyncSender<()>) {
     (Arc::new(gate), entered_rx, release_tx)
 }
 
-const MEMBERS: [(&str, i32); 17] = [
+const MEMBERS: [(&str, i32); 18] = [
     ("Id", 1),
     ("Child", 2),
     ("Block", 3),
@@ -161,6 +161,7 @@ const MEMBERS: [(&str, i32); 17] = [
     ("Vanish", 15),
     ("NoInterface", 16),
     ("Refuse", 17),
+    ("SlowVanish", 18),
 ];
 
 /// What the `Hook` member returns: a result a test builds on the worker thread.
@@ -314,10 +315,11 @@ impl IDispatch_Impl for Probe_Impl {
                 self.counters.id_calls.fetch_add(1, Ordering::SeqCst);
                 set(plain_variant(&Value::Int(self.id)));
             }
-            // Children carry the parent's hook, so a conversion can fail on a handle target.
+            // Children carry the parent's hook, so a conversion can fail on a handle target, and
+            // its gate, so a call on a handle can block (`SlowVanish`).
             2 if want_get => set(object_variant(Probe::build(
                 &self.counters,
-                None,
+                self.gate.clone(),
                 None,
                 self.hook.clone(),
                 None,
@@ -426,6 +428,16 @@ impl IDispatch_Impl for Probe_Impl {
                     (*excep).scode = scode;
                 }
                 return Err(DISP_E_EXCEPTION.into());
+            }
+            // As `Vanish`, but only once the gate lets the call return: the object goes while
+            // its call runs.
+            18 => {
+                let gate = self.gate.as_ref().unwrap();
+                gate.entered.lock().unwrap().send(()).unwrap();
+                let _ = gate.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+                let code = self.counters.vanish_code.load(Ordering::SeqCst);
+                let code = if code == 0 { RPC_E_DISCONNECTED } else { HRESULT(code) };
+                return Err(code.into());
             }
             _ => return Err(DISP_E_MEMBERNOTFOUND.into()),
         }
@@ -1764,3 +1776,6 @@ mod object_gone_tests;
 
 #[path = "object_gone_proxy_tests.rs"]
 mod object_gone_proxy_tests;
+
+#[path = "abandoned_probe_tests.rs"]
+mod abandoned_probe_tests;
