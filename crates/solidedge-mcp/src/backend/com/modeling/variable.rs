@@ -148,7 +148,7 @@ fn after<A: Automation>(
 
 /// Every entry's name and formula, at most [`MAX_SCAN`]; through the table's query (variables
 /// and dimensions), else the collection itself (variables only).
-fn scan_table<A: Automation>(
+pub(super) fn scan_table<A: Automation>(
     reader: &mut Reader<'_, A>,
     variables: Handle,
 ) -> Result<(Vec<TableEntry>, Scan), BackendError> {
@@ -187,7 +187,7 @@ fn translate<A: Automation>(
 }
 
 /// One entry re-read by name.
-fn read_entry<A: Automation>(
+pub(super) fn read_entry<A: Automation>(
     reader: &mut Reader<'_, A>,
     variables: Handle,
     name: &str,
@@ -202,7 +202,7 @@ fn read_entry<A: Automation>(
 }
 
 /// The first model's body volume, cubic metres; `None` with no body.
-fn body_volume<A: Automation>(
+pub(super) fn body_volume<A: Automation>(
     reader: &mut Reader<'_, A>,
     doc: Handle,
 ) -> Result<Option<f64>, BackendError> {
@@ -227,24 +227,37 @@ fn failed_features<A: Automation>(
     reader: &mut Reader<'_, A>,
     doc: Handle,
 ) -> Result<(Vec<String>, bool), BackendError> {
+    let (found, read) = features_where(reader, doc, |status| status == FeatureStatus::Failed)?;
+    Ok((found.into_iter().map(|(name, _)| name).collect(), read))
+}
+
+/// The names and statuses of the features of the ordered feature list whose status is
+/// `wanted` (at most [`MAX_FEATURES_CHECKED`] are checked), and whether the list was read. An
+/// entry that answers no status (a sketch, a reference plane) is passed over.
+pub(super) fn features_where<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    doc: Handle,
+    wanted: fn(FeatureStatus) -> bool,
+) -> Result<(Vec<(String, FeatureStatus)>, bool), BackendError> {
     let what = "Document.DesignEdgebarFeatures";
     let Object::Some(features) = reader.object(doc.into(), "DesignEdgebarFeatures", what)? else {
         return Ok((Vec::new(), false));
     };
     let total = count(reader, features, "EdgebarFeatures.Count")?;
-    let mut failed = Vec::new();
+    let mut found = Vec::new();
     for position in 0..total.unwrap_or(0).min(MAX_FEATURES_CHECKED) {
         let Some(feature) = item(reader, features, position, "EdgebarFeatures.Item")? else {
             continue;
         };
         let t = Target::from(feature);
         let status = reader.integer(t, "Status", "Feature.Status")?.map(FeatureStatus::from_raw);
-        if status == Some(FeatureStatus::Failed) {
+        if let Some(status) = status.filter(|s| wanted(*s)) {
             let name = text(reader, t, "Name", "Feature.Name")?.map(|n| n.text);
-            failed.push(name.unwrap_or_else(|| format!("entry {}", position.saturating_add(1))));
+            let name = name.unwrap_or_else(|| format!("entry {}", position.saturating_add(1)));
+            found.push((name, status));
         }
         reader.release(feature);
     }
     reader.release(features);
-    Ok((failed, total.is_some()))
+    Ok((found, total.is_some()))
 }

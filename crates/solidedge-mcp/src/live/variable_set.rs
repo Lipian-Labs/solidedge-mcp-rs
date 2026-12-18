@@ -15,7 +15,7 @@ use crate::backend::constraints::{ConstraintPlan, ConstraintReport};
 use crate::backend::formula::loop_text;
 use crate::backend::modeling::{Registered, SketchSpec};
 use crate::backend::variable_set::{
-    Change, DimensionName, EntryState, NameDone, NameKind, Named, SetAction, SetResult,
+    Change, DimensionName, EntryState, NameDone, NameKind, Named, Scan, SetAction, SetResult,
     UNITS_ANGLE, UNITS_DISTANCE, ValueUnits, VariableRefusal, VariableSetDone, VariableSetSpec,
     unplanned,
 };
@@ -26,7 +26,7 @@ const INCH_M: f64 = 0.0254;
 /// Cubic inches per cubic metre.
 const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
 /// The most characters of a formula shown.
-const SHOWN_FORMULA: usize = 300;
+pub(super) const SHOWN_FORMULA: usize = 300;
 
 /// The unit of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -186,21 +186,27 @@ pub fn set_text(spec: &VariableSetSpec, done: &VariableSetDone) -> Result<String
         Err(refusal) => refusal_text(spec, done, refusal),
         Ok(result) => result_text(spec, done, result),
     };
-    if done.scan.partial() {
-        let total = match done.scan.total {
-            Some(t) => t.to_string(),
-            None => "an unknown number".to_owned(),
-        };
-        let kinds = if done.scan.dimensions { "with dimensions" } else { "variables only" };
-        let _ = writeln!(
-            out,
-            "The loop check was partial: it read {} of {total} entries ({kinds}); Solid Edge \
-             still refuses a loop through the rest.",
-            done.scan.read
-        );
-    }
+    out.push_str(&scan_note(&done.scan));
     let fine = matches!(&done.outcome, Ok(r) if r.failed.is_empty());
     if fine { Ok(out) } else { Err(out) }
+}
+
+/// The line that says the loop check read only part of the variable table; empty when it
+/// read all of it.
+pub(super) fn scan_note(scan: &Scan) -> String {
+    if !scan.partial() {
+        return String::new();
+    }
+    let total = match scan.total {
+        Some(t) => t.to_string(),
+        None => "an unknown number".to_owned(),
+    };
+    let kinds = if scan.dimensions { "with dimensions" } else { "variables only" };
+    format!(
+        "The loop check was partial: it read {} of {total} entries ({kinds}); Solid Edge still \
+         refuses a loop through the rest.\n",
+        scan.read
+    )
 }
 
 fn refusal_text(
@@ -287,7 +293,7 @@ fn result_text(spec: &VariableSetSpec, done: &VariableSetDone, result: &SetResul
 }
 
 /// One entry: name, value in its units, units type and formula.
-fn entry_line(e: &EntryState) -> String {
+pub(super) fn entry_line(e: &EntryState) -> String {
     let value = match (e.value, e.units) {
         (Some(v), Some(UNITS_DISTANCE)) => format!("{v:.9} m ({:.6} in)", v / INCH_M),
         (Some(v), Some(UNITS_ANGLE)) => format!("{v:.9} rad ({:.6} deg)", v.to_degrees()),

@@ -49,6 +49,10 @@ pub use features::{
 };
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
+pub use modeling::suppress::{
+    FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
+    Troubled,
+};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
     NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
@@ -639,6 +643,23 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// hold what was asked and for a hole that removed nothing.
     fn hole(&self, _spec: &HoleSpec) -> Result<HoleDone, BackendError> {
         Err(BackendError::Unsupported { what: "placing holes".to_owned() })
+    }
+
+    /// Suppress a feature of a registered part or bring it back, through the feature's
+    /// suppress variable: by hand (the value 1 or 0), with a formula that gives 1 or 0, or by
+    /// removing the formula. A state by hand for a variable that has a formula, a formula that
+    /// would close a loop and a new name another entry has are refused before anything is
+    /// sent. Then the feature, the variable, the entries its formula uses, the body volume and
+    /// the feature statuses are re-read and the window framed. The default answers that this
+    /// backend cannot suppress features.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also for a feature the part's model
+    /// does not have. A refusal of the change itself is not an error: it is in
+    /// [`SuppressDone::outcome`].
+    fn feature_suppress(&self, _spec: &SuppressSpec) -> Result<SuppressDone, BackendError> {
+        Err(BackendError::Unsupported { what: "suppressing features".to_owned() })
     }
 
     /// Show a registered document from the named view of `spec`, fit the model in its window,

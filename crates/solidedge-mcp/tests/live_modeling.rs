@@ -42,7 +42,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 17), (Mode::Engineer, 18), (Mode::Full, 29)] {
+    for (mode, count) in [(Mode::ReadOnly, 17), (Mode::Engineer, 18), (Mode::Full, 30)] {
         let client = connect("list", mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
@@ -53,7 +53,7 @@ async fn the_modeling_tools_are_listed_only_in_full_mode() {
             let a = tool.annotations.as_ref().unwrap();
             assert_eq!(a.read_only_hint, Some(false), "{name}");
             assert_eq!(a.destructive_hint, Some(false), "{name}");
-            let idempotent = matches!(name, "se_view" | "se_variable_set");
+            let idempotent = matches!(name, "se_view" | "se_variable_set" | "se_feature_suppress");
             assert_eq!(a.idempotent_hint, Some(idempotent), "{name}");
             assert!(a.title.is_some(), "{name}");
         }

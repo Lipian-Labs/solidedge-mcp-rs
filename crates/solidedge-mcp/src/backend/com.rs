@@ -404,6 +404,10 @@ impl Backend for ComBackend {
         self.run_model(|reader, registry| modeling::hole(reader, registry, spec))
     }
 
+    fn feature_suppress(&self, spec: &SuppressSpec) -> Result<SuppressDone, BackendError> {
+        self.run_model(|reader, registry| modeling::feature_suppress(reader, registry, spec))
+    }
+
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
     }
@@ -975,6 +979,7 @@ mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::modeling::hole::{HoleDone, HoleSpec};
+use super::modeling::suppress::{SuppressDone, SuppressSpec};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

@@ -34,19 +34,19 @@ fn exception(scode: u32) -> AutomationError {
     }
 }
 
-fn uses_itself() -> AutomationError {
+pub(super) fn uses_itself() -> AutomationError {
     exception(0x8001_0019)
 }
 
-fn closes_loop() -> AutomationError {
+pub(super) fn closes_loop() -> AutomationError {
     exception(0x8001_0007)
 }
 
-fn unknown_name() -> AutomationError {
+pub(super) fn unknown_name() -> AutomationError {
     exception(0x8001_0006)
 }
 
-fn name_exists() -> AutomationError {
+pub(super) fn name_exists() -> AutomationError {
     exception(0x8001_0005)
 }
 
