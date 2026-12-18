@@ -114,11 +114,26 @@ const OBJECT_TYPES: [(i64, &str); 35] = [
     (-42_581_280, "weld symbol"),
 ];
 
+/// Geometry-type numbers in words (the geometry-type enumeration, and the object type a
+/// selected edge answers with). Measured with a face and an edge of a part selected.
+const GEOMETRY_TYPES: [(i64, &str); 5] = [
+    (940_686_830, "3D line"),
+    (167_551_091, "body geometry"),
+    (167_551_093, "edge"),
+    (167_551_075, "face"),
+    (167_551_101, "vertex"),
+];
+
 /// An object's `Type` number in words ("extruded protrusion", "reference plane", ...), `None`
 /// for a number this list does not hold (see the module notes).
 #[must_use]
 pub fn type_word(number: i64) -> Option<&'static str> {
-    FEATURE_TYPES.iter().chain(OBJECT_TYPES.iter()).find(|(n, _)| *n == number).map(|(_, w)| *w)
+    FEATURE_TYPES
+        .iter()
+        .chain(OBJECT_TYPES.iter())
+        .chain(GEOMETRY_TYPES.iter())
+        .find(|(n, _)| *n == number)
+        .map(|(_, w)| *w)
 }
 
 /// One selected object. `None` fields are unknown: not answered, or (`name`) the object has
@@ -169,12 +184,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn type_numbers_have_words_from_both_enumerations() {
+    fn type_numbers_have_words_from_every_enumeration() {
         assert_eq!(type_word(462_094_706), Some("extruded protrusion"));
         assert_eq!(type_word(-1_752_010_637), Some("flange"));
         assert_eq!(type_word(732_824_896), Some("reference plane"));
         assert_eq!(type_word(1_689_979_564), Some("sketch"));
         assert_eq!(type_word(-1_879_909_117), Some("part occurrence"));
+        assert_eq!(type_word(167_551_075), Some("face"));
+        assert_eq!(type_word(940_686_830), Some("3D line"));
         // The sub-occurrence number is also a topology type number: left out.
         assert_eq!(type_word(-1_020_639_365), None);
         assert_eq!(type_word(7), None);
@@ -182,8 +199,12 @@ mod tests {
 
     #[test]
     fn the_word_lists_hold_each_number_once() {
-        let mut numbers: Vec<i64> =
-            FEATURE_TYPES.iter().chain(OBJECT_TYPES.iter()).map(|(n, _)| *n).collect();
+        let mut numbers: Vec<i64> = FEATURE_TYPES
+            .iter()
+            .chain(OBJECT_TYPES.iter())
+            .chain(GEOMETRY_TYPES.iter())
+            .map(|(n, _)| *n)
+            .collect();
         let all = numbers.len();
         numbers.sort_unstable();
         numbers.dedup();

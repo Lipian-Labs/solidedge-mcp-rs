@@ -13,10 +13,12 @@
 //! sheet metal document open it reads the active document's feature list anyway, which must
 //! answer that the document is the wrong kind after reading only its `Name` and `Type`; with
 //! no document open both reads must answer that none is active. It prints counts, type
-//! numbers, flags and timings; names only as lengths. Each COM call times out after 5 s; on a
-//! timeout or a busy Solid Edge the test stops at once without retrying. When Solid Edge is
-//! not running it says so and passes. After every backend call the session must hold no
-//! object handle.
+//! numbers (with their word when the backend knows one), flags and timings; names only as
+//! lengths. For the selection box of issue 50, select a face, an edge or an occurrence in the
+//! active document before running it; with nothing selected it says so. Each COM call times
+//! out after 5 s; on a timeout or a busy Solid Edge the test stops at once without retrying.
+//! When Solid Edge is not running it says so and passes. After every backend call the session
+//! must hold no object handle.
 
 use std::time::{Duration, Instant};
 
@@ -75,7 +77,7 @@ mod support {
     pub(crate) fn shown_type(number: Option<i64>) -> String {
         match number {
             None => "unknown".to_owned(),
-            Some(n) => type_word(n).map_or_else(|| format!("raw {n}"), str::to_owned),
+            Some(n) => type_word(n).map_or_else(|| format!("raw {n}"), |w| format!("{w} ({n})")),
         }
     }
 }
@@ -108,6 +110,9 @@ fn selection_and_features_read_the_running_solid_edge_and_release_every_handle()
         }
         if let DocumentRead::Read { data, .. } = &selection {
             println!("  {} selected, {} unreadable", data.total, data.unreadable);
+            if data.total == 0 {
+                println!("  nothing selected: select a face, an edge or an occurrence, run again");
+            }
             for item in &data.items {
                 println!(
                     "  - {} type {}, name length {:?}",
