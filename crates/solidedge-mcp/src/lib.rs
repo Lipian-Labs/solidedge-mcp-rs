@@ -7,7 +7,8 @@
 //! - [`audit`]: the audit log of every call of a tool that is not read-only.
 //! - [`backend`]: the interface to Solid Edge the live tools use, and its COM implementation.
 //! - [`cli`]: the command line (`index build`, `index stats`, `sdk status`, `sdk install`,
-//!   `serve`) and exit codes.
+//!   `coverage`, `serve`) and exit codes.
+//! - [`coverage`]: the counts-only report of how much of the API `se_get` and `se_call` reach.
 //! - [`index_build`]: building the index from type libraries or IDL files, plus the optional SDK.
 //! - [`live`]: the live tools' text and document-name rules.
 //! - [`mode`]: the permission mode (`SE_MCP_MODE`).
@@ -26,6 +27,7 @@ compile_error!("solidedge-mcp supports Windows only, like Solid Edge");
 pub mod audit;
 pub mod backend;
 pub mod cli;
+pub mod coverage;
 pub mod index_build;
 pub mod live;
 pub mod mode;

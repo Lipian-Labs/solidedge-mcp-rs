@@ -138,6 +138,8 @@ The server starts even before the index exists; the tools then answer with the c
 
 `se_status` through `se_features`, and `se_drives`, read the running Solid Edge (they never start it or change anything) and work in every mode; each call to Solid Edge times out after `SE_MCP_TIMEOUT_MS` milliseconds (default 10000). The twelve modeling tools, `se_part_new` to `se_feature_suppress`, are offered only with `SE_MCP_MODE=full` and change only documents the session created or opened (the modeling tools only parts; `se_variable_set` and `se_view` also sheet metal and assemblies). `se_open`, `se_save`, `se_close` and `se_export` are offered with `SE_MCP_MODE=engineer` or `full`; [`crates/solidedge-mcp/README.md`](crates/solidedge-mcp/README.md#modeling-tools) has a worked example.
 
+To see how much of the API `se_get` and `se_call` reach, and why the rest is refused, run `solidedge-mcp coverage` (`--out <file>` writes the report to a file). It reads only the index and writes counts per verdict, per refusal reason and per library, never a type or member name; [`docs/coverage.md`](docs/coverage.md) is made with it.
+
 ## Building
 
 Needs the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it on first use). Windows only: Solid Edge runs only on Windows, and the project is built and tested there.

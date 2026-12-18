@@ -155,16 +155,16 @@ impl ParamClass {
 }
 
 /// A declared type split into its base and its pointer depth.
-struct Declared<'a> {
+pub(crate) struct Declared<'a> {
     /// The base name, or for a `SAFEARRAY` its element's type text.
-    base: &'a str,
+    pub(crate) base: &'a str,
     /// Whether it is a `SAFEARRAY`.
-    array: bool,
+    pub(crate) array: bool,
     /// How many `*` follow.
     depth: usize,
 }
 
-fn declared(text: &str) -> Declared<'_> {
+pub(crate) fn declared(text: &str) -> Declared<'_> {
     let trimmed = text.trim();
     let base = trimmed.trim_end_matches('*').trim_end();
     let depth = trimmed.len().saturating_sub(trimmed.trim_end_matches('*').len());

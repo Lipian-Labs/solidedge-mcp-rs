@@ -21,6 +21,10 @@ use super::{
 };
 use crate::help::SampleLanguage;
 
+mod walk;
+
+pub use walk::WalkSkipped;
+
 /// What a search hit is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HitKind {

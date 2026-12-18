@@ -12,6 +12,9 @@
 # Planning notes
 /.hermes/
 
+# Claude Code local files (project skills, agent worktrees)
+/.claude/
+
 # Rust
 /target/
 
