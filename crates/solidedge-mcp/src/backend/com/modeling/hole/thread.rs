@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The thread of a tapped hole's data: set, read back and checked before any profile or
+//! feature exists.
+//!
+//! # Members used
+//!
+//! Measured on Solid Edge 2026, on hole data from `HoleDataCollection.Add(33, diameter)` (a
+//! regular hole: tapped is a treatment, not a hole type, and a treatment argument to `Add` is
+//! not kept). Properties put, in this order:
+//!
+//! - `Standard` (the hole database's name) and `SubType` (`Standard Thread`);
+//! - `TreatmentType` (37, tapped);
+//! - `ThreadDataByDescription` (the size, e.g. `M6`), which fills `ThreadDescription` (text),
+//!   `ThreadNominalDiameter`, `ThreadTapDrillDiameter` and `ThreadMinorDiameter` (metres). The
+//!   hole is cut at the minor diameter. `HoleDiameter` is never put after it: that wipes the
+//!   thread data;
+//! - `ThreadDepthMethod` (44 the full depth of the hole, 16 through all, 13 finite) and, when
+//!   finite, `ThreadDepth` (metres). It reads 13 with a default depth once the treatment is set,
+//!   so it is always put;
+//! - `IsThreadLeftHanded` (bool).
+//!
+//! Solid Edge raises no error for an unknown standard or size (see the plain data's `thread`),
+//! so the description and diameters are read back and checked. Refused, the hole data is
+//! deleted again with `HoleData.Delete()` (a method, no arguments), so nothing is left in the
+//! document.
+
+use se_com::automation::{Handle, Target, Value};
+
+use crate::backend::BackendError;
+use crate::backend::com::modeling::refusal;
+use crate::backend::com::{Act, Automation, Reader};
+use crate::backend::modeling::hole::thread::{SUBTYPE_STANDARD_THREAD, TREATMENT_TAPPED};
+use crate::backend::modeling::hole::{HoleExtent, HoleSpec, Thread, ThreadDepth, ThreadRead};
+
+/// Set the thread of `data`, read it back and check it, and the spacing of `spec`'s centres
+/// at its nominal diameter. A refusal deletes `data` again and says whether that worked.
+pub(super) fn tap<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    data: Handle,
+    (spec, thread): (&HoleSpec, &Thread),
+) -> Result<ThreadRead, BackendError> {
+    match set_and_check(reader, data, (spec, thread)) {
+        Ok(read) => Ok(read),
+        Err(BackendError::Failed { cause }) => Err(drop_data(reader, data, cause)),
+        Err(other) => Err(other),
+    }
+}
+
+/// Put the thread's members, read them back and check them.
+fn set_and_check<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    data: Handle,
+    (spec, thread): (&HoleSpec, &Thread),
+) -> Result<ThreadRead, BackendError> {
+    for (member, value) in puts(thread, spec.shape.extent) {
+        let what = format!("HoleData.{member} (put)");
+        reader.act(Act::Put, data.into(), member, &[value], &what)?;
+    }
+    let read = read_back(reader, data)?;
+    let nominal = read.check(thread).map_err(|cause| BackendError::Failed { cause })?;
+    spec.check_spacing(nominal).map_err(|cause| BackendError::Failed { cause })?;
+    Ok(read)
+}
+
+/// The members to put on the hole data of `thread` for a hole of `extent`, in order.
+fn puts(thread: &Thread, extent: HoleExtent) -> Vec<(&'static str, Value)> {
+    let mut all = vec![
+        ("Standard", Value::Str(thread.standard.clone())),
+        ("SubType", Value::Str(SUBTYPE_STANDARD_THREAD.to_owned())),
+        ("TreatmentType", Value::Int(TREATMENT_TAPPED)),
+        ("ThreadDataByDescription", Value::Str(thread.size.clone())),
+        ("ThreadDepthMethod", Value::Int(thread.depth_method(extent))),
+    ];
+    if let ThreadDepth::Finite(depth) = thread.depth {
+        all.push(("ThreadDepth", Value::Float(depth)));
+    }
+    all.push(("IsThreadLeftHanded", Value::Bool(thread.left_handed)));
+    all
+}
+
+/// The thread's description and diameters as the hole data reads them now.
+fn read_back<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    data: Handle,
+) -> Result<ThreadRead, BackendError> {
+    let t = Target::from(data);
+    let description = reader.string(t, "ThreadDescription", "HoleData.ThreadDescription")?;
+    let nominal = reader.float(t, "ThreadNominalDiameter", "HoleData.ThreadNominalDiameter")?;
+    let tap_drill = reader.float(t, "ThreadTapDrillDiameter", "HoleData.ThreadTapDrillDiameter")?;
+    let minor = reader.float(t, "ThreadMinorDiameter", "HoleData.ThreadMinorDiameter")?;
+    Ok(ThreadRead { description: description.unwrap_or_default(), nominal, tap_drill, minor })
+}
+
+/// Delete refused hole data again and add to `cause` what became of it. Errors about the
+/// connection pass unchanged and nothing more is sent.
+fn drop_data<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    data: Handle,
+    cause: String,
+) -> BackendError {
+    let fate = match reader.act(Act::Call, data.into(), "Delete", &[], "HoleData.Delete") {
+        Ok(_) => "the unused hole data was deleted again".to_owned(),
+        Err(e) => match refusal(e) {
+            Ok(why) => format!(
+                "deleting the unused hole data did not work, so it stays in the document ({why})"
+            ),
+            Err(other) => return other,
+        },
+    };
+    // The spacing check's sentence ends in a full stop; the thread's do not.
+    let cause = cause.trim_end_matches('.');
+    let cause = format!("{cause}, so no hole was added at this centre; {fate}");
+    BackendError::Failed { cause }
+}

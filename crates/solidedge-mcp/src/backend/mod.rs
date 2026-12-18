@@ -62,7 +62,10 @@ pub use lifecycle::{
     CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved,
 };
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
-pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
+pub use modeling::hole::{
+    HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located, Thread, ThreadDepth,
+    ThreadRead,
+};
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,

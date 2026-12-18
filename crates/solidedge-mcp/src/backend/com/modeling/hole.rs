@@ -6,7 +6,8 @@
 //!
 //! Measured on Solid Edge 2026 in a scratch part. Lengths are metres, hole angles degrees.
 //!
-//! - `PartDocument.HoleDataCollection` (property) and its `Add`: see `data`.
+//! - `PartDocument.HoleDataCollection` (property) and its `Add`: see `data`; a tapped hole's
+//!   thread: see `thread`.
 //! - `PartDocument.ProfileSets.Add()` -> `ProfileSet.Profiles.Add(plane)` as for a sketch,
 //!   then `Profile.Holes2d` (property) -> `Holes2d.Add(x, y)` (method, the centre) and
 //!   `Profile.End(1)`, which answers 0 for a valid profile. One centre per profile: with
@@ -25,8 +26,9 @@
 //! A hole off the part, on the wrong side, or with a counterbore that does not fit raises no
 //! error: the feature is added with a failed status and removes nothing. Such a hole is
 //! deleted again with its profile set, and the call ends with an error that names the likely
-//! causes and the holes of this call that were added before it and stay. Hole data is never
-//! deleted (the collection's count behaved oddly after a delete).
+//! causes and the holes of this call that were added before it and stay. That hole data is
+//! not deleted (the collection's count behaved oddly after a delete); only a tapped hole's data
+//! whose thread is refused is, before any profile or feature uses it (measured to remove it).
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -169,19 +171,23 @@ fn open_site<'a, A: Automation>(
     Ok(Site { spec, models, holes, datas, sets, planes, plane, available, plane_name })
 }
 
-/// One centre: its own hole data, checked, then its own profile set and feature. A refusal
-/// before the hole exists deletes the unfinished profile set again.
+/// One centre: its own hole data, checked (a tapped hole's thread read back), then its own
+/// profile set and feature. A refusal before the hole exists deletes the unfinished profile
+/// set again.
 fn place<A: Automation>(
     reader: &mut Reader<'_, A>,
     site: &Site<'_>,
     centre: Point,
 ) -> Result<Placed, BackendError> {
-    let data = hole_data(reader, site.datas, &site.spec.shape)?;
+    let (data, thread) = hole_data(reader, site.datas, site.spec)?;
     let set = call_object(reader, site.sets, "Add", &[], "ProfileSets.Add")?;
-    let placed = match on_profile(reader, site, (set, data, centre)) {
+    let mut placed = match on_profile(reader, site, (set, data, centre)) {
         Ok(placed) => placed,
         Err(e) => return Err(discard(reader, set, e)),
     };
+    if let Placed::Made(made, ..) = &mut placed {
+        made.thread = thread;
+    }
     reader.release(set);
     reader.release(data);
     Ok(placed)
@@ -215,7 +221,7 @@ fn on_profile<A: Automation>(
     reader.release(profile);
     let after = body_facts(reader, site.models)?;
     let volume_after = after.volume.volume;
-    let made = HoleMade { centre, name, status, x, y, depth, volume_after };
+    let made = HoleMade { centre, name, status, x, y, depth, volume_after, thread: None };
     Ok(Placed::Made(Box::new(made), after.shells, after.volume.accuracy))
 }
 
@@ -387,3 +393,4 @@ fn no_body(document: DocId) -> BackendError {
 
 mod data;
 mod locate;
+mod thread;

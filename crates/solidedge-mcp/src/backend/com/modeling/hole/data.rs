@@ -15,16 +15,21 @@
 //! A V bottom is set afterwards by putting `HoleData.BottomAngle` (degrees). Read back:
 //! `HoleType`, `HoleDiameter`, `CounterboreDiameter`, `CounterboreDepth`,
 //! `CountersinkDiameter`, `CountersinkAngle` and `BottomAngle` (properties), each only when it
-//! was asked for. Hole data is never deleted.
+//! was asked for. Such hole data is never deleted.
+//!
+//! A tapped hole is `Add(33, diameter)` too, then its thread is set and read back instead (see
+//! `thread`); its hole data is deleted again when the thread is refused.
 
 use std::fmt::Display;
 
 use se_com::automation::{Handle, Target, Value};
 
+use super::thread::tap;
 use crate::backend::BackendError;
 use crate::backend::com::modeling::call_object;
 use crate::backend::com::{Act, Automation, Reader};
-use crate::backend::modeling::hole::{HoleExtent, HoleKind, HoleShape};
+use crate::backend::modeling::hole::thread::TAPPED_ADD_DIAMETER_M;
+use crate::backend::modeling::hole::{HoleExtent, HoleKind, HoleShape, HoleSpec, ThreadRead};
 
 /// How far a length read back may be from the one asked, in metres.
 const LENGTH_TOLERANCE_M: f64 = 1e-9;
@@ -34,19 +39,25 @@ const ANGLE_TOLERANCE_DEG: f64 = 1e-6;
 /// One number to read back: the member, what was asked, and the tolerance.
 type Asked = (&'static str, f64, f64);
 
-/// Add the hole data of `shape`, set its V bottom, and check what Solid Edge made of it.
+/// Add the hole data of `spec`'s shape, set its V bottom, and check what Solid Edge made of
+/// it; for a tapped hole, set its thread and answer what was read back.
 pub(super) fn hole_data<A: Automation>(
     reader: &mut Reader<'_, A>,
     datas: Handle,
-    shape: &HoleShape,
-) -> Result<Handle, BackendError> {
+    spec: &HoleSpec,
+) -> Result<(Handle, Option<ThreadRead>), BackendError> {
+    let shape = &spec.shape;
     let data = call_object(reader, datas, "Add", &add_args(shape), "HoleDataCollection.Add")?;
     if let HoleExtent::Finite { bottom_angle_deg: Some(angle), .. } = shape.extent {
         let angle = [Value::Float(angle)];
         reader.act(Act::Put, data.into(), "BottomAngle", &angle, "HoleData.BottomAngle (put)")?;
     }
+    if let HoleKind::Tapped(thread) = &shape.kind {
+        let read = tap(reader, data, (spec, thread))?;
+        return Ok((data, Some(read)));
+    }
     verify(reader, data, shape)?;
-    Ok(data)
+    Ok((data, None))
 }
 
 /// The arguments of `HoleDataCollection.Add` for `shape`.
@@ -55,6 +66,8 @@ fn add_args(shape: &HoleShape) -> Vec<Value> {
     let hole = Value::Float(shape.diameter);
     match shape.kind {
         HoleKind::Simple => vec![kind, hole],
+        // The thread size put afterwards replaces the diameter.
+        HoleKind::Tapped(_) => vec![kind, Value::Float(TAPPED_ADD_DIAMETER_M)],
         HoleKind::Counterbore { diameter, depth } => {
             vec![kind, hole, Value::Float(diameter), Value::Float(depth)]
         }
@@ -74,7 +87,7 @@ fn add_args(shape: &HoleShape) -> Vec<Value> {
 fn asked(shape: &HoleShape) -> Vec<Asked> {
     let mut all = vec![("HoleDiameter", shape.diameter, LENGTH_TOLERANCE_M)];
     match shape.kind {
-        HoleKind::Simple => {}
+        HoleKind::Simple | HoleKind::Tapped(_) => {}
         HoleKind::Counterbore { diameter, depth } => {
             all.push(("CounterboreDiameter", diameter, LENGTH_TOLERANCE_M));
             all.push(("CounterboreDepth", depth, LENGTH_TOLERANCE_M));
