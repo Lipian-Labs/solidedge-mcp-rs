@@ -270,6 +270,54 @@ fn caps_cut_entries_and_documents() {
 }
 
 #[test]
+fn a_document_solid_edge_does_not_give_counts_toward_the_cap() {
+    let mut fake = model();
+    fake.set("docs", "Item(1)", Answer::Val(Value::Empty));
+    fake.set("docs", "Item(3)", Answer::Val(Value::Empty));
+    let options = DrivesOptions { max_documents: 2, ..DrivesOptions::default() };
+    let read = drives(&fake, options).0.unwrap();
+    assert_eq!(read.documents.len(), 2, "{:?}", read.documents);
+    assert_eq!(read.stopped, Some(Stop::Cap));
+    assert_eq!(fake.live(), 0);
+}
+
+#[test]
+fn a_document_gone_before_it_is_named_is_marked_and_the_rest_is_read() {
+    for member in ["Item(1)", "Name"] {
+        let mut fake = model();
+        let object = if member == "Name" { "top" } else { "docs" };
+        fake.set(object, member, Answer::Fail(object_gone));
+        let (read, leftover) = drives(&fake, DrivesOptions::default());
+        let read = read.unwrap();
+        assert_eq!(read.documents[1].state, TableState::Gone, "{member}");
+        assert_eq!(read.documents[2].state, TableState::NoTable, "{member}");
+        assert!(!read.is_complete());
+        assert_eq!(fake.live(), 0);
+        assert!(leftover.is_empty());
+    }
+}
+
+#[test]
+fn a_formula_not_answered_or_cut_makes_the_read_partial() {
+    let long = "1 + ".repeat(2000);
+    let cases: [(&str, Answer); 3] = [
+        ("Formula", Answer::Fail(missing)),
+        ("Formula", Answer::Val(Value::Str(long))),
+        ("SystemName", Answer::Fail(missing)),
+    ];
+    for (member, answer) in cases {
+        let mut fake = model();
+        fake.set("top-v0", member, answer);
+        let read = drives(&fake, DrivesOptions::default()).0.unwrap();
+        assert_eq!(read.documents[1].doubtful, 1, "{member}");
+        assert_eq!(read.documents[1].entries.len(), 2);
+        assert!(!read.is_complete(), "{member}");
+    }
+    let read = drives(&model(), DrivesOptions::default()).0.unwrap();
+    assert!(read.documents.iter().all(|d| d.doubtful == 0));
+}
+
+#[test]
 fn the_time_limit_stops_the_read() {
     let fake = model();
     let ticks = Cell::new(0u64);

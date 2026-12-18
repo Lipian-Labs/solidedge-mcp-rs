@@ -244,6 +244,51 @@ fn unknown_names_and_bad_requests_are_errors() {
     assert_eq!((req.depth, req.limit), (10, 1));
 }
 
+/// Hub.par (asked): `Mid` uses `A` and `C`, and both use `Mid`; `Root` uses twenty
+/// variables that each use the same forty inputs, and twelve variables follow `Root`.
+fn hub() -> DrivesRead {
+    let mut rows: Vec<(String, String, String)> = vec![
+        ("A".to_owned(), "V1".to_owned(), "Mid".to_owned()),
+        ("Mid".to_owned(), "V2".to_owned(), "A + C".to_owned()),
+        ("C".to_owned(), "V3".to_owned(), "Mid".to_owned()),
+    ];
+    let inputs: Vec<String> = (0..40).map(|i| format!("In{i}")).collect();
+    rows.extend(inputs.iter().map(|n| (n.clone(), format!("VI{n}"), String::new())));
+    let uses: Vec<String> = (0..20).map(|i| format!("Use{i}")).collect();
+    rows.extend(uses.iter().map(|n| (n.clone(), format!("VU{n}"), inputs.join(" + "))));
+    rows.push(("Root".to_owned(), "V9".to_owned(), uses.join(" + ")));
+    rows.extend((0..12).map(|i| (format!("After{i}"), format!("VA{i}"), "Root".to_owned())));
+    let rows: Vec<E<'_>> =
+        rows.iter().map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str())).collect();
+    let mut hub = doc(0, "C:\\Work\\Hub.par", DocumentKind::Part, &rows);
+    hub.focus = true;
+    read(vec![hub])
+}
+
+#[test]
+fn the_loop_shown_runs_through_the_entry_asked_for() {
+    let out = text(&hub(), &request(Some("C"), None), BIG).unwrap();
+    has(&out, "Hub.par: C -> Hub.par: Mid -> Hub.par: C.");
+}
+
+#[test]
+fn a_large_tree_up_leaves_room_for_the_tree_down() {
+    let out = text(&hub(), &request(Some("Root"), None), BIG).unwrap();
+    has(&out, "What follows it (whose formulas use it), 3 level(s):\n");
+    has(&out, "Hub.par: After11");
+    has(&out, "(this tree was cut at `limit` lines)");
+    assert!(!out.contains("more lines not shown"), "{out}");
+}
+
+#[test]
+fn a_doubtful_entry_is_named_in_the_partial_note() {
+    let mut read = model();
+    read.documents[1].doubtful = 1;
+    let out = text(&read, &request(None, None), BIG).unwrap();
+    has(&out, "1 entries have a name or formula that was not read whole");
+    has(&out, "a loop could be missed");
+}
+
 #[test]
 fn the_limit_cuts_lines_and_says_so() {
     let mut req = request(None, None);

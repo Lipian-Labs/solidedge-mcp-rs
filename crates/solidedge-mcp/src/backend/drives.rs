@@ -147,6 +147,9 @@ pub struct DriveDocument {
     pub entries: Vec<DriveEntry>,
     /// How many entries Solid Edge did not return.
     pub unreadable: usize,
+    /// How many entries read have a name, system name or formula that was not answered or
+    /// was cut: what they use, or who uses them, may be missing from the graph.
+    pub doubtful: usize,
     /// Why the entries stop before `total`, when they do.
     pub cut: Option<Stop>,
     /// The top-level occurrences, read only for an assembly with links.
@@ -168,6 +171,7 @@ impl DriveDocument {
             total: 0,
             entries: Vec::new(),
             unreadable: 0,
+            doubtful: 0,
             cut: None,
             children: None,
         }
@@ -179,6 +183,7 @@ impl DriveDocument {
         self.state == TableState::Read
             && self.cut.is_none()
             && self.unreadable == 0
+            && self.doubtful == 0
             && self.source == VariableSource::Query
             && self.entries.len() >= self.total
     }
