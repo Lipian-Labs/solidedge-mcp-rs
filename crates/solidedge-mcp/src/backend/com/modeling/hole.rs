@@ -57,7 +57,9 @@ use super::{call_object, get_object, integer, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, view};
 use crate::backend::features::FeatureStatus;
-use crate::backend::modeling::hole::{HoleDone, HoleExtent, HoleMade, HoleSpec, Located, ThreadRead};
+use crate::backend::modeling::hole::{
+    HoleDone, HoleExtent, HoleMade, HoleSpec, Located, ThreadRead,
+};
 use crate::backend::modeling::{DocId, Needs, PROFILE_CLOSED, Point, VolumeAccuracy};
 
 /// The objects every hole of one call needs, and what was asked.

@@ -340,9 +340,8 @@ fn a_physical_thread_is_checked_as_a_cosmetic_one() {
     let good = Thread { physical: true, ..unc(deep) };
     assert!(spec(vec![at(0.0, 0.0)], HoleShape::tapped(good, finite(10.0))).checked().is_ok());
     let too_deep = Thread { physical: true, ..unc(ThreadDepth::Finite(mm(12.0))) };
-    let err = spec(vec![at(0.0, 0.0)], HoleShape::tapped(too_deep, finite(10.0)))
-        .checked()
-        .unwrap_err();
+    let err =
+        spec(vec![at(0.0, 0.0)], HoleShape::tapped(too_deep, finite(10.0))).checked().unwrap_err();
     assert!(err.contains("`thread_depth` is 12 mm, deeper than the hole's `depth`"), "{err}");
 }
 

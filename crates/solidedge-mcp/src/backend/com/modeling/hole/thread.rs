@@ -33,7 +33,9 @@ use se_com::automation::{Handle, Target, Value};
 use crate::backend::BackendError;
 use crate::backend::com::modeling::refusal;
 use crate::backend::com::{Act, Automation, Reader};
-use crate::backend::modeling::hole::thread::{FIT_EXACT, SUBTYPE_STANDARD_THREAD, TREATMENT_TAPPED};
+use crate::backend::modeling::hole::thread::{
+    FIT_EXACT, SUBTYPE_STANDARD_THREAD, TREATMENT_TAPPED,
+};
 use crate::backend::modeling::hole::{HoleExtent, HoleSpec, Thread, ThreadDepth, ThreadRead};
 
 /// Set the thread of `data`, read it back and check it, and the spacing of `spec`'s centres

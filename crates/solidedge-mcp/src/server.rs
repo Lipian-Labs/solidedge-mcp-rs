@@ -1662,8 +1662,9 @@ impl SolidEdgeServer {
     /// UNC"), an optional `thread_depth` (the full depth by default), `left_handed` and
     /// `physical_thread`; then `depth` (with an optional V `bottom_angle`) or `through_all:
     /// true`, into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
-    /// hole's sizes come from the hole database Solid Edge is set to use, and an unknown size is
-    /// refused (Solid Edge has no list of sizes; a dry run cannot check it). Its thread is
+    /// hole's sizes come from the hole database Solid Edge is set to use, and
+    /// an unknown size is refused (Solid Edge has no list of sizes; a dry run cannot check it).
+    /// Its thread is
     /// cosmetic unless `physical_thread: true` models it in the solid, which needs a pitch for
     /// the size in the hole database: a thread Solid Edge does not model is deleted again with
     /// its hole and is an error result. The part must already have a body.
