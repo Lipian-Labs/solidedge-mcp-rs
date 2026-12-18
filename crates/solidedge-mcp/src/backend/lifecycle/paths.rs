@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The path checks of `se_open` and `se_save`, on the real file system, before anything is
-//! sent.
+//! The path checks of `se_open`, `se_save` and `se_export`, on the real file system, before
+//! anything is sent.
 //!
 //! `se_open` takes an existing, non-empty Solid Edge file: the shape rules of
 //! [`file_path`](crate::backend::file_path), an extension of [`OPEN_EXTENSIONS`], then the
@@ -8,7 +8,7 @@
 //! still be on a drive letter. `se_save`'s new file follows the rules of `se_drawing`'s PDF
 //! copy: a folder that exists, a file that does not, the extension of the document's kind, and
 //! no network drive (a UNC path, or a drive Windows reports as remote), the check
-//! `se_links_repoint` uses.
+//! `se_links_repoint` uses. `se_export`'s new file shares the last three ([`local_new_file`]).
 
 use std::fs;
 use std::io::ErrorKind as IoKind;
@@ -100,22 +100,35 @@ pub fn check_save_as_path(text: &str, kind: DocumentKind) -> Result<String, Stri
     if !has_extension(path, &[extension]) {
         return Err(format!("`as` must end in .{extension} for this {} document.", kind.label()));
     }
+    local_new_file(path, "as")
+}
+
+/// The new file `path` (its shape and extension already checked), named `field` in the
+/// sentences: its folder exists and is not on a network drive, and nothing is at the file yet.
+/// Answers the path with its folder in canonical form, which is what Solid Edge gets.
+/// `se_save`'s `as` and `se_export`'s `path` share it.
+///
+/// # Errors
+///
+/// A sentence naming what is wrong; the path is quoted only through the caller.
+pub fn local_new_file(path: &Path, field: &str) -> Result<String, String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err("`as` must name a file in a folder.".to_owned());
+        return Err(format!("`{field}` must name a file in a folder."));
     };
     let folder = fs::canonicalize(parent)
         .ok()
         .filter(|_| parent.is_dir())
         .and_then(|p| plain(&p))
-        .ok_or_else(|| "`as`'s folder does not exist; give a folder that exists.".to_owned())?;
+        .ok_or_else(|| format!("`{field}`'s folder does not exist; give a folder that exists."))?;
     if on_network(&DiskFiles, &folder) {
-        return Err("`as` is on a network drive; this server does not write there. Give a file \
-                    in a local folder."
-            .to_owned());
+        return Err(format!(
+            "`{field}` is on a network drive; this server does not write there. Give a file in \
+             a local folder."
+        ));
     }
     let target = Path::new(&folder).join(name);
     free(&target, NEW_FILE)?;
-    target.to_str().map(str::to_owned).ok_or_else(|| "`as` is not valid Unicode.".to_owned())
+    target.to_str().map(str::to_owned).ok_or_else(|| format!("`{field}` is not valid Unicode."))
 }
 
 /// The check of [`check_save_as_path`] again, right before `SaveAs`: nothing may be at `path`.
@@ -125,6 +138,15 @@ pub fn check_save_as_path(text: &str, kind: DocumentKind) -> Result<String, Stri
 /// [`DocumentRefusal::TargetTaken`] when something is there or that cannot be told.
 pub fn still_free(path: &str) -> Result<(), DocumentRefusal> {
     free(Path::new(path), NEW_FILE).map_err(DocumentRefusal::TargetTaken)
+}
+
+/// The same check right before `SaveCopyAs` (`se_export`).
+///
+/// # Errors
+///
+/// [`DocumentRefusal::ExportTargetTaken`] when something is there or that cannot be told.
+pub fn still_free_for_export(path: &str) -> Result<(), DocumentRefusal> {
+    free(Path::new(path), NEW_FILE).map_err(DocumentRefusal::ExportTargetTaken)
 }
 
 /// Whether a document's own file at `path` is on a network drive: its canonical form when it

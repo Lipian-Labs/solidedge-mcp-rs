@@ -29,7 +29,8 @@ use solidedge_mcp::backend::{
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{
-    INSTALL_TOOL, LINKS_REPOINT_TOOL, MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer,
+    DOCUMENT_TOOLS, INSTALL_TOOL, LINKS_REPOINT_TOOL, MODELING_TOOLS, SdkSettings, ServerOptions,
+    SolidEdgeServer,
 };
 
 /// Cubic metres per cubic inch (the stand-in reports volumes with it).
@@ -369,7 +370,8 @@ async fn every_tool_that_is_not_read_only_is_audited_and_no_other() {
         .map(|t| t.name.to_string())
         .collect();
     // The tools known to change something must stay annotated so.
-    let known = MODELING_TOOLS.iter().chain(&[INSTALL_TOOL, LINKS_REPOINT_TOOL, "se_call"]);
+    let fixed = [INSTALL_TOOL, LINKS_REPOINT_TOOL, "se_call"];
+    let known = MODELING_TOOLS.iter().chain(&DOCUMENT_TOOLS).chain(&fixed);
     for name in known {
         assert!(writes.iter().any(|w| w == name), "{name} must not be annotated read-only");
     }

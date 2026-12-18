@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The COM side of `se_open`, `se_save` and `se_close`, on the session registry (see
-//! `backend::lifecycle` for the rules and the dialogs they avoid).
+//! `backend::lifecycle` for the rules and the dialogs they avoid). `se_export` shares the
+//! registered-document lookup (`identify`) and `with_note`.
 //!
 //! # Members used
 //!
@@ -41,7 +42,7 @@ fn names_file(full: Option<&str>, spec: &OpenSpec) -> bool {
 }
 
 /// `note` added to what an error says, whatever its kind.
-fn with_note(error: BackendError, note: &str) -> BackendError {
+pub(super) fn with_note(error: BackendError, note: &str) -> BackendError {
     match error {
         BackendError::Failed { cause } => {
             BackendError::Failed { cause: format!("{cause} ({note})") }
@@ -72,14 +73,14 @@ fn drop_doc<A: Automation>(reader: &mut Reader<'_, A>, registry: &mut Registry, 
 
 /// A registered document read for the first time in a call: its handle, name and full path
 /// (`Some("")`: never saved). One the user closed is dropped from the registry.
-struct Identified {
-    handle: Handle,
-    name: Option<String>,
-    full: Option<String>,
+pub(super) struct Identified {
+    pub(super) handle: Handle,
+    pub(super) name: Option<String>,
+    pub(super) full: Option<String>,
 }
 
 /// Read registered document `id`'s identity; an object gone drops it from the registry.
-fn identify<A: Automation>(
+pub(super) fn identify<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
     id: DocId,

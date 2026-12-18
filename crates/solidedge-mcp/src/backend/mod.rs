@@ -31,6 +31,7 @@ pub mod constraints;
 mod document_ref;
 pub mod drawing;
 pub mod drives;
+pub mod export;
 pub mod features;
 pub mod file_path;
 pub mod formula;
@@ -48,6 +49,7 @@ pub use document_ref::DocumentRef;
 pub use drawing::{
     Background, DimensionsDone, DrawingDone, DrawingSpec, Placement, SheetSize, ViewDone, ViewKind,
 };
+pub use export::{ExportFormat, ExportSpec, Exported};
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
@@ -813,6 +815,18 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::document_save`].
     fn document_close(&self, _spec: &CloseSpec) -> Result<Outcome<Closed>, BackendError> {
         Err(BackendError::Unsupported { what: "closing documents".to_owned() })
+    }
+
+    /// `se_export`: write a copy of a registered document to the new file of `spec`
+    /// (`SaveCopyAs`, the file checked free again right before), then re-read the document's
+    /// `FullName` and `Dirty` and check the file. The default answers that this backend cannot
+    /// export documents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::document_save`].
+    fn document_export(&self, _spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
+        Err(BackendError::Unsupported { what: "exporting documents".to_owned() })
     }
 
     /// `se_release`: give back handles the generic calls kept (all, or those named; one that

@@ -26,8 +26,8 @@ use super::DocumentKind;
 use super::modeling::{DocId, MAX_DOCUMENTS};
 
 pub use self::paths::{
-    check_open_path, check_save_as_path, file_size, kind_from_extension, own_file_on_network,
-    still_free,
+    check_open_path, check_save_as_path, file_size, kind_from_extension, local_new_file,
+    own_file_on_network, still_free, still_free_for_export,
 };
 
 /// The extensions `se_open` takes: part, sheet metal, assembly, draft, weldment.
@@ -111,6 +111,8 @@ pub enum DocumentRefusal {
     OnNetwork,
     /// `se_save`: the new file is no longer free right before `SaveAs`; the sentence why.
     TargetTaken(String),
+    /// `se_export`: the new file is no longer free right before `SaveCopyAs`; the sentence why.
+    ExportTargetTaken(String),
     /// `se_close`: the document has unsaved changes (`known`), or Solid Edge did not say.
     Unsaved {
         /// Whether `Dirty` answered true (else it did not answer).
@@ -156,6 +158,7 @@ impl fmt::Display for DocumentRefusal {
                  Give `as` with a new file in a local folder.",
             ),
             Self::TargetTaken(cause) => write!(f, "Nothing was saved. {cause}"),
+            Self::ExportTargetTaken(cause) => write!(f, "Nothing was exported. {cause}"),
             Self::Unsaved { known: true } => f.write_str(
                 "The document has changes that are not saved; save them with se_save first, or \
                  pass `discard: true` to close it without them.",

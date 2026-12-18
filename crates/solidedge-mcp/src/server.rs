@@ -7,8 +7,8 @@
 //! Design Manager; `se_links_repoint` changes them (`full` mode only). `se_get`, `se_call` and
 //! `se_release` reach any indexed member by name, checked against the index and the target's
 //! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
-//! `se_open`, `se_save` and `se_close` open, save and close documents the session holds
-//! (`engineer` and `full` mode only).
+//! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
+//! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
 //!
 //! # Permission mode
 //!
@@ -117,7 +117,9 @@ results are kept as handles (at most 64; se_release gives them back). se_call ru
 unless SE_MCP_MODE=full.
 12. se_open opens a Solid Edge file by absolute path and returns an id (doc-1, ...); se_save saves \
 such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
-or full). A file already open in Solid Edge that this session did not open is not taken over.";
+or full). A file already open in Solid Edge that this session did not open is not taken over. \
+se_export writes a copy of such a document to a new file as STEP, Parasolid, IGES, STL, JT, PDF, \
+DXF or DWG, by the file's extension and the document's kind; pictures come from se_view.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -141,8 +143,9 @@ pub const MODELING_TOOLS: [&str; 12] = [
     "se_drawing",
 ];
 
-/// The tools that open, save and close documents, removed from the router in `readonly` mode.
-pub const DOCUMENT_TOOLS: [&str; 3] = ["se_open", "se_save", "se_close"];
+/// The tools that open, save, close and export documents, removed from the router in
+/// `readonly` mode.
+pub const DOCUMENT_TOOLS: [&str; 4] = ["se_open", "se_save", "se_close", "se_export"];
 
 /// The tool that changes links between files on disk, removed from the router unless the mode
 /// is `full`.
@@ -1943,6 +1946,42 @@ impl SolidEdgeServer {
         };
         let answer =
             self.run_live(move |b| b.document_close(&spec).map(live::lifecycle::close_answer));
+        live_result(answer.await)
+    }
+
+    /// Write a copy of a document se_part_new created or se_open opened (`document`, e.g.
+    /// "doc-1") to a new file (`path`: absolute, in a local folder that exists; an existing file
+    /// is refused and never overwritten). The extension picks the format: .stp, .step, .x_t,
+    /// .igs, .stl, .jt, .pdf or .dxf for a part or sheet metal part, the same but .dxf for an
+    /// assembly, .pdf, .dxf or .dwg for a draft; any other pair is refused, since Solid Edge
+    /// would write a copy in its own format under the foreign name. IGES takes about 7 s, close
+    /// to the default 10 s call timeout. The open document keeps its name. Checks the file
+    /// afterwards (there, not empty, not a native copy, the format's own first bytes) and that
+    /// the document did not change; a file that fails is left on disk. Pictures come from
+    /// se_view. `dry_run: true` checks only. `engineer` and `full` mode only.
+    #[tool(annotations(
+        title = "Export a Solid Edge document",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_export(
+        &self,
+        Parameters(args): Parameters<live::export::ExportArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let dry_run = args.dry_run == Some(true);
+        let checked = off_thread(move || live::export::prepare_export(&args, &registered));
+        let spec = match checked.await {
+            Ok(spec) => spec,
+            Err(result) => return result,
+        };
+        if dry_run {
+            return text_result(live::export::export_dry_run(&spec), "");
+        }
+        let answer =
+            self.run_live(move |b| b.document_export(&spec).map(live::export::export_answer));
         live_result(answer.await)
     }
 

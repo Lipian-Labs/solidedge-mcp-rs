@@ -498,6 +498,10 @@ impl Backend for ComBackend {
     fn document_close(&self, spec: &CloseSpec) -> Result<Outcome<Closed>, BackendError> {
         self.run_model(|reader, registry| lifecycle::close(reader, registry, spec))
     }
+
+    fn document_export(&self, spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
+        self.run_model(|reader, registry| export::export(reader, registry, spec))
+    }
 }
 
 /// How [`Reader::act`] reaches a member.
@@ -1034,6 +1038,7 @@ mod tests;
 mod document;
 mod drawing;
 mod drives;
+mod export;
 mod features;
 mod generic;
 mod lifecycle;
@@ -1046,6 +1051,7 @@ mod variables;
 mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
+use super::export::{ExportSpec, Exported};
 use super::generic::{GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest};
 use super::lifecycle::{CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 use super::modeling::hole::{HoleDone, HoleSpec};

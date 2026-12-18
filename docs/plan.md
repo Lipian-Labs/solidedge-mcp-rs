@@ -105,6 +105,20 @@ flowchart LR
     - Outcomes: `done`, `dry_run` (by the arguments, only for the tools that have a dry run: the named list of tools with a `dry_run` flag, checked against their input schemas by a test, and `se_links_repoint` without `apply`; and not an error), `refused` (the arguments did not fit the tool's input, so it never ran) and `error` (an error result). The wrapper cannot tell an error result refused before anything was sent from one that failed after, so both are `error`; the answer's first line, which is logged, says which.
     - Arguments are only what the client sent, capped (strings, list lengths, depth, total size); `serde_json` escapes control characters, so no argument can forge a line. Files are only appended to; at 10 MiB a month goes on in `-2`, `-3`, ...; nothing is rewritten or deleted. Lines are whole under overlapping calls (a mutex, one `write_all` per line); after a write that failed part-way the next line in that file begins with a line break. Both lines are written on tokio's blocking pool; the start line is awaited before the tool runs.
     - The environment never turns the log off. Tests pass `AuditSetting::Off` in code so they never write to the real per-user folder; when `LOCALAPPDATA` is unset and `SE_MCP_AUDIT` names no absolute folder, `serve` does not start.
+16. **Export writes a copy by a closed table of formats and checks the file afterwards** (issue #80). `se_export` is offered in `engineer` and `full` mode; it sends `Document.SaveCopyAs(path)` (one argument), which picks the format from the extension and leaves the open document's name and `Dirty` alone.
+    - Formats, measured on Solid Edge 2026; exactly these are offered and every other pair is refused with a sentence listing what the kind takes:
+
+      | Kind | Extensions |
+      |---|---|
+      | part, sheet metal | `stp`, `step`, `x_t`, `igs`, `stl`, `jt`, `pdf`, `dxf` |
+      | assembly | `stp`, `step`, `x_t`, `igs`, `stl`, `jt`, `pdf` |
+      | draft | `pdf`, `dxf`, `dwg` |
+
+      Weldments and other kinds are refused as not measured. An assembly to `dxf` or `dwg` shows a dialog and fails.
+    - A pair Solid Edge does not translate does not fail: it silently writes a copy in the native format under the foreign name (a draft to `stp`, `x_t`, `stl` or `jt`, a sheet metal part to `dwg`, any model to `png` or `jpg`). So the table is a closed list, and the file is checked after the call: it exists, is not empty, does not start with the native compound-file signature (`D0 CF 11 E0 A1 B1 1A E1`), and starts with the format's own signature where one was measured (STEP `ISO-10303-21`, Parasolid text `**ABCDEFGHIJ`, PDF `%PDF-`, JT `Version `, DXF optional blanks, `0`, a line break and `SECTION`, DWG `AC10`; IGES and STL have no fixed start). Only the first 64 bytes are read. The document's `FullName` and `Dirty` are re-read too. A file that fails is an error result that names it and says it was left on disk; the server never deletes files.
+    - No overwrite: an existing target shows an overwrite dialog and the call never returns, so the target must be a new file, checked before anything is sent and again right before the call, with the path rules of `se_save`'s `as`. Nothing is written on a network drive. `DisplayAlerts` is never changed (decision 14).
+    - Times measured: STEP 0.1 to 0.3 s, Parasolid under 0.1 s, PDF about 1 s, IGES about 7 s, close to the default 10 s call timeout; the tool text and a timeout's error say so.
+    - Images are not offered: `se_view` makes pictures.
 
 ## Repository layout
 
@@ -132,7 +146,7 @@ The STA worker, attaching to the running Solid Edge, late-bound get/call/put by 
 
 ### Phase 3: Session, export and safety
 
-Open, new, save and close, limited to documents the session opened. Export to STEP, DXF, PDF and images. The permission modes, an audit log of every write, and write-then-re-read verification.
+Open, new, save and close, limited to documents the session opened (decision 14). Export to STEP, Parasolid, IGES, STL, JT, PDF, DXF and DWG by a measured table of formats per kind, checked after writing (decision 16); images come from `se_view`. The permission modes, an audit log of every write, and write-then-re-read verification.
 
 ### Phase 4: API coverage
 
