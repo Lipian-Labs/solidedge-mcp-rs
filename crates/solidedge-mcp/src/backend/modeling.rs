@@ -475,6 +475,7 @@ impl Registered {
 mod cutout;
 mod geometry;
 pub mod hole;
+pub mod suppress;
 
 #[cfg(test)]
 mod tests;

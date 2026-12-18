@@ -112,7 +112,7 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 10] = [
+pub const MODELING_TOOLS: [&str; 11] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
@@ -122,6 +122,7 @@ pub const MODELING_TOOLS: [&str; 10] = [
     "se_hole",
     "se_view",
     "se_variable_set",
+    "se_feature_suppress",
     "se_drawing",
 ];
 
@@ -1676,6 +1677,48 @@ impl SolidEdgeServer {
             .run_live(move |b| {
                 let done = b.variable_set(&spec)?;
                 Ok(live::variable_set::set_text(&spec, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Suppress a feature of a part se_part_new created or bring it back, by hand or driven
+    /// by a variable, so one model can switch features on and off from its variable table:
+    /// `feature` (its name as se_features prints it, e.g. "Hole_1") and exactly one of
+    /// `suppressed` (true or false) or `formula` for the feature's suppress variable (the
+    /// feature is suppressed when it gives 1 and present when it gives 0, e.g. "NoHole" or
+    /// "IF(Width < 0.025, 1, 0)"; lengths inside a formula are plain numbers in metres; ""
+    /// removes the formula and keeps the state). A feature whose suppress variable has a
+    /// formula takes no state by hand, and a formula that would close a loop is refused with
+    /// the loop printed. `name` renames the suppress variable. Re-reads the feature, the
+    /// variable, the variables its formula uses (se_variable_set on those then switches the
+    /// feature), the body volume before and after ("none read" with the base feature
+    /// suppressed), and any feature now failed (an error then). `dry_run: true` checks only.
+    /// `full` mode only.
+    #[tool(annotations(
+        title = "Suppress or unsuppress a feature of a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_feature_suppress(
+        &self,
+        Parameters(args): Parameters<live::suppress::FeatureSuppressArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let spec = match live::suppress::prepare_suppress(&args, &registered) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            let what = live::suppress::suppress_summary(&spec);
+            return text_result(live::modeling::dry_run_text(&what), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.feature_suppress(&spec)?;
+                Ok(live::suppress::suppress_text(&spec, &done))
             })
             .await;
         live_result(answer)

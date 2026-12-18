@@ -503,7 +503,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_read_only_in_every_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 17), (Mode::Engineer, 18), (Mode::Full, 29)] {
+    for (mode, count) in [(Mode::ReadOnly, 17), (Mode::Engineer, 18), (Mode::Full, 30)] {
         let client = connect("list", mode, workshop()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

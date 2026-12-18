@@ -62,10 +62,17 @@ struct Effect {
     value: Value,
 }
 
+/// A put of `on` (object, member) fails with `error`.
+struct PutError {
+    on: (String, String),
+    error: fn() -> AutomationError,
+}
+
 #[derive(Default)]
 pub(in crate::backend::com) struct Fake {
     answers: Mutex<HashMap<(String, String), Answer>>,
     refused_puts: Vec<(String, String)>,
+    put_errors: Vec<PutError>,
     effects: Vec<Effect>,
     live: Mutex<HashMap<Handle, String>>,
     minted: Mutex<u32>,
@@ -105,6 +112,16 @@ impl Fake {
     /// A put of `member` on `object` is refused with an exception.
     pub(in crate::backend::com) fn refuse_put(&mut self, object: &str, member: &str) {
         self.refused_puts.push(key(object, member));
+    }
+
+    /// A put of `member` on `object` fails with `error`.
+    pub(in crate::backend::com) fn fail_put(
+        &mut self,
+        object: &str,
+        member: &str,
+        error: fn() -> AutomationError,
+    ) {
+        self.put_errors.push(PutError { on: key(object, member), error });
     }
 
     /// See [`Effect`].
@@ -228,6 +245,9 @@ impl Automation for Fake {
         self.log.lock().unwrap().push(format!("put {object}.{name}={shown}"));
         if self.refused_puts.contains(&key(&object, name)) {
             return Err(refused());
+        }
+        if let Some(failing) = self.put_errors.iter().find(|p| p.on == key(&object, name)) {
+            return Err((failing.error)());
         }
         self.answers.lock().unwrap().insert(key(&object, name), Answer::Val(value));
         self.apply(&object, name);
