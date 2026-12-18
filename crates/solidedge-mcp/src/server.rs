@@ -94,7 +94,11 @@ its bill of materials (one row per file, quantities multiplied down the levels);
 active document unless `document` names another, and change nothing.
 8. se_selection shows what is selected in a document, and se_features the feature list of a part \
 or sheet metal document in tree order with its flags; both read the active document unless \
-`document` names another, and change nothing.";
+`document` names another, and change nothing.
+9. se_drives shows what drives what among the variables and dimensions of all open documents: \
+loops first (a loop across files is an error Solid Edge does not report), inputs and warnings; \
+with `name` the trees of one entry, with `formula` too a check for a loop before sending it. It \
+changes nothing.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -1264,6 +1268,44 @@ impl SolidEdgeServer {
         let answer = self
             .run_live(move |b| {
                 live::features::answer(b, document.as_deref(), page, MAX_RESULT_CHARS)
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// What drives what among the variables and dimensions of every open document in the
+    /// running Solid Edge (read only; nothing is opened or changed). Without `name`: loops
+    /// first (a loop across files is an error Solid Edge does not report; every update
+    /// changes the sizes again), then per document how many entries, how many have formulas
+    /// and how many link to another file, the inputs (no formula, used by others), and
+    /// warnings (an assembly following a file it contains, links not updated yet, links to
+    /// files not open). With `name` (a variable or dimension of `document`, the active one by
+    /// default): what drives it and what follows it as trees, `depth` levels (default 3, at
+    /// most 10). With `name` and `formula`: whether giving it that formula would close a loop,
+    /// across files too. `limit` caps the lines (default 200). File names only, unless
+    /// `paths`.
+    #[tool(annotations(
+        title = "Show what drives what among Solid Edge variables",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_drives(
+        &self,
+        Parameters(args): Parameters<live::drives::DrivesArgs>,
+    ) -> CallToolResult {
+        if let Err(e) = check_opt("document", args.document.as_ref(), MAX_DOCUMENT_NAME_BYTES) {
+            return error_result(e);
+        }
+        let request = match live::drives::DrivesRequest::new(&args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        let document = given(args.document.as_ref()).map(str::to_owned);
+        let answer = self
+            .run_live(move |b| {
+                live::drives::answer(b, document.as_deref(), &request, MAX_RESULT_CHARS)
             })
             .await;
         live_result(answer)
