@@ -152,6 +152,18 @@ fn dry_runs_are_read_from_the_arguments() {
 }
 
 #[test]
+fn a_tool_without_a_dry_run_is_never_a_dry_run() {
+    let asked = object(json!({"dry_run": true}));
+    // se_sdk_install ignores the unknown field and installs.
+    assert!(!is_dry_run("se_sdk_install", &asked));
+    assert!(!is_dry_run("se_call", &asked));
+    assert!(!is_dry_run("se_view", &asked));
+    for tool in DRY_RUN_TOOLS {
+        assert!(is_dry_run(tool, &asked), "{tool}");
+    }
+}
+
+#[test]
 fn an_ending_keeps_the_first_line_of_the_answer_cut() {
     let ending = Ending::new(Outcome::Done, "Created doc-3.\nNext: se_sketch.");
     assert_eq!(ending, Ending { outcome: Outcome::Done, text: "Created doc-3.".to_owned() });

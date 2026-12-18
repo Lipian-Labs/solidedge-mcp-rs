@@ -16,9 +16,6 @@ fn an_absolute_folder_in_the_variable_is_used() {
     let (setting, warning) = AuditSetting::from_env(&env).unwrap();
     assert_eq!(setting, AuditSetting::Folder(AuditFolder::new(PathBuf::from(r"D:\logs\audit"))));
     assert_eq!(warning, None);
-    let env = FixedEnv(&[("SE_MCP_AUDIT", r"\\server\share\audit")]);
-    let (setting, _) = AuditSetting::from_env(&env).unwrap();
-    assert_eq!(setting.folder(), Some(Path::new(r"\\server\share\audit")));
 }
 
 #[test]
@@ -31,20 +28,59 @@ fn unset_or_empty_gives_the_per_user_folder() {
 }
 
 #[test]
-fn a_folder_that_is_not_absolute_is_refused_with_a_warning() {
-    for value in ["audit", r"logs\audit", r"\audit", "C:audit", "off"] {
+fn a_folder_that_is_not_absolute_and_local_is_refused_with_a_warning() {
+    let refused = [
+        "audit",
+        r"logs\audit",
+        r"\audit",
+        "C:audit",
+        "off",
+        r"\\server\share\audit",
+        "//server/share/audit",
+        r"\\?\C:\audit",
+        r"\\?\UNC\server\share\audit",
+        r"\\.\C:\audit",
+    ];
+    for value in refused {
         let env = FixedEnv(&[LOCAL, ("SE_MCP_AUDIT", value)]);
         let (setting, warning) = AuditSetting::from_env(&env).unwrap();
         assert_eq!(setting.folder(), Some(default_folder().as_path()), "{value}");
         assert_eq!(
             warning.unwrap(),
             format!(
-                "SE_MCP_AUDIT=\"{value}\" is not an absolute folder; the audit log is kept in {} \
-                 instead",
+                "SE_MCP_AUDIT=\"{value}\" is not an absolute folder on a local drive; the \
+                 audit log is kept in {} instead",
                 default_folder().display()
             )
         );
     }
+}
+
+/// An environment whose drive N: is a network drive.
+struct MappedN<'a>(FixedEnv<'a>);
+
+impl Env for MappedN<'_> {
+    fn var(&self, key: &str) -> Option<std::ffi::OsString> {
+        self.0.var(key)
+    }
+
+    fn is_remote_drive(&self, letter: char) -> bool {
+        letter.eq_ignore_ascii_case(&'n')
+    }
+}
+
+#[test]
+fn a_folder_on_a_network_drive_is_refused() {
+    let env = MappedN(FixedEnv(&[LOCAL, ("SE_MCP_AUDIT", r"N:\audit")]));
+    let (setting, warning) = AuditSetting::from_env(&env).unwrap();
+    assert_eq!(setting.folder(), Some(default_folder().as_path()));
+    assert!(warning.unwrap().starts_with(r#"SE_MCP_AUDIT="N:\audit" is not an absolute folder"#));
+    let env = MappedN(FixedEnv(&[LOCAL, ("SE_MCP_AUDIT", r"D:\logs")]));
+    assert_eq!(AuditSetting::from_env(&env).unwrap(), (on(r"D:\logs"), None));
+}
+
+fn on(path: &str) -> AuditSetting {
+    AuditSetting::Folder(AuditFolder::new(PathBuf::from(path)))
 }
 
 #[test]

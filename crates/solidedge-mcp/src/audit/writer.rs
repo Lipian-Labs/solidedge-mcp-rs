@@ -5,13 +5,16 @@
 //! file holds the size cap the month goes on in `audit-YYYY-MM-2.jsonl`, `-3`, and so on. Files
 //! are only ever opened to append: nothing is rewritten or deleted. The folder is created when
 //! missing. A mutex keeps lines whole when calls overlap: each line is one `write_all` of the
-//! whole line with its newline, then a flush.
+//! whole line with its newline, then a flush. When a write fails part-way, the next line written
+//! to that file begins with a line break, so the damaged line stays on its own and the next record
+//! is whole.
 //!
 //! [`AuditLog`] numbers the calls of one server (from 1, shared by a call's two lines) and writes
 //! the start and end lines.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,12 +89,17 @@ pub(crate) fn file_name(month: Month, part: u32) -> String {
     }
 }
 
-/// The file last written: its month and part, so a full file is passed over only once.
+/// The file last written: its month and part, so a full file is passed over only once; and the
+/// file whose last write failed, which may end in part of a line.
 #[derive(Debug, Default)]
 struct Cursor {
     month: Option<Month>,
     part: u32,
+    broken: Option<PathBuf>,
 }
+
+/// Writes one buffer to an open log file: [`write_whole`], or a stand-in that fails in tests.
+type WriteBytes = fn(&mut File, &[u8]) -> io::Result<()>;
 
 /// The files of one audit folder.
 #[derive(Debug)]
@@ -99,6 +107,7 @@ pub(crate) struct LogFiles {
     folder: PathBuf,
     max_file_bytes: u64,
     cursor: Mutex<Cursor>,
+    write_bytes: WriteBytes,
 }
 
 impl LogFiles {
@@ -108,6 +117,7 @@ impl LogFiles {
             folder: folder.path.clone(),
             max_file_bytes: folder.max_file_bytes.max(1),
             cursor: Mutex::default(),
+            write_bytes: write_whole,
         }
     }
 
@@ -123,8 +133,17 @@ impl LogFiles {
         fs::create_dir_all(&self.folder).map_err(AuditError::Folder)?;
         let from = if cursor.month == Some(month) { cursor.part } else { 1 };
         let (path, part) = self.free_file(month, from)?;
-        *cursor = Cursor { month: Some(month), part };
-        write_line(&path, line)
+        cursor.month = Some(month);
+        cursor.part = part;
+        let mut file = open_append(&path)?;
+        let bytes: Cow<'_, [u8]> = if cursor.broken.as_ref() == Some(&path) {
+            Cow::Owned([b"\n".as_slice(), line].concat())
+        } else {
+            Cow::Borrowed(line)
+        };
+        let written = (self.write_bytes)(&mut file, &bytes);
+        cursor.broken = written.is_err().then(|| path.clone());
+        written.map_err(|cause| file_error(&path, cause))
     }
 
     /// The first file of `month` from part `from` on that is not full, and its part.
@@ -142,14 +161,15 @@ impl LogFiles {
     }
 }
 
-/// Open `path` to append (created when missing), write `line` with one call, flush.
-fn write_line(path: &Path, line: &[u8]) -> Result<(), AuditError> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|cause| file_error(path, cause))?;
-    file.write_all(line).and_then(|()| file.flush()).map_err(|cause| file_error(path, cause))
+/// Open `path` to append, created when missing.
+fn open_append(path: &Path) -> Result<File, AuditError> {
+    OpenOptions::new().create(true).append(true).open(path).map_err(|cause| file_error(path, cause))
+}
+
+/// Write `bytes` with one call, then flush.
+fn write_whole(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.flush()
 }
 
 fn file_error(path: &Path, cause: io::Error) -> AuditError {

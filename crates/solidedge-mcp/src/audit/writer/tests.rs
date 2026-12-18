@@ -111,6 +111,39 @@ fn full_files_left_by_an_earlier_run_are_passed_over_and_kept() {
     assert_eq!(read(&audit.path, "audit-2026-01-3.jsonl"), "new\n");
 }
 
+/// Writes half of the bytes, then fails, as a full disk would.
+fn half_then_fail(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    let half = bytes.get(..bytes.len().checked_div(2).unwrap()).unwrap();
+    file.write_all(half)?;
+    Err(io::Error::other("the disk is full"))
+}
+
+#[test]
+fn a_line_broken_part_way_is_ended_before_the_next() {
+    let scratch = Scratch::new("audit-broken");
+    let audit = folder(&scratch, MAX_FILE_BYTES_FOR_TESTS);
+    let mut files = LogFiles::new(&audit);
+    files.write_bytes = half_then_fail;
+    let err = files.append(b"{\"n\":1}\n", JANUARY).unwrap_err();
+    assert_eq!(err.to_string(), "audit-2026-01.jsonl cannot be written: the disk is full");
+    files.write_bytes = write_whole;
+    files.append(b"{\"n\":2}\n", JANUARY).unwrap();
+    files.append(b"{\"n\":3}\n", JANUARY).unwrap();
+    assert_eq!(read(&audit.path, "audit-2026-01.jsonl"), "{\"n\"\n{\"n\":2}\n{\"n\":3}\n");
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_is_an_error() {
+    let scratch = Scratch::new("audit-unopened");
+    let audit = folder(&scratch, MAX_FILE_BYTES_FOR_TESTS);
+    // A folder where the month's file should be: it cannot be opened to append.
+    fs::create_dir_all(audit.path.join("audit-2026-01.jsonl")).unwrap();
+    let files = LogFiles::new(&audit);
+    assert!(files.append(b"a\n", JANUARY).is_err());
+    files.append(b"b\n", FEBRUARY).unwrap();
+    assert_eq!(read(&audit.path, "audit-2026-02.jsonl"), "b\n");
+}
+
 #[test]
 fn a_new_month_starts_a_new_file() {
     let scratch = Scratch::new("audit-month");

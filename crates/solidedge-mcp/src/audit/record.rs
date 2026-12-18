@@ -25,8 +25,24 @@ pub(crate) const MAX_ARGS_BYTES: usize = 8192;
 pub(crate) const MAX_TEXT_CHARS: usize = 300;
 /// The key that counts the entries left out of an object.
 const MORE_KEY: &str = "...";
-/// The tools that are a dry run unless `apply` is true (the others: when `dry_run` is true).
-const APPLY_GATED_TOOLS: [&str; 1] = [LINKS_REPOINT_TOOL];
+/// The tools whose input has a `dry_run` flag and that send nothing when it is true. Only these
+/// are recorded as a dry run for `dry_run: true`: a tool without the flag ignores it and does the
+/// real thing. `tests/live_audit.rs` checks this list against the tools' input schemas.
+pub const DRY_RUN_TOOLS: [&str; 11] = [
+    "se_part_new",
+    "se_sketch",
+    "se_extrude",
+    "se_revolve",
+    "se_cut_extrude",
+    "se_cut_revolve",
+    "se_hole",
+    "se_sweep",
+    "se_variable_set",
+    "se_feature_suppress",
+    "se_drawing",
+];
+/// The tools that are a dry run unless `apply` is true.
+pub const APPLY_GATED_TOOLS: [&str; 1] = [LINKS_REPOINT_TOOL];
 
 /// Which line of a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -118,11 +134,15 @@ pub(crate) fn short_args(args: &Map<String, Value>) -> Value {
     short
 }
 
-/// Whether the arguments ask for a dry run: `apply` not true for the tools that need it
-/// (`se_links_repoint`), `dry_run: true` for the others.
+/// Whether the arguments ask for a dry run of a tool that has one: `apply` not true for
+/// [`APPLY_GATED_TOOLS`], `dry_run: true` for [`DRY_RUN_TOOLS`], never for any other tool.
 pub(crate) fn is_dry_run(tool: &str, args: &Map<String, Value>) -> bool {
     let set = |name: &str| args.get(name).and_then(Value::as_bool) == Some(true);
-    if APPLY_GATED_TOOLS.contains(&tool) { !set("apply") } else { set("dry_run") }
+    if APPLY_GATED_TOOLS.contains(&tool) {
+        !set("apply")
+    } else {
+        DRY_RUN_TOOLS.contains(&tool) && set("dry_run")
+    }
 }
 
 /// `text` cut at `max` characters, with a note giving its full length when cut.

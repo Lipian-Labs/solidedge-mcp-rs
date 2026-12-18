@@ -71,7 +71,7 @@ Options:
 Environment:
   SE_MCP_AUDIT        serve: the folder of the audit log, a record of every call of a tool
                       that can change something (default: audit in the per-user data folder).
-                      Must be an absolute path.
+                      Must be an absolute folder on a local drive.
   SE_MCP_HELP_CACHE   Where decompiled help is cached (default: next to the default index).
   SE_MCP_MODE         serve: readonly (default), engineer or full; engineer and full add the
                       se_sdk_install tool. Any other value means readonly.

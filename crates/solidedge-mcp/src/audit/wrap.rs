@@ -8,13 +8,16 @@
 //! of its own, and a tool with no annotation counts as a write.
 //!
 //! A start line that cannot be written refuses the call before the tool reads its arguments. An
-//! end line that cannot be written cannot undo the call: the answer gets one more sentence.
+//! end line that cannot be written cannot undo the call: the answer gets one more sentence. Both
+//! lines are written on tokio's blocking pool, so a slow disk does not stall the runtime thread;
+//! the start line is awaited before the tool runs, and the end line after it answered.
 //!
 //! The outcome: arguments that do not fit the tool's input are `refused` (rmcp rejects them
 //! before the tool runs); an error result is `error`, because from here a refusal before
 //! anything was sent and a failure after look the same; a normal answer is `dry_run` when the
 //! arguments asked for one, else `done`.
 
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -73,7 +76,7 @@ fn boxed<'a>(future: impl Future<Output = Response> + Send + 'a) -> ResponseFutu
     Box::pin(future)
 }
 
-/// One recorded call.
+/// One recorded call: the start line, then the tool, then the end line.
 async fn run<S>(
     log: Arc<AuditLog>,
     inner: Handler<S>,
@@ -81,14 +84,45 @@ async fn run<S>(
 ) -> Response {
     let tool = context.name.clone();
     let args = context.arguments.clone().unwrap_or_default();
-    let started = match log.start(&tool, &args) {
+    let (writer, name, copied) = (Arc::clone(&log), tool.clone(), args.clone());
+    let started = match blocking(move || writer.start(&name, &copied)).await {
         Ok(started) => started,
-        Err(err) => return Ok(refusal(&log, &err).into()),
+        Err(failure) => return Ok(refusal(&log, &failure).into()),
     };
     let response = inner(context).await;
-    match log.end(&started, &ending(&tool, &args, &response)) {
+    let ended = ending(&tool, &args, &response);
+    let writer = Arc::clone(&log);
+    match blocking(move || writer.end(&started, &ended)).await {
         Ok(()) => response,
-        Err(err) => with_note(response, &unfinished(&log, &err)),
+        Err(failure) => with_note(response, &unfinished(&log, &failure)),
+    }
+}
+
+/// Why a line was not written: the writer failed, or its blocking task stopped.
+#[derive(Debug)]
+enum LogFailure {
+    /// The writer's error.
+    Write(AuditError),
+    /// The blocking task panicked or was cancelled.
+    Stopped(tokio::task::JoinError),
+}
+
+impl fmt::Display for LogFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Write(err) => write!(f, "{err}"),
+            Self::Stopped(err) => write!(f, "the log writer stopped unexpectedly: {err}"),
+        }
+    }
+}
+
+/// Run a write of the log on tokio's blocking pool and wait for it.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AuditError> + Send + 'static,
+) -> Result<T, LogFailure> {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(written) => written.map_err(LogFailure::Write),
+        Err(stopped) => Err(LogFailure::Stopped(stopped)),
     }
 }
 
@@ -120,7 +154,7 @@ fn first_text(result: &CallToolResult) -> &str {
 }
 
 /// The error result of a call refused because its start line could not be written.
-fn refusal(log: &AuditLog, err: &AuditError) -> CallToolResult {
+fn refusal(log: &AuditLog, err: &dyn fmt::Display) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(format!(
         "Refused, and nothing was done: this call could not be recorded in the audit log in {} \
          ({err}). Make that folder writable, or set {AUDIT_ENV} to a folder that can be written \
@@ -130,7 +164,7 @@ fn refusal(log: &AuditLog, err: &AuditError) -> CallToolResult {
 }
 
 /// The sentence added when the end line could not be written.
-fn unfinished(log: &AuditLog, err: &AuditError) -> String {
+fn unfinished(log: &AuditLog, err: &dyn fmt::Display) -> String {
     format!(
         "The call ran, but the audit log in {} could not record how it ended ({err}).",
         log.folder().display()

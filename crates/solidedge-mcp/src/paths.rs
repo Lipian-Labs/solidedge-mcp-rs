@@ -50,6 +50,12 @@ pub trait Env {
     fn registry_install_root(&self) -> Option<PathBuf> {
         None
     }
+
+    /// Whether the drive with letter `letter` is a network drive, as Windows reports it. `false`
+    /// by default, so tests are hermetic.
+    fn is_remote_drive(&self, _letter: char) -> bool {
+        false
+    }
 }
 
 /// The process environment.
@@ -65,6 +71,10 @@ impl Env for ProcessEnv {
         // `find_install_root` reads SE_MCP_INSTALL first; callers ask only when it is unset or
         // empty, and an empty value makes it fall through to the registry as well.
         se_com::typelib::find_install_root()
+    }
+
+    fn is_remote_drive(&self, letter: char) -> bool {
+        se_com::volume::drive_kind(letter) == se_com::volume::DriveKind::Remote
     }
 }
 
@@ -302,6 +312,18 @@ pub fn locate_sdk(
     }
 }
 
+/// Whether `path` is, or may be, on another computer: anything but a drive letter (`X:`), so a
+/// UNC or device path (two leading slashes of either kind) and every odd form count as network,
+/// to be safe; and a drive letter that `is_remote_drive` reports as a network drive.
+#[must_use]
+pub fn on_network(path: &str, is_remote_drive: impl Fn(char) -> bool) -> bool {
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => is_remote_drive(letter),
+        _ => true,
+    }
+}
+
 /// The last component of a path, for messages that should not show a whole user path.
 #[must_use]
 pub fn last_component(path: &Path) -> String {
@@ -481,6 +503,18 @@ mod tests {
         let flag = PathBuf::from("/flag");
         assert_eq!(sdk_install_root(Some(&flag), &Registry, true), Some(flag));
         assert_eq!(sdk_install_root(None, &FixedEnv(&[]), true), None);
+    }
+
+    #[test]
+    fn network_paths_and_drives() {
+        let remote = |letter: char| letter.eq_ignore_ascii_case(&'n');
+        assert!(on_network(r"\\srv\share\audit", remote));
+        assert!(on_network("//srv/share/audit", remote));
+        assert!(on_network(r"\\?\C:\audit", remote));
+        assert!(on_network(r"\\.\pipe\x", remote));
+        assert!(on_network(r"n:\audit", remote));
+        assert!(!on_network(r"C:\audit", remote));
+        assert!(on_network("odd", remote), "an unknown form counts as network");
     }
 
     #[test]

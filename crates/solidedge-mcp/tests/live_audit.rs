@@ -16,7 +16,7 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
-use solidedge_mcp::audit::{AuditFolder, AuditSetting};
+use solidedge_mcp::audit::{APPLY_GATED_TOOLS, AuditFolder, AuditSetting, DRY_RUN_TOOLS};
 use solidedge_mcp::backend::constraints::ConstraintReport;
 use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
@@ -382,6 +382,27 @@ async fn every_tool_that_is_not_read_only_is_audited_and_no_other() {
         let count = parsed.iter().filter(|line| line["tool"].as_str() == Some(&*tool.name)).count();
         let expected = if writes.contains(&tool.name.to_string()) { 2 } else { 0 };
         assert_eq!(count, expected, "{}", tool.name);
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_dry_run_lists_match_the_tools_inputs() {
+    let client = connect(Mode::Full, AuditSetting::Off, support::seeded()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let takes = |tool: &rmcp::model::Tool, field: &str| {
+        tool.input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .is_some_and(|properties| properties.contains_key(field))
+    };
+    for tool in &tools {
+        let name = &*tool.name;
+        assert_eq!(takes(tool, "dry_run"), DRY_RUN_TOOLS.contains(&name), "{name}: dry_run");
+        assert_eq!(takes(tool, "apply"), APPLY_GATED_TOOLS.contains(&name), "{name}: apply");
+    }
+    for name in DRY_RUN_TOOLS.iter().chain(&APPLY_GATED_TOOLS) {
+        assert!(tools.iter().any(|t| t.name == *name), "{name} is not listed in full mode");
     }
     client.cancel().await.unwrap();
 }

@@ -18,6 +18,7 @@ mod time;
 mod wrap;
 mod writer;
 
+pub use record::{APPLY_GATED_TOOLS, DRY_RUN_TOOLS};
 pub use target::{
     AUDIT_DIR_NAME, AUDIT_ENV, AuditFolder, AuditSetting, MAX_FILE_BYTES, NoAuditFolder,
 };
