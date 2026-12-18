@@ -5,15 +5,15 @@
 use std::fs;
 
 use super::*;
+use crate::scratch::Scratch;
 
-/// A fresh folder of one test (created), and its path as text.
-fn folder(name: &str) -> (PathBuf, String) {
-    let dir = std::env::temp_dir()
-        .join(format!("solidedge-mcp-drawing-test-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+/// A fresh folder of one test (created), its path, and its path as text; the guard removes
+/// the folder when dropped.
+fn folder(name: &str) -> (Scratch, PathBuf, String) {
+    let scratch = Scratch::new(&format!("drawing-test-{name}"));
+    let dir = scratch.path().to_path_buf();
     let text = dir.to_str().unwrap().to_owned();
-    (dir, text)
+    (scratch, dir, text)
 }
 
 #[test]
@@ -57,18 +57,17 @@ fn scales_are_checked_and_put_in_words() {
 
 #[test]
 fn a_new_pdf_in_a_folder_that_exists_is_taken() {
-    let (dir, text) = folder("ok");
+    let (_scratch, dir, text) = folder("ok");
     for name in ["part.pdf", "Part 2.PDF"] {
         let path = check_pdf_path(&format!("{text}\\{name}")).unwrap();
         assert_eq!(path, dir.join(name));
     }
     assert!(pdf_still_free(&dir.join("part.pdf")).is_ok());
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn an_existing_file_is_refused_and_left_alone() {
-    let (dir, text) = folder("exists");
+    let (_scratch, dir, text) = folder("exists");
     let file = dir.join("old.pdf");
     fs::write(&file, b"kept").unwrap();
     let e = check_pdf_path(&format!("{text}\\old.pdf")).unwrap_err();
@@ -76,12 +75,11 @@ fn an_existing_file_is_refused_and_left_alone() {
     let e = pdf_still_free(&file).unwrap_err().to_string();
     assert!(e.contains("the PDF was not written") && e.contains("exists already"), "{e}");
     assert_eq!(fs::read(&file).unwrap(), b"kept");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn odd_paths_are_refused() {
-    let (dir, text) = folder("odd");
+    let (_scratch, dir, text) = folder("odd");
     let cases = [
         ("part.pdf".to_owned(), "absolute path on a drive"),
         ("C:part.pdf".to_owned(), "absolute path on a drive"),
@@ -108,5 +106,4 @@ fn odd_paths_are_refused() {
     assert!(check_pdf_path(&format!("{text}\\console.pdf")).is_ok());
     assert!(check_pdf_path(&format!("{text}\\com10.pdf")).is_ok());
     assert!(fs::read_dir(&dir).unwrap().next().is_none(), "nothing was written");
-    fs::remove_dir_all(&dir).unwrap();
 }

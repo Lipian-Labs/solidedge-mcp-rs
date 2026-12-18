@@ -32,3 +32,7 @@ pub mod paths;
 pub mod render;
 pub mod sdk;
 pub mod server;
+
+/// A scratch folder for one test, removed when the test ends (test code only).
+#[cfg(test)]
+pub(crate) mod scratch;

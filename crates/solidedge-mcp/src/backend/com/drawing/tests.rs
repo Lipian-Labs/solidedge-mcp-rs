@@ -21,6 +21,7 @@ use crate::backend::drawing::{
 use crate::backend::modeling::DocId;
 use crate::backend::view::PNG_SIGNATURE;
 use crate::backend::{BackendError, DialogInfo, ErrorKind};
+use crate::scratch::Scratch;
 
 /// Metres per inch.
 const IN: f64 = 0.0254;
@@ -199,13 +200,11 @@ fn position(p: &Painter, start: &str) -> usize {
     log.iter().position(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}: {log:?}"))
 }
 
-/// A fresh folder of one test (created).
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("solidedge-mcp-com-drawing-test-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh folder of one test (created) and its path; the guard removes it when dropped.
+fn folder(name: &str) -> (Scratch, PathBuf) {
+    let scratch = Scratch::new(&format!("com-drawing-test-{name}"));
+    let dir = scratch.path().to_path_buf();
+    (scratch, dir)
 }
 
 #[test]
@@ -338,7 +337,7 @@ fn dimensions_are_retrieved_only_when_asked_and_a_refusal_is_kept_per_view() {
 
 #[test]
 fn a_pdf_is_written_to_a_new_path_and_an_existing_file_is_never_touched() {
-    let dir = folder("pdf");
+    let (_scratch, dir) = folder("pdf");
     let p = painter(solid_edge());
     let new = dir.join("new.pdf");
     let done = draw(&p, &DrawingSpec { pdf: Some(new.clone()), ..spec() }).0.unwrap();
@@ -358,18 +357,16 @@ fn a_pdf_is_written_to_a_new_path_and_an_existing_file_is_never_touched() {
     assert!(text.contains("exists already") && text.contains(DRAFT_LEFT_OPEN), "{text}");
     assert!(!p.fake.log().iter().any(|l| l.contains("SaveCopyAs")), "{:?}", p.fake.log());
     assert_eq!(fs::read(&old).unwrap(), b"kept");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn a_file_that_appears_while_the_copy_is_saved_is_kept() {
-    let dir = folder("meanwhile");
+    let (_scratch, dir) = folder("meanwhile");
     let path = dir.join("new.pdf");
     let p = Painter { meanwhile: Some(path.clone()), ..painter(solid_edge()) };
     let e = draw(&p, &DrawingSpec { pdf: Some(path.clone()), ..spec() }).0.unwrap_err();
     assert!(e.to_string().contains("exists already"), "{e}");
     assert_eq!(fs::read(&path).unwrap(), b"theirs");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -384,12 +381,11 @@ fn a_frame_that_is_not_a_finite_number_is_never_used() {
 
 #[test]
 fn a_copy_that_leaves_no_file_is_an_error() {
-    let dir = folder("no-file");
+    let (_scratch, dir) = folder("no-file");
     let p = Painter { writes_pdf: false, ..painter(solid_edge()) };
     let path = dir.join("lost.pdf");
     let e = draw(&p, &DrawingSpec { pdf: Some(path), ..spec() }).0.unwrap_err();
     assert!(e.to_string().contains("wrote no PDF file"), "{e}");
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
