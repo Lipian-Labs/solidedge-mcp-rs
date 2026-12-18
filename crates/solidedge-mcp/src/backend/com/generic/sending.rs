@@ -2,8 +2,13 @@
 //! The arguments of a checked generic call as sent: plain values, or, when the check answered
 //! by-reference parameters ([`CallPlan`]), `se_com` arguments with each of those passed by
 //! reference as the type the plan names, from `{"out": true}` or a start value.
+//!
+//! An input array of objects the plan names is sent as a typed array of objects
+//! ([`Value::ObjectArray`]), an empty one too (it arrives as a plain empty array). A start value
+//! of an `in out` array is an array of values for `se_com`, so an array of objects given there
+//! becomes an array of object values.
 
-use se_com::automation::{Argument, ByRef, Value};
+use se_com::automation::{Argument, ByRef, ByRefKind, Value};
 
 use crate::backend::generic::refusal::{MemberRef, ParamRef};
 use crate::backend::generic::{CallKind, CallPlan, GenericRefusal};
@@ -22,6 +27,32 @@ fn not_an_output(at: &MemberRef, position: usize) -> GenericRefusal {
     GenericRefusal::NotAnOutput { at: Box::new(at.clone()), param }
 }
 
+/// `value` at an input array of objects: an empty plain array becomes an empty array of objects.
+fn object_array(value: Option<Value>) -> Option<Value> {
+    match value {
+        Some(Value::Array(items)) if items.is_empty() => Some(Value::ObjectArray(Vec::new())),
+        other => other,
+    }
+}
+
+/// The start value of a by-reference parameter of `kind`: an array of objects for an array
+/// becomes an array of object values, as `se_com` takes array start values.
+fn start_value(kind: ByRefKind, start: Option<Value>) -> Option<Value> {
+    match start {
+        Some(Value::ObjectArray(handles)) if kind.array => {
+            Some(Value::Array(handles.into_iter().map(Value::Object).collect()))
+        }
+        other => other,
+    }
+}
+
+/// `values` with each input array of objects of `plan` sent as one.
+fn shaped(values: Vec<Option<Value>>, plan: &CallPlan) -> Vec<Option<Value>> {
+    let at = |position: usize| plan.object_arrays.contains(&position);
+    let each = values.into_iter().enumerate();
+    each.map(|(position, value)| if at(position) { object_array(value) } else { value }).collect()
+}
+
 impl Sending {
     /// The arguments of a `kind` call under `plan`; `values` holds `None` for `{"out": true}`.
     ///
@@ -33,6 +64,7 @@ impl Sending {
         values: Vec<Option<Value>>,
         (plan, at): (&CallPlan, &MemberRef),
     ) -> Result<Self, GenericRefusal> {
+        let values = shaped(values, plan);
         if plan.outputs.is_empty() {
             let mut plain = Vec::with_capacity(values.len());
             for (position, value) in values.into_iter().enumerate() {
@@ -47,7 +79,10 @@ impl Sending {
         let mut args = Vec::with_capacity(values.len());
         for (position, value) in values.into_iter().enumerate() {
             args.push(match (plan.output_at(position), value) {
-                (Some(output), start) => Argument::ByRef(ByRef { kind: output.kind, start }),
+                (Some(output), start) => {
+                    let start = start_value(output.kind, start);
+                    Argument::ByRef(ByRef { kind: output.kind, start })
+                }
                 (None, Some(value)) => Argument::Value(value),
                 (None, None) => return Err(not_an_output(at, position)),
             });

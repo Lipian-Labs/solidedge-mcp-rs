@@ -43,6 +43,8 @@ struct Fake {
     release_fails: Mutex<bool>,
     /// The arguments of every by-reference call.
     by_ref: Mutex<Vec<Vec<Argument>>>,
+    /// The arguments of every plain get and call.
+    plain: Mutex<Vec<Vec<Value>>>,
 }
 
 impl Fake {
@@ -100,11 +102,13 @@ impl Fake {
 }
 
 impl Automation for Fake {
-    fn get(&self, target: Target, name: &str, _: &[Value]) -> Result<Value, AutomationError> {
+    fn get(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
+        self.plain.lock().unwrap().push(args.to_vec());
         self.answer("get", target, name)
     }
 
-    fn call(&self, target: Target, name: &str, _: &[Value]) -> Result<Value, AutomationError> {
+    fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
+        self.plain.lock().unwrap().push(args.to_vec());
         self.answer("call", target, name)
     }
 
@@ -443,7 +447,7 @@ fn plan(members: &[(usize, &str, ByRefElement, bool)]) -> CallPlan {
         name: (*name).to_owned(),
         kind: ByRefKind { element: *element, array: *array },
     });
-    CallPlan { outputs: outputs.collect() }
+    CallPlan { outputs: outputs.collect(), ..CallPlan::default() }
 }
 
 /// A call of `member` on the application with `args`, checked by a check that answers
@@ -549,3 +553,5 @@ fn an_out_marker_the_plan_does_not_send_is_refused_before_anything_is_sent() {
     );
     assert!(fake.log().is_empty());
 }
+
+mod inputs;

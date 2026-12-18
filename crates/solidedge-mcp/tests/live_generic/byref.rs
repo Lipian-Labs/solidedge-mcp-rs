@@ -29,6 +29,11 @@ fn asked(member: &str, args: Value) -> Value {
     json!({"target": DOCUMENTS_HANDLE, "member": member, "args": args})
 }
 
+/// The plan of a call with `outputs` and no array of objects.
+fn with_outputs(outputs: Vec<OutputParam>) -> CallPlan {
+    CallPlan { outputs, ..CallPlan::default() }
+}
+
 fn planned(position: usize, name: &str, element: ByRefElement, array: bool) -> OutputParam {
     OutputParam { position, name: name.to_owned(), kind: ByRefKind { element, array } }
 }
@@ -59,9 +64,9 @@ async fn outputs_come_back_by_parameter_name() {
          - 2: number 0.5\n  \
          - 3: number 0.5\n"
     );
-    let size = CallPlan { outputs: vec![planned(1, "Size", ByRefElement::F64, false)] };
+    let size = with_outputs(vec![planned(1, "Size", ByRefElement::F64, false)]);
     let low = planned(0, "Low", ByRefElement::F64, true);
-    let range = CallPlan { outputs: vec![low, planned(1, "High", ByRefElement::F64, true)] };
+    let range = with_outputs(vec![low, planned(1, "High", ByRefElement::F64, true)]);
     assert_eq!(backend.plans(), [size, range]);
     assert_eq!(backend.sent(), ["Measure", "Bounds"]);
     client.cancel().await.unwrap();
@@ -89,7 +94,7 @@ async fn object_outputs_are_kept_and_a_null_one_is_nothing() {
         planned(1, "Items", ByRefElement::Object, true),
         planned(2, "Owner", ByRefElement::Object, false),
     ];
-    assert_eq!(backend.plans(), [CallPlan { outputs }]);
+    assert_eq!(backend.plans(), [with_outputs(outputs)]);
     client.cancel().await.unwrap();
 }
 
@@ -107,7 +112,7 @@ async fn an_in_out_parameter_takes_a_start_value_and_an_optional_output_may_be_l
          - 2: number 0.5\n  \
          - 3: number 0.5\n"
     );
-    let params = CallPlan { outputs: vec![planned(0, "Params", ByRefElement::F64, true)] };
+    let params = with_outputs(vec![planned(0, "Params", ByRefElement::F64, true)]);
     assert_eq!(backend.plans(), [params]);
     client.cancel().await.unwrap();
 }

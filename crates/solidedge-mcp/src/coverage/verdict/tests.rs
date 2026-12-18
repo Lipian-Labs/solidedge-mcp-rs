@@ -99,8 +99,9 @@ fn each_member_gets_the_first_verdict_that_applies() {
 #[test]
 fn parameter_types_that_cannot_be_passed_are_sorted_by_reason() {
     let cases = [
-        ("SAFEARRAY(IDispatch*)", ParamReason::ArrayOfObjects),
-        ("SAFEARRAY(Gear*)*", ParamReason::ArrayOfObjects),
+        // An input array of objects is passed; one more pointer is not.
+        ("SAFEARRAY(IDispatch*)**", ParamReason::ArrayOfObjects),
+        ("SAFEARRAY(Gear*)**", ParamReason::ArrayOfObjects),
         ("Point3", ParamReason::NamedType),
         ("PointAlias", ParamReason::NamedType),
         ("SAFEARRAY(Point3)", ParamReason::NamedType),
@@ -113,6 +114,8 @@ fn parameter_types_that_cannot_be_passed_are_sorted_by_reason() {
         ("Gear", ParamReason::Other),
         ("SCODE", ParamReason::Other),
         ("long**", ParamReason::Other),
+        ("DATE*", ParamReason::DateLike),
+        ("Point3*", ParamReason::NamedType),
         ("SAFEARRAY(SAFEARRAY(long))", ParamReason::Other),
     ];
     for (type_text, expected) in cases {
@@ -125,7 +128,26 @@ fn parameter_types_that_cannot_be_passed_are_sorted_by_reason() {
 fn every_class_the_tools_pass_gets_an_argument_that_fits() {
     // One parameter of each class the tools can pass: the sample argument must fit, or the
     // verdict would be a refusal.
-    let passable = ["BSTR", "long", "double", "VARIANT_BOOL", "VARIANT", "Gear*", "SAFEARRAY(int)"];
+    let passable = [
+        "BSTR",
+        "long",
+        "double",
+        "VARIANT_BOOL",
+        "VARIANT",
+        "Gear*",
+        "SAFEARRAY(int)",
+        // Arrays of objects, and inputs written with one pointer.
+        "SAFEARRAY(IDispatch*)",
+        "SAFEARRAY(IUnknown*)*",
+        "SAFEARRAY(Gear*)*",
+        "double*",
+        "long*",
+        "BSTR*",
+        "VARIANT_BOOL*",
+        "VARIANT*",
+        "SpinDirection*",
+        "Length*",
+    ];
     for type_text in passable {
         let detail = method("Spin", &[type_text]);
         assert_eq!(verdict(&detail, &named()), Verdict::Call, "{type_text}");

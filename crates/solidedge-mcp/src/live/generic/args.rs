@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The arguments of `se_get`, `se_call` and `se_release` from their JSON, checked before
 //! anything else: the target's form, the member name's form (the rule of `se_com`), and each
-//! positional argument's shape and size. Every refusal is a sentence naming what to change.
+//! positional argument's shape and size. An array holds plain values only, or object handles
+//! only; which a parameter takes is checked later, against the index. Every refusal is a
+//! sentence naming what to change.
 
 use se_com::automation::{MAX_ARGUMENTS, MAX_NAME_LEN};
 use serde_json::Value;
@@ -84,13 +86,45 @@ fn scalar(value: &Value, at: usize) -> Option<Result<Scalar, String>> {
     }
 }
 
-/// An array argument of plain values within [`MAX_ARG_ARRAY_ITEMS`].
+/// Whether `item` is written as an object handle, `{"handle": ...}`.
+fn is_handle(item: &Value) -> bool {
+    matches!(item, Value::Object(fields) if fields.len() == 1 && fields.contains_key("handle"))
+}
+
+/// The refusal of an array that holds object handles beside other items.
+fn mixed(at: usize) -> String {
+    format!(
+        "Argument {at} is an array mixing object handles with other items; an array of objects \
+         takes only object handles ({{\"handle\": \"obj-...\"}}), with no null items."
+    )
+}
+
+/// An array argument of object handles, each of the form `{"handle": "obj-..."}`.
+fn object_array(items: &[Value], at: usize) -> Result<GenericArg, String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Value::Object(fields) = item else {
+            return Err(mixed(at));
+        };
+        match object(fields, at)? {
+            GenericArg::Handle(handle) => out.push(handle),
+            _ => return Err(mixed(at)),
+        }
+    }
+    Ok(GenericArg::ObjectArray(out))
+}
+
+/// An array argument within [`MAX_ARG_ARRAY_ITEMS`]: of plain values, or of object handles
+/// when it holds one.
 fn array(items: &[Value], at: usize) -> Result<GenericArg, String> {
     if items.len() > MAX_ARG_ARRAY_ITEMS {
         return Err(format!(
             "Argument {at} is an array of {} items; at most {MAX_ARG_ARRAY_ITEMS} are taken.",
             items.len()
         ));
+    }
+    if items.iter().any(is_handle) {
+        return object_array(items, at);
     }
     let mut out = Vec::with_capacity(items.len());
     for item in items {
@@ -99,7 +133,8 @@ fn array(items: &[Value], at: usize) -> Result<GenericArg, String> {
             None => {
                 return Err(format!(
                     "Argument {at} is an array holding something other than booleans, numbers \
-                     and strings; arrays of objects, arrays of arrays and null items are not \
+                     and strings; an array takes only plain values, or only object handles \
+                     ({{\"handle\": \"obj-...\"}}). Arrays of arrays and null items are not \
                      taken."
                 ));
             }

@@ -102,7 +102,7 @@ fn handle() -> GenericArg {
 #[test]
 fn declared_types_are_classified_coarsely() {
     use ParamClass::*;
-    let cases: [(&str, ParamClass); 28] = [
+    let cases: [(&str, ParamClass); 25] = [
         ("BSTR", Text),
         ("long", Integer),
         ("short", Integer),
@@ -124,10 +124,7 @@ fn declared_types_are_classified_coarsely() {
         ("SAFEARRAY(double)*", Array),
         ("SAFEARRAY(VARIANT)*", Array),
         // What cannot be passed is refused, never guessed.
-        ("SAFEARRAY(IDispatch*)*", Unsupported),
         ("SAFEARRAY(double)**", Unsupported),
-        ("long*", Unsupported),
-        ("BSTR*", Unsupported),
         ("Sprocket", Unsupported),
         ("Point3d", Unsupported),
         ("Loop", Unsupported),
@@ -332,7 +329,8 @@ fn outputs_are_planned_with_their_declared_type() {
         planned(2, "Faces", ByRefElement::Object, true),
         planned(3, "Params", ByRefElement::F64, true),
     ];
-    assert_eq!(plan(CallKind::Call, &entry, &args), Ok(CallPlan { outputs }));
+    let expected = CallPlan { outputs, ..CallPlan::default() };
+    assert_eq!(plan(CallKind::Call, &entry, &args), Ok(expected));
     // Without outputs the plan is empty.
     assert_eq!(plan(CallKind::Call, &method(Vec::new()), &[]), Ok(CallPlan::default()));
 }
@@ -406,3 +404,5 @@ fn each_output_mistake_is_refused_with_its_own_sentence() {
         assert_eq!(run(CallKind::Call, &entry, &args), Err(expected), "{args:?}");
     }
 }
+
+mod inputs;

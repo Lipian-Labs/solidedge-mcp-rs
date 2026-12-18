@@ -27,6 +27,11 @@ library DemoLib
 {
     importlib("stdole2.tlb");
 
+    typedef enum {
+        turnLeft = 0,
+        turnRight = 1
+    } TurnDirection;
+
     dispinterface Application;
     dispinterface Documents;
 
@@ -71,6 +76,14 @@ library DemoLib
             void Stamp([out] DATE* When);
             [id(0x00000008)]
             void Fit([in, out] SAFEARRAY(double)* Params, [out, optional] VARIANT* Info);
+            [id(0x00000009)]
+            void Group([in] SAFEARRAY(IDispatch*) Members, [in] BSTR Label);
+            [id(0x0000000a)]
+            void Scale([in] double* Factor, [in] TurnDirection* Way);
+            [id(0x0000000b)]
+            void Gather([in, out] SAFEARRAY(IDispatch*)* Members);
+            [id(0x0000000c)]
+            void Nest([in] SAFEARRAY(IDispatch*)** Members);
     };
 };
 "#;
@@ -82,6 +95,10 @@ mod stand_in;
 #[cfg(test)]
 #[path = "live_generic/byref.rs"]
 mod byref;
+
+#[cfg(test)]
+#[path = "live_generic/inputs.rs"]
+mod inputs;
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]

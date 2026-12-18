@@ -31,7 +31,8 @@
 //! An `out` parameter takes `{"out": true}`, or `{"missing": true}` when it is optional (then
 //! nothing comes back for it). An `in out` parameter also takes a start value of its type: a
 //! number, an integer in its range, a boolean, a string, an object handle or null, any value for
-//! a `VARIANT`, an array of such plain values for an array (an object array only empty).
+//! a `VARIANT`, an array of such plain values for an array, and an array of object handles for an
+//! array of objects (or of `VARIANT`s).
 
 use se_com::automation::{ByRefElement, ByRefKind};
 use se_index::db::{Direction, ParamInfo};
@@ -60,12 +61,16 @@ pub struct OutputParam {
     pub kind: ByRefKind,
 }
 
-/// How to send a checked call: its by-reference parameters. The default has none.
+/// How to send a checked call: its by-reference parameters and its input arrays of objects.
+/// The default has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CallPlan {
     /// The `out` and `in out` parameters given an argument other than `{"missing": true}`, in
     /// parameter order.
     pub outputs: Vec<OutputParam>,
+    /// The 0-based positions of the input arrays of objects given an array, in parameter order:
+    /// sent as a typed array of objects, an empty one included.
+    pub object_arrays: Vec<usize>,
 }
 
 impl CallPlan {
@@ -173,12 +178,15 @@ fn start_fits(kind: ByRefKind, arg: &GenericArg) -> bool {
         GenericArg::Array(items) if kind.array => {
             items.iter().all(|item| scalar_fits(kind.element, item))
         }
+        GenericArg::ObjectArray(_) if kind.array => {
+            matches!(kind.element, ByRefElement::Object | ByRefElement::Variant)
+        }
         _ if kind.array => false,
         GenericArg::Scalar(value) => scalar_fits(kind.element, value),
         GenericArg::Handle(_) | GenericArg::Null => {
             matches!(kind.element, ByRefElement::Object | ByRefElement::Variant)
         }
-        GenericArg::Array(_) => kind.element == ByRefElement::Variant,
+        GenericArg::Array(_) | GenericArg::ObjectArray(_) => kind.element == ByRefElement::Variant,
         GenericArg::Missing => false,
     }
 }
@@ -197,7 +205,9 @@ fn start_expected(kind: ByRefKind) -> &'static str {
         (true, ByRefElement::F64 | ByRefElement::F32) => "{\"out\": true} or an array of numbers",
         (true, ByRefElement::Bool) => "{\"out\": true} or an array of booleans",
         (true, ByRefElement::Str) => "{\"out\": true} or an array of strings",
-        (true, ByRefElement::Object) => "{\"out\": true} or an empty array",
+        (true, ByRefElement::Object) => {
+            "{\"out\": true} or an array of object handles ([{\"handle\": \"obj-...\"}, ...])"
+        }
         (true, ByRefElement::Variant) => "{\"out\": true} or an array of plain values",
         (true, _) => "{\"out\": true} or an array of integers in the range of its type",
     }

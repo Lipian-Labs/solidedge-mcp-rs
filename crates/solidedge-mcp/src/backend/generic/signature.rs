@@ -13,6 +13,15 @@
 //! checked by [`byref`](super::byref), which also says how to send it; `{"out": true}` for any
 //! other parameter is refused.
 //!
+//! # Inputs written with a pointer, and arrays of objects
+//!
+//! Measured on Solid Edge 2026 (decision 18 in `docs/plan.md`): an `in` parameter declared with
+//! one pointer to a value type (`double*`, `BSTR*`, `VARIANT*`, an enumeration `*`) takes the
+//! plain value, so it is classed and sent as the same type without the pointer. An input array
+//! of objects (`SAFEARRAY(IDispatch*)`, `SAFEARRAY(Interface*)*`) takes object handles, sent as
+//! a typed array of objects; the plan names its position ([`CallPlan::object_arrays`]) so an
+//! empty array is sent with that type too.
+//!
 //! # Declared types
 //!
 //! The index writes a type as the IDL does: a base name and its pointers (`long`, `BSTR`,
@@ -122,6 +131,8 @@ pub enum ParamClass {
     Object,
     /// An array of plain values.
     Array,
+    /// An array of object handles, possibly empty.
+    ObjectArray,
     /// Nothing these tools can pass.
     Unsupported,
 }
@@ -138,22 +149,35 @@ impl ParamClass {
             Self::Anything => "any value",
             Self::Object => "an object handle ({\"handle\": \"obj-...\"}) or null",
             Self::Array => "an array",
+            Self::ObjectArray => {
+                "an array of object handles ([{\"handle\": \"obj-...\"}, ...], empty allowed)"
+            }
             Self::Unsupported => "nothing these tools can pass",
         }
     }
 
-    /// Whether `arg` fits; a left-out argument is checked before.
+    /// Whether `arg` fits; a left-out argument is checked before. An empty array fits an
+    /// array of objects too: it holds nothing that says otherwise.
     fn fits(self, arg: &GenericArg) -> bool {
-        matches!(
-            (self, arg),
-            (Self::Anything, _)
-                | (Self::Text, GenericArg::Scalar(Scalar::Text(_)))
-                | (Self::Integer, GenericArg::Scalar(Scalar::Int(_)))
-                | (Self::Number, GenericArg::Scalar(Scalar::Int(_) | Scalar::Number(_)))
-                | (Self::Boolean, GenericArg::Scalar(Scalar::Bool(_)))
-                | (Self::Object, GenericArg::Handle(_) | GenericArg::Null)
-                | (Self::Array, GenericArg::Array(_))
-        )
+        match (self, arg) {
+            (Self::ObjectArray, GenericArg::Array(items)) => items.is_empty(),
+            _ => matches!(
+                (self, arg),
+                (Self::Anything, _)
+                    | (Self::Text, GenericArg::Scalar(Scalar::Text(_)))
+                    | (Self::Integer, GenericArg::Scalar(Scalar::Int(_)))
+                    | (Self::Number, GenericArg::Scalar(Scalar::Int(_) | Scalar::Number(_)))
+                    | (Self::Boolean, GenericArg::Scalar(Scalar::Bool(_)))
+                    | (Self::Object, GenericArg::Handle(_) | GenericArg::Null)
+                    | (Self::Array, GenericArg::Array(_))
+                    | (Self::ObjectArray, GenericArg::ObjectArray(_))
+            ),
+        }
+    }
+
+    /// Whether it is a plain value: a string, a number, a boolean or anything.
+    fn is_plain(self) -> bool {
+        matches!(self, Self::Text | Self::Integer | Self::Number | Self::Boolean | Self::Anything)
     }
 }
 
@@ -198,16 +222,26 @@ fn builtin(name: &str) -> Option<ParamClass> {
     Some(class)
 }
 
-/// What a parameter declared `type_text` takes; `named` gives the kinds of named types, and
-/// `budget` the alias levels still followed.
-#[must_use]
-pub fn classify(type_text: &str, named: &NamedKinds, budget: usize) -> ParamClass {
+/// The class of a `SAFEARRAY` written `d`: plain elements make an array, object elements an
+/// array of objects; one pointer at most.
+fn array_class(d: &Declared<'_>, named: &NamedKinds, budget: usize) -> ParamClass {
+    if d.depth > 1 {
+        return ParamClass::Unsupported;
+    }
+    match written(d.base, named, budget) {
+        ParamClass::Object => ParamClass::ObjectArray,
+        element if element.is_plain() => ParamClass::Array,
+        _ => ParamClass::Unsupported,
+    }
+}
+
+/// What a type declared `type_text` takes, as written, without the rule for inputs written with
+/// a pointer: used for alias targets and array elements, where a pointer to a value is not a
+/// value.
+fn written(type_text: &str, named: &NamedKinds, budget: usize) -> ParamClass {
     let d = declared(type_text);
     if d.array {
-        let element = classify(d.base, named, budget);
-        let plain =
-            !matches!(element, ParamClass::Object | ParamClass::Array | ParamClass::Unsupported);
-        return if d.depth <= 1 && plain { ParamClass::Array } else { ParamClass::Unsupported };
+        return array_class(&d, named, budget);
     }
     match (d.depth, builtin(d.base)) {
         (0, Some(class)) => class,
@@ -216,11 +250,28 @@ pub fn classify(type_text: &str, named: &NamedKinds, budget: usize) -> ParamClas
         (0, None) => match named.get(d.base) {
             NamedKind::Enum => ParamClass::Integer,
             NamedKind::Alias(target) => match budget.checked_sub(1) {
-                Some(left) => classify(&target, named, left),
+                Some(left) => written(&target, named, left),
                 None => ParamClass::Unsupported,
             },
             NamedKind::Interface | NamedKind::Other => ParamClass::Unsupported,
         },
+        _ => ParamClass::Unsupported,
+    }
+}
+
+/// What an input parameter declared `type_text` takes; `named` gives the kinds of named types,
+/// and `budget` the alias levels still followed. A type written with one pointer to a plain
+/// value type (`double*`, `VARIANT*`, an enumeration `*`) takes that plain value; an array of
+/// objects takes object handles.
+#[must_use]
+pub fn classify(type_text: &str, named: &NamedKinds, budget: usize) -> ParamClass {
+    let class = written(type_text, named, budget);
+    let d = declared(type_text);
+    if class != ParamClass::Unsupported || d.array || d.depth != 1 {
+        return class;
+    }
+    match written(d.base, named, budget) {
+        plain if plain.is_plain() => plain,
         _ => ParamClass::Unsupported,
     }
 }
@@ -325,12 +376,13 @@ fn check_count(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<(), Ge
     Ok(())
 }
 
-/// One argument against its parameter.
+/// One argument against its parameter: the parameter's class, `None` when the argument is left
+/// out.
 fn check_argument(
     call: &SignatureCall<'_>,
     param: (usize, &ParamInfo),
     arg: &GenericArg,
-) -> Result<(), GenericRefusal> {
+) -> Result<Option<ParamClass>, GenericRefusal> {
     let (position, info) = param;
     let at = call.at.clone();
     if matches!(arg, GenericArg::Out) {
@@ -341,7 +393,7 @@ fn check_argument(
     }
     if matches!(arg, GenericArg::Missing) {
         if info.optional {
-            return Ok(());
+            return Ok(None);
         }
         return Err(GenericRefusal::MissingRequired { at, param: param_ref(position, info) });
     }
@@ -355,7 +407,7 @@ fn check_argument(
         });
     }
     if class.fits(arg) {
-        return Ok(());
+        return Ok(Some(class));
     }
     Err(GenericRefusal::ArgumentType {
         at: Box::new(at),
@@ -367,7 +419,7 @@ fn check_argument(
 }
 
 /// Checks a generic call against the member's index entry `detail` (see the module docs), and
-/// answers how to send its by-reference parameters.
+/// answers how to send its by-reference parameters and its input arrays of objects.
 ///
 /// # Errors
 ///
@@ -379,8 +431,8 @@ pub fn check(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<CallPlan
     for (position, (info, arg)) in detail.params.iter().zip(call.args).enumerate() {
         if byref::is_output(info) {
             plan.outputs.extend(byref::check_output(call, (position, info), arg)?);
-        } else {
-            check_argument(call, (position, info), arg)?;
+        } else if check_argument(call, (position, info), arg)? == Some(ParamClass::ObjectArray) {
+            plan.object_arrays.push(position);
         }
     }
     Ok(plan)

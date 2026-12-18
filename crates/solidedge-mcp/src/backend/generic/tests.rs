@@ -38,10 +38,11 @@ fn targets_and_arguments_are_named_in_words() {
         GenericArg::Scalar(Scalar::Int(1)),
         GenericArg::Scalar(Scalar::Number(0.5)),
         GenericArg::Scalar(Scalar::Text("a".to_owned())),
-        GenericArg::Handle(handle),
+        GenericArg::Handle(handle.clone()),
         GenericArg::Missing,
         GenericArg::Null,
         GenericArg::Array(Vec::new()),
+        GenericArg::ObjectArray(vec![handle]),
         GenericArg::Out,
     ]
     .iter()
@@ -58,6 +59,7 @@ fn targets_and_arguments_are_named_in_words() {
             "a left-out argument",
             "null",
             "an array",
+            "an array of object handles",
             "{\"out\": true}"
         ]
     );

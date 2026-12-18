@@ -53,6 +53,8 @@ pub(crate) struct Script {
     pub(crate) cap_full: bool,
     /// The plan of every call sent.
     pub(crate) plans: Vec<CallPlan>,
+    /// The arguments of every call sent.
+    pub(crate) args: Vec<Vec<GenericArg>>,
 }
 
 /// A [`Backend`] that plays the COM side of the generic tools.
@@ -66,6 +68,21 @@ impl StandIn {
 
     pub(crate) fn plans(&self) -> Vec<CallPlan> {
         self.0.lock().unwrap().plans.clone()
+    }
+
+    pub(crate) fn args(&self) -> Vec<Vec<GenericArg>> {
+        self.0.lock().unwrap().args.clone()
+    }
+
+    /// The first handle among `args`, those in arrays of objects too, that is not kept.
+    fn unknown_argument(&self, args: &[GenericArg]) -> Option<(usize, HandleText)> {
+        let s = self.0.lock().unwrap();
+        let mut handles = args.iter().enumerate().flat_map(|(at, arg)| match arg {
+            GenericArg::Handle(h) => vec![(at, h.clone())],
+            GenericArg::ObjectArray(hs) => hs.iter().map(|h| (at, h.clone())).collect(),
+            _ => Vec::new(),
+        });
+        handles.find(|(_, h)| !s.kept.contains_key(h.as_str()))
     }
 
     /// The live type of the target, or the refusal for it.
@@ -130,19 +147,16 @@ impl StandIn {
         check: MemberCheck<'_>,
     ) -> Result<GenericAnswer, GenericRefusal> {
         let target_type = self.target_type(&request.target)?;
-        for (at, arg) in request.args.iter().enumerate() {
-            if let GenericArg::Handle(h) = arg
-                && !self.0.lock().unwrap().kept.contains_key(h.as_str())
-            {
-                let place = HandlePlace::Argument(at);
-                return Err(GenericRefusal::UnknownHandle { handle: h.clone(), place });
-            }
+        if let Some((at, handle)) = self.unknown_argument(&request.args) {
+            let place = HandlePlace::Argument(at);
+            return Err(GenericRefusal::UnknownHandle { handle, place });
         }
         let plan = check(&target_type)?;
         let value = self.send(&request.member)?;
         let outputs = plan.outputs.iter().map(|param| self.output(param)).collect();
         let mut s = self.0.lock().unwrap();
         s.plans.push(plan);
+        s.args.push(request.args.clone());
         Ok(GenericAnswer { target_type, value, outputs, kept: s.kept.len() })
     }
 }

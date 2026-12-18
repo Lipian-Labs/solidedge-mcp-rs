@@ -115,7 +115,8 @@ files; it is a dry run unless `apply` is true.
 \"active_document\" or an object handle they returned, after a check against this index; object \
 results are kept as handles (at most 64; se_release gives them back). se_call runs only Item \
 unless SE_MCP_MODE=full. For an output parameter of a method give {\"out\": true} (an in out one \
-also takes a start value); its value comes back under `Outputs:` by the parameter's name.
+also takes a start value); its value comes back under `Outputs:` by the parameter's name. An \
+array of objects takes an array of handles ([{\"handle\": \"obj-...\"}, ...]).
 12. se_open opens a Solid Edge file by absolute path and returns an id (doc-1, ...); se_save saves \
 such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
 or full). A file already open in Solid Edge that this session did not open is not taken over. \
@@ -1988,9 +1989,10 @@ impl SolidEdgeServer {
 
     /// Read one property of the running Solid Edge by name: `target` "application",
     /// "active_document", or a handle se_get or se_call returned; `member` the property;
-    /// `args` for an indexed property. Checked first against the API index (by the target's
-    /// live type and library) and the argument types. An object result is kept and comes back
-    /// as a handle with its type; se_release gives it back. Works in every mode.
+    /// `args` for an indexed property (an array of objects takes [{"handle": "obj-..."}, ...]).
+    /// Checked first against the API index (by the target's live type and library) and the
+    /// argument types. An object result is kept and comes back as a handle with its type;
+    /// se_release gives it back. Works in every mode.
     #[tool(annotations(
         title = "Read a Solid Edge property by name",
         read_only_hint = true,
@@ -2014,8 +2016,8 @@ impl SolidEdgeServer {
     /// GetSaveAsFileName, GetTemplateFileName), change application settings
     /// (SetGlobalParameter) or run code (starting Run or StartCommand, containing Macro).
     /// For an output parameter give {"out": true} (an in out one also takes a start value);
-    /// outputs come back by parameter name after the result. Object results are kept as
-    /// handles.
+    /// outputs come back by parameter name after the result. An array of objects takes
+    /// [{"handle": "obj-..."}, ...]. Object results are kept as handles.
     #[tool(annotations(
         title = "Call a Solid Edge method by name",
         read_only_hint = false,
