@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `se_open`, `se_save` and `se_close` end to end through rmcp's client, against a stand-in
-//! [`Backend`] that keeps a registry in memory and records every request, so no Solid Edge is
+//! `Backend` that keeps a registry in memory and records every request, so no Solid Edge is
 //! needed. Checks: the tools exist only in `engineer` and `full` mode, every refusal has its
 //! hand-written text and sends nothing, a dry run sends nothing, the answers' texts, and that
 //! a tool needing a part refuses an opened document of another kind. Every name is invented;
 //! the files the checks look at are made in a scratch folder of each test.
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rmcp::model::{CallToolRequestParams, CallToolResult};
-use rmcp::service::RunningService;
-use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
-use solidedge_mcp::backend::links::paths::plain;
-use solidedge_mcp::backend::{Backend, DocId, DocumentKind, DocumentRefusal, Registered};
+use solidedge_mcp::backend::{DocId, DocumentRefusal};
 use solidedge_mcp::mode::Mode;
-use solidedge_mcp::server::{DOCUMENT_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
+use solidedge_mcp::server::DOCUMENT_TOOLS;
 
 /// The scratch folder guard of the library's unit tests, included here because an integration
 /// test cannot see the library's test-only items.
@@ -30,99 +25,14 @@ mod stand_in;
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
-mod support {
-    use super::scratch::Scratch;
-    use super::stand_in::{Script, StandIn};
-    use super::*;
-
-    /// A stand-in whose registry holds doc-1 (a part se_part_new created) and doc-2 (an
-    /// assembly se_open opened).
-    pub(crate) fn seeded() -> Arc<StandIn> {
-        let registry = Registered {
-            documents: vec![DocId(1), DocId(2)],
-            opened: vec![(DocId(2), DocumentKind::Assembly)],
-            sketches: Vec::new(),
-        };
-        Arc::new(StandIn(Mutex::new(Script { registry, ..Script::default() })))
-    }
-
-    /// Script the refusal of the next document call.
-    pub(crate) fn refuse_next(backend: &StandIn, refusal: DocumentRefusal) {
-        backend.0.lock().unwrap().refusal = Some(refusal);
-    }
-
-    /// What reached the stand-in.
-    pub(crate) fn sent(backend: &StandIn) -> Vec<String> {
-        backend.0.lock().unwrap().sent.clone()
-    }
-
-    /// A scratch folder of one test and its path as text.
-    pub(crate) fn folder(name: &str) -> (Scratch, String) {
-        let scratch = Scratch::new(&format!("live-lifecycle-{name}"));
-        let text = scratch.path().to_str().unwrap().to_owned();
-        (scratch, text)
-    }
-
-    /// The canonical form of `path` (the temporary folder may be given in short names).
-    pub(crate) fn canonical(path: &str) -> String {
-        plain(&fs::canonicalize(path).unwrap()).unwrap()
-    }
-
-    pub(crate) async fn connect(
-        mode: Mode,
-        backend: Arc<StandIn>,
-    ) -> RunningService<RoleClient, ()> {
-        let (client_io, server_io) = tokio::io::duplex(1 << 20);
-        // No index is needed: the document tools never open it.
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-lifecycle");
-        let options = ServerOptions {
-            index: dir.join("none.db"),
-            build_command: "solidedge-mcp index build".to_owned(),
-            mode,
-            sdk: SdkSettings::default(),
-            audit: solidedge_mcp::audit::AuditSetting::Off,
-        };
-        let server = SolidEdgeServer::with_backend(options, backend as Arc<dyn Backend>);
-        tokio::spawn(async move {
-            if let Ok(running) = server.serve(server_io).await {
-                let _ = running.waiting().await;
-            }
-        });
-        ().serve(client_io).await.unwrap()
-    }
-
-    pub(crate) fn request(tool: &str, args: Value) -> CallToolRequestParams {
-        let Value::Object(args) = args else { panic!("arguments must be an object") };
-        CallToolRequestParams::new(tool.to_owned()).with_arguments(args)
-    }
-
-    pub(crate) fn text(result: &CallToolResult) -> String {
-        result
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    /// The text of `tool`'s result, checked to be an error result or not.
-    pub(crate) async fn answer(
-        client: &RunningService<RoleClient, ()>,
-        tool: &str,
-        args: Value,
-        is_error: bool,
-    ) -> String {
-        let result = client.call_tool(request(tool, args.clone())).await.unwrap();
-        assert_eq!(result.is_error == Some(true), is_error, "{tool} {args}: {}", text(&result));
-        text(&result)
-    }
-}
+#[path = "live_lifecycle/support.rs"]
+mod support;
 
 use support::*;
 
 #[tokio::test]
 async fn the_document_tools_are_listed_in_engineer_and_full_mode_only() {
-    for (mode, count) in [(Mode::ReadOnly, 20), (Mode::Engineer, 24), (Mode::Full, 37)] {
+    for (mode, count) in [(Mode::ReadOnly, 20), (Mode::Engineer, 25), (Mode::Full, 38)] {
         let client = connect(mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");
@@ -315,8 +225,8 @@ async fn save_as_refuses_an_existing_file_another_extension_and_an_unknown_id() 
         ),
         (
             json!({"document": "doc-9", "as": part}),
-            "No document doc-9 is registered in this session (known: doc-1, doc-2). se_save and \
-             se_close work only on documents se_part_new created or se_open opened."
+            "No document doc-9 is registered in this session (known: doc-1, doc-2). se_save, \
+             se_close and se_export work only on documents se_part_new created or se_open opened."
                 .to_owned(),
         ),
     ];

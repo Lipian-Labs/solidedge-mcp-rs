@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The stand-in [`Backend`] of `live_lifecycle.rs`: it opens, saves and closes documents in
-//! memory, keeps the registry, and records every request that reached it. Every name is
-//! invented.
+//! The stand-in [`Backend`] of `live_lifecycle.rs` and `live_export.rs`: it opens, saves and
+//! closes documents in memory, keeps the registry, and records every request that reached it.
+//! An export writes the scripted bytes, if any, to the new file and checks it as the real
+//! backend does. Every name is invented.
 
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use solidedge_mcp::backend::export::{DocState, check_file};
 use solidedge_mcp::backend::{
     self as b, Backend, BackendError, CloseSpec, Closed, DialogInfo, DocId, DocumentKind,
-    DocumentRead, DocumentRef, DocumentRefusal, ListOptions, OpenSpec, Opened, Outcome, Page,
-    Registered, SaveSpec, Saved,
+    DocumentRead, DocumentRef, DocumentRefusal, ExportSpec, Exported, ListOptions, OpenSpec,
+    Opened, Outcome, Page, Registered, SaveSpec, Saved,
 };
 
 /// The file the stand-in's documents are saved in, unless saved as another.
@@ -23,6 +26,8 @@ pub(crate) struct Script {
     pub(crate) sent: Vec<String>,
     /// The refusal of the next document call, when set.
     pub(crate) refusal: Option<DocumentRefusal>,
+    /// What an export writes to its new file; nothing is written when `None`.
+    pub(crate) written: Option<Vec<u8>>,
 }
 
 /// A [`Backend`] that only opens, saves and closes documents, in memory.
@@ -216,6 +221,25 @@ impl Backend for StandIn {
             had_changes: Some(spec.discard),
             count_before: Some(2),
             count_after: Some(1),
+        }))
+    }
+
+    fn document_export(&self, spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
+        if let Some(refusal) = self.take(format!("export {} to {}", spec.document, spec.path)) {
+            return Ok(Err(refusal));
+        }
+        let written = self.0.lock().unwrap().written.clone();
+        if let Some(bytes) = written {
+            std::fs::write(&spec.path, bytes).unwrap();
+        }
+        let state = DocState { full_path: Some(OWN_FILE.to_owned()), dirty: Some(false) };
+        Ok(Ok(Exported {
+            document: spec.document,
+            format: spec.format,
+            path: spec.path.clone(),
+            before: state.clone(),
+            after: state,
+            file: check_file(Path::new(&spec.path), spec.format),
         }))
     }
 }

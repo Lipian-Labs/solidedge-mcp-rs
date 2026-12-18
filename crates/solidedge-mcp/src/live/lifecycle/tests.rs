@@ -28,8 +28,8 @@ fn ids_must_be_registered_but_may_be_of_any_kind() {
     assert_eq!(close("doc-2"), Ok(CloseSpec { document: DocId(2), discard: false }));
     assert_eq!(
         close("doc-7").unwrap_err(),
-        "No document doc-7 is registered in this session (known: doc-1, doc-2). se_save and \
-         se_close work only on documents se_part_new created or se_open opened."
+        "No document doc-7 is registered in this session (known: doc-1, doc-2). se_save, \
+         se_close and se_export work only on documents se_part_new created or se_open opened."
     );
     assert_eq!(
         close("Part1").unwrap_err(),

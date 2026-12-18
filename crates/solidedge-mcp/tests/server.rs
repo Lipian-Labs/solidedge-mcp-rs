@@ -540,7 +540,7 @@ async fn engineer_mode_installs_into_the_sdk_home_and_status_shows_it() {
     let settings = SdkSettings { user_home: Some(user.clone()), ..SdkSettings::default() };
     let client = connect_with(dir.join("none.db"), Mode::Engineer, settings).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 25);
     let install = tools.iter().find(|t| t.name == "se_sdk_install").unwrap();
     let a = install.annotations.as_ref().unwrap();
     assert_eq!(a.read_only_hint, Some(false));
@@ -723,7 +723,7 @@ async fn sample_programs_are_listed_read_and_searched() {
 fn serve_lists_the_install_tool_only_in_engineer_mode_and_warns_on_an_unknown_mode() {
     let dir = scratch("srv-modes");
     let index = dir.join("none.db");
-    for (mode, tools, warns) in [("engineer", 24, false), ("bogus", 20, true), ("", 20, false)] {
+    for (mode, tools, warns) in [("engineer", 25, false), ("bogus", 20, true), ("", 20, false)] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_solidedge-mcp"))
             .args(["serve", "--index", index.to_str().unwrap()])
             .env("SE_MCP_MODE", mode)

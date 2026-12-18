@@ -4,7 +4,7 @@
 //! the `prepare_*` functions (on the blocking pool, since they look at files; a dry run of
 //! `se_save` stops after them), asks the backend, and turns its answer into text with the
 //! `*_answer` functions. A refusal, or a check after the call that did not pass, is the text of
-//! an error result.
+//! an error result. `se_export` (`live::export`) shares the id and path helpers.
 
 use std::fmt::Write as _;
 
@@ -63,7 +63,7 @@ pub struct CloseArgs {
 }
 
 /// A path the checks refused, with the path and what was not done.
-fn refused_path(reason: &str, field: &str, text: &str) -> String {
+pub(super) fn refused_path(reason: &str, field: &str, text: &str) -> String {
     format!(
         "{reason} (`{field}` was \"{}\"; nothing was sent.)",
         safe_text(text.trim(), MAX_PATH_CHARS)
@@ -80,7 +80,7 @@ pub fn prepare_open(args: &OpenArgs) -> Result<OpenSpec, String> {
 }
 
 /// A registered document id of any kind, or the error text.
-fn registered_id(text: &str, registered: &Registered) -> Result<DocId, String> {
+pub(super) fn registered_id(text: &str, registered: &Registered) -> Result<DocId, String> {
     // Before any trimming, so padding does not get past the cap.
     if text.len() > MAX_DOCUMENT_BYTES {
         return Err(format!("`document` is longer than {MAX_DOCUMENT_BYTES} bytes."));
@@ -95,8 +95,8 @@ fn registered_id(text: &str, registered: &Registered) -> Result<DocId, String> {
         let known: Vec<String> = registered.documents.iter().map(ToString::to_string).collect();
         let known = if known.is_empty() { "none".to_owned() } else { known.join(", ") };
         return Err(format!(
-            "No document {id} is registered in this session (known: {known}). se_save and \
-             se_close work only on documents se_part_new created or se_open opened."
+            "No document {id} is registered in this session (known: {known}). se_save, \
+             se_close and se_export work only on documents se_part_new created or se_open opened."
         ));
     }
     Ok(id)
@@ -131,7 +131,7 @@ pub fn prepare_close(args: &CloseArgs, registered: &Registered) -> Result<CloseS
 }
 
 /// A path in double quotes, made safe.
-fn quoted(path: &str) -> String {
+pub(super) fn quoted(path: &str) -> String {
     format!("\"{}\"", safe_text(path, MAX_PATH_CHARS))
 }
 

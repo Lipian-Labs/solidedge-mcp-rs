@@ -479,6 +479,7 @@ pub mod bom;
 pub mod cutouts;
 pub mod drawing;
 pub mod drives;
+pub mod export;
 pub mod features;
 pub mod generic;
 pub mod holes;
