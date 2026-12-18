@@ -107,7 +107,9 @@ fn check_text(text: &str, what: &str) -> Result<(), String> {
     }
     let count = text.chars().count();
     if count > MAX_THREAD_TEXT {
-        return Err(format!("`{what}` is {count} characters long; give at most {MAX_THREAD_TEXT}."));
+        return Err(format!(
+            "`{what}` is {count} characters long; give at most {MAX_THREAD_TEXT}."
+        ));
     }
     if text.chars().any(char::is_control) {
         return Err(format!("`{what}` holds a control character; give plain text."));
