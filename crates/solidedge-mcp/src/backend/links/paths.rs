@@ -246,14 +246,7 @@ pub fn dir_of(path: &str) -> &str {
 /// reports as remote, or a form that is neither (counted as network, to be safe).
 #[must_use]
 pub fn on_network(files: &dyn Files, path: &str) -> bool {
-    if path.starts_with(r"\\") {
-        return true;
-    }
-    let mut chars = path.chars();
-    match (chars.next(), chars.next()) {
-        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => files.is_remote_drive(letter),
-        _ => true,
-    }
+    crate::paths::on_network(path, |letter| files.is_remote_drive(letter))
 }
 
 /// Whether the canonical `path` is a drive root (`C:\`) or a share root (`\\srv\share\`).

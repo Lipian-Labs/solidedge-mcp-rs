@@ -228,6 +228,7 @@ async fn real_build_with_the_sdk_then_every_tool() {
             install_from_env: false,
             user_home: Some(home.clone()),
         },
+        audit: solidedge_mcp::audit::AuditSetting::Off,
     });
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {

@@ -23,7 +23,7 @@ MCP client ──stdio──▶ solidedge-mcp (one binary)
 - One stdio binary, `solidedge-mcp`, with no runtime besides Solid Edge itself.
 - Backend A (primary): pure-Rust late-bound COM from a dedicated single-threaded-apartment thread attached to `SolidEdge.Application`.
 - Backend B (later, fallback only): a thin .NET Framework 4.8 add-in reached over a named pipe, for what A cannot do well (bulk traversals, main-thread-only calls, events). A measured benchmark decides what routes to it.
-- No tool runs arbitrary code; `se_call` never runs methods named for macros, commands, opening, saving, closing or quitting, in any mode. Permission modes (`SE_MCP_MODE`): `readonly` (default), `engineer`, `full`; an unknown value falls back to `readonly`.
+- No tool runs arbitrary code; `se_call` never runs methods named for macros, commands, opening, saving, closing or quitting, in any mode. Permission modes (`SE_MCP_MODE`): `readonly` (default), `engineer`, `full`; an unknown value falls back to `readonly`. Every call of a tool that can change something is recorded in a local audit log (`SE_MCP_AUDIT`, else `%LOCALAPPDATA%\solidedge-mcp-rs\audit`). A call whose start record cannot be written is refused before it does anything; when only its end record cannot be written, the answer says so in one added sentence. See [the audit log](crates/solidedge-mcp/README.md#audit-log).
 
 ## Where the API data comes from
 

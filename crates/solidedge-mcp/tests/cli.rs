@@ -27,6 +27,7 @@ mod support {
             .env_remove("SE_MCP_SDK")
             .env_remove("SE_MCP_HELP_CACHE")
             .env_remove("SE_MCP_MODE")
+            .env_remove("SE_MCP_AUDIT")
             .env("LOCALAPPDATA", &data)
             .output()
             .unwrap()

@@ -249,6 +249,7 @@ mod support {
             build_command: "solidedge-mcp index build".to_owned(),
             mode,
             sdk: SdkSettings::default(),
+            audit: solidedge_mcp::audit::AuditSetting::Off,
         };
         let server = SolidEdgeServer::with_backend(options, backend as Arc<dyn Backend>);
         tokio::spawn(async move {

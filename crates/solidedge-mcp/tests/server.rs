@@ -503,6 +503,7 @@ async fn connect_with(
         build_command: BUILD.to_owned(),
         mode,
         sdk,
+        audit: solidedge_mcp::audit::AuditSetting::Off,
     });
     tokio::spawn(async move {
         if let Ok(running) = server.serve(server_io).await {

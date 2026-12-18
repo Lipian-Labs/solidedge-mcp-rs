@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use se_index::db::{DbError, Index};
 use se_index::sdk::{SdkHome, SdkLocation, decompile_help};
 
+use crate::audit::AuditSetting;
 use crate::index_build::{self, BuildPlan, Decompiler, FoundSdk, SdkPlan, SignatureSource};
 use crate::mode::Mode;
 use crate::output::Console;
@@ -68,6 +69,9 @@ Options:
   --quiet, -q         No progress on stderr.
 
 Environment:
+  SE_MCP_AUDIT        serve: the folder of the audit log, a record of every call of a tool
+                      that can change something (default: audit in the per-user data folder).
+                      Must be an absolute folder on a local drive.
   SE_MCP_HELP_CACHE   Where decompiled help is cached (default: next to the default index).
   SE_MCP_MODE         serve: readonly (default), engineer or full; engineer and full add the
                       se_sdk_install tool. Any other value means readonly.
@@ -577,32 +581,44 @@ fn run_serve<O: Write, E: Write>(
         Ok(found) => found,
         Err(err) => return fail(console, &err.to_string()),
     };
-    let (mode, warning) = Mode::from_env(env);
-    if let Some(warning) = warning {
-        console.err(&format!("{PROGRAM}: {warning}"));
-    }
-    let (timeout, warning) = crate::backend::timeout_from_env(env);
-    if let Some(warning) = warning {
-        console.err(&format!("{PROGRAM}: {warning}"));
-    }
-    let root = paths::sdk_install_root(None, env, true);
-    let sdk = crate::server::SdkSettings {
-        explicit: paths::named_sdk(None, env).map(|(path, _)| path),
-        install_root: root,
-        install_from_env: paths::named_install(None, env).is_some(),
-        user_home: paths::user_sdk_home(env).ok(),
+    let (audit, warning) = match AuditSetting::from_env(env) {
+        Ok(found) => found,
+        Err(err) => return fail(console, &err.to_string()),
     };
+    warn(console, warning);
+    let (mode, warning) = Mode::from_env(env);
+    warn(console, warning);
+    let (timeout, warning) = crate::backend::timeout_from_env(env);
+    warn(console, warning);
     let options = crate::server::ServerOptions {
         index: path.clone(),
         build_command: build_command(&path, origin),
         mode,
-        sdk,
+        sdk: serve_sdk_settings(env),
+        audit,
     };
     // Nothing attaches yet: the session starts on the first live tool call.
     let backend = std::sync::Arc::new(crate::backend::ComBackend::solid_edge(timeout));
     match crate::server::serve_stdio(options, backend) {
         Ok(()) => EXIT_OK,
         Err(err) => fail(console, &err),
+    }
+}
+
+/// Show a start-up warning of `serve` on stderr, when there is one.
+fn warn<O: Write, E: Write>(console: &mut Console<O, E>, warning: Option<String>) {
+    if let Some(warning) = warning {
+        console.err(&format!("{PROGRAM}: {warning}"));
+    }
+}
+
+/// Where the SDK tools of `serve` look and install.
+fn serve_sdk_settings(env: &dyn Env) -> crate::server::SdkSettings {
+    crate::server::SdkSettings {
+        explicit: paths::named_sdk(None, env).map(|(path, _)| path),
+        install_root: paths::sdk_install_root(None, env, true),
+        install_from_env: paths::named_install(None, env).is_some(),
+        user_home: paths::user_sdk_home(env).ok(),
     }
 }
 

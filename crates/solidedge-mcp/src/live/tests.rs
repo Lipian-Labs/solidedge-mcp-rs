@@ -33,6 +33,7 @@ const FACTS: ServerFacts<'static> = ServerFacts {
     mode: Mode::ReadOnly,
     index: IndexState::Present,
     build_command: "solidedge-mcp index build",
+    audit: None,
 };
 
 fn modal(title: &str) -> DialogInfo {
@@ -83,8 +84,24 @@ fn status_running() {
          Dialog: none open\n\
          Permission mode: readonly\n\
          API index: present (the se_api_* lookup tools answer from it)\n\
+         Audit log: off\n\
          Next: se_documents lists the open documents; se_document shows one (the active one by \
          default) with its full path.\n"
+    );
+}
+
+#[test]
+fn status_names_the_audit_log_folder() {
+    let folder = std::path::PathBuf::from(r"C:\Local\solidedge-mcp-rs\audit");
+    let facts = ServerFacts { audit: Some(folder.as_path()), ..FACTS };
+    let text = status(&Ok(app()), None, &facts).unwrap();
+    assert!(
+        text.contains(
+            "API index: present (the se_api_* lookup tools answer from it)\n\
+             Audit log: C:\\Local\\solidedge-mcp-rs\\audit\n\
+             Next: "
+        ),
+        "{text}"
     );
 }
 
@@ -137,6 +154,7 @@ fn status_with_unknown_fields_and_no_index() {
          Dialog: none open\n\
          Permission mode: engineer\n\
          API index: not built yet; build it with: solidedge-mcp index build\n\
+         Audit log: off\n\
          Next: se_documents lists the open documents; se_document shows one (the active one by \
          default) with its full path.\n"
     );
@@ -167,7 +185,8 @@ fn status_not_running_busy_timeout_disconnected() {
         "Solid Edge: not running (no running Solid Edge to attach to).\n\
          Start Solid Edge, then call se_status again; this server never starts it.\n\
          Permission mode: readonly\n\
-         API index: present (the se_api_* lookup tools answer from it)\n"
+         API index: present (the se_api_* lookup tools answer from it)\n\
+         Audit log: off\n"
     );
     let busy = Err(BackendError::Busy { detail: "it refused Application.Name for 4500 ms".into() });
     assert_eq!(
@@ -176,7 +195,8 @@ fn status_not_running_busy_timeout_disconnected() {
          Solid Edge is showing a dialog titled \"Save As\" (window class #32770); close it, then \
          try again.\n\
          Permission mode: readonly\n\
-         API index: present (the se_api_* lookup tools answer from it)\n"
+         API index: present (the se_api_* lookup tools answer from it)\n\
+         Audit log: off\n"
     );
     let timeout = Err(BackendError::Timeout {
         what: "Application.Name".into(),

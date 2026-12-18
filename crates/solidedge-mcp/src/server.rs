@@ -59,6 +59,7 @@ use se_index::db::{
     SearchFilters,
 };
 
+use crate::audit::{self, AuditSetting};
 use crate::backend::generic::CallKind;
 use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
 use crate::live::{self, IndexState, ServerFacts};
@@ -426,6 +427,8 @@ pub struct ServerOptions {
     pub mode: Mode,
     /// Where the SDK is.
     pub sdk: SdkSettings,
+    /// Where calls of the tools that are not read-only are recorded ([`crate::audit`]).
+    pub audit: AuditSetting,
 }
 
 /// The index file's version, to tell when it was rebuilt.
@@ -448,6 +451,7 @@ pub struct SolidEdgeServer {
     live_gate: Arc<LiveGate>,
     sdk: Arc<SdkSettings>,
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
+    audit_folder: Option<PathBuf>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -481,9 +485,9 @@ fn given(text: Option<&String>) -> Option<&str> {
 
 #[tool_router]
 impl SolidEdgeServer {
-    /// A `readonly` server answering from the index at `index`, with no SDK location configured;
-    /// `build_command` is the command that builds it, quoted to the model when the index is
-    /// missing.
+    /// A `readonly` server answering from the index at `index`, with no SDK location configured
+    /// and no audit log (for tests); `build_command` is the command that builds it, quoted to the
+    /// model when the index is missing.
     #[must_use]
     pub fn new(index: PathBuf, build_command: String) -> Self {
         Self::with_options(ServerOptions {
@@ -491,6 +495,7 @@ impl SolidEdgeServer {
             build_command,
             mode: Mode::ReadOnly,
             sdk: SdkSettings::default(),
+            audit: AuditSetting::Off,
         })
     }
 
@@ -515,6 +520,8 @@ impl SolidEdgeServer {
             }
             tool_router.remove_route(LINKS_REPOINT_TOOL);
         }
+        audit::audit_writes(&mut tool_router, &options.audit, options.mode);
+        let audit_folder = options.audit.folder().map(Path::to_path_buf);
         Self {
             index: options.index,
             build_command: options.build_command,
@@ -523,6 +530,7 @@ impl SolidEdgeServer {
             live_gate: Arc::default(),
             sdk: Arc::new(options.sdk),
             help_cache: Arc::default(),
+            audit_folder,
             tool_router,
         }
     }
@@ -1003,7 +1011,12 @@ impl SolidEdgeServer {
     pub async fn se_status(&self, Parameters(_args): Parameters<StatusArgs>) -> CallToolResult {
         let index = self.index_state();
         let (result, dialog) = self.run_live(|backend| backend.status()).await;
-        let facts = ServerFacts { mode: self.mode, index, build_command: &self.build_command };
+        let facts = ServerFacts {
+            mode: self.mode,
+            index,
+            build_command: &self.build_command,
+            audit: self.audit_folder.as_deref(),
+        };
         match live::status(&result, dialog.as_ref(), &facts) {
             Ok(text) => text_result(text, ""),
             Err(text) => error_result(text),
