@@ -19,6 +19,7 @@ use crate::backend::modeling::{
 };
 use crate::backend::{BackendError, DocumentKind, ErrorKind};
 
+mod added;
 mod cutout;
 pub(in crate::backend::com) mod fake;
 mod variable;
