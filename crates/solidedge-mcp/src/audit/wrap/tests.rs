@@ -31,11 +31,9 @@ fn complete(result: CallToolResult) -> Response {
 
 fn texts(response: &Response) -> Vec<String> {
     match response {
-        Ok(CallToolResponse::Complete(result)) => result
-            .content
-            .iter()
-            .filter_map(|c| c.as_text().map(|t| t.text.clone()))
-            .collect(),
+        Ok(CallToolResponse::Complete(result)) => {
+            result.content.iter().filter_map(|c| c.as_text().map(|t| t.text.clone())).collect()
+        }
         Ok(other) => panic!("not a complete result: {other:?}"),
         Err(error) => vec![error.message.to_string()],
     }
@@ -101,11 +99,9 @@ fn a_refusal_names_the_folder_and_the_variable() {
     assert_eq!(result.is_error, Some(true));
     assert_eq!(
         texts(&Ok(result.into())),
-        [
-            "Refused, and nothing was done: this call could not be recorded in the audit log in \
+        ["Refused, and nothing was done: this call could not be recorded in the audit log in \
              C:\\Invented\\audit (the folder cannot be created: access denied). Make that folder \
-             writable, or set SE_MCP_AUDIT to a folder that can be written and restart the server."
-        ]
+             writable, or set SE_MCP_AUDIT to a folder that can be written and restart the server."]
     );
 }
 
