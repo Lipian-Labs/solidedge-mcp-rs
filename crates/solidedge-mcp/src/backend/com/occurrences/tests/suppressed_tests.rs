@@ -155,6 +155,19 @@ fn a_refused_read_is_unknown_and_the_listing_goes_on() {
 }
 
 #[test]
+fn more_components_than_the_session_holds_is_unknown_and_the_listing_goes_on() {
+    let full = || AutomationError::HandleTableFull { limit: 4096 };
+    let mut fake = frame_with(two());
+    fake.fail_on("doc0", "GetSuppressedComponents", full);
+    let tree = read(tree_of(&fake, &options(1, &[], 200)).unwrap());
+    assert_eq!(tree.items.len(), 13);
+    let Suppressed::Unknown { reason } = &tree.suppressed else {
+        panic!("not unknown: {:?}", tree.suppressed)
+    };
+    assert!(reason.starts_with("too many suppressed components to read at once: "), "{reason}");
+}
+
+#[test]
 fn a_timeout_or_a_component_gone_still_fails_the_call() {
     let mut fake = frame_with(two());
     fake.fail_on("doc0", "GetSuppressedComponents", timeout);

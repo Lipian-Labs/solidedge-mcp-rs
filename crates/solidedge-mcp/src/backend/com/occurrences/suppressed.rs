@@ -19,7 +19,9 @@
 //! read does. `OccurrenceDocument`, which may load the referenced file, is never read. Every
 //! component object is released after it is read; those past the cap at once.
 
-use se_com::automation::{Argument, ByRef, ByRefElement, ByRefKind, Handle, Target, Value};
+use se_com::automation::{
+    Argument, AutomationError, ByRef, ByRefElement, ByRefKind, Handle, Target, Value,
+};
 
 use super::super::{Automation, Reader, degrades, fatal};
 use crate::backend::BackendError;
@@ -71,6 +73,11 @@ fn call<A: Automation>(
             Ok(Ok(answer.outputs))
         }
         Err(error) if degrades(&error) => Ok(Err(format!("Solid Edge refused {METHOD}: {error}"))),
+        // More suppressed components than this session can hold at once: the listing still
+        // answers, without them.
+        Err(error @ AutomationError::HandleTableFull { .. }) => {
+            Ok(Err(format!("too many suppressed components to read at once: {error}")))
+        }
         Err(error) => Err(fatal(error, METHOD_WHAT)),
     }
 }
