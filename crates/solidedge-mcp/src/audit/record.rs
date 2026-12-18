@@ -28,7 +28,7 @@ const MORE_KEY: &str = "...";
 /// The tools whose input has a `dry_run` flag and that send nothing when it is true. Only these
 /// are recorded as a dry run for `dry_run: true`: a tool without the flag ignores it and does the
 /// real thing. `tests/live_audit.rs` checks this list against the tools' input schemas.
-pub const DRY_RUN_TOOLS: [&str; 12] = [
+pub const DRY_RUN_TOOLS: [&str; 13] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
@@ -41,6 +41,7 @@ pub const DRY_RUN_TOOLS: [&str; 12] = [
     "se_feature_suppress",
     "se_drawing",
     "se_save",
+    "se_export",
 ];
 /// The tools that are a dry run unless `apply` is true.
 pub const APPLY_GATED_TOOLS: [&str; 1] = [LINKS_REPOINT_TOOL];
