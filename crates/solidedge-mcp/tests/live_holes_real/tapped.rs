@@ -37,9 +37,9 @@ const NOMINAL_M: f64 = 0.00635;
 /// The hole database and the size of the hole whose thread is modelled.
 const METRIC_STANDARD: &str = "ANSI Metric";
 const METRIC_SIZE: &str = "M6";
-/// What an M6 hole to the next face of the 20 mm block removes with its thread modelled, as
-/// measured on Solid Edge 2026 (cubic metres).
-const MODELLED_NEXT_M3: f64 = 458.893e-9;
+/// The difference allowed between two modelled threads of one size: the helical faces differ a
+/// little with the hole's place (cubic metres; 0.2 cubic millimetres was measured).
+const MODELLED_TOLERANCE_M3: f64 = 1e-9;
 /// A size no hole database has.
 const UNKNOWN_SIZE: &str = "9/9-99 XX";
 /// The difference allowed between a diameter read back and the expected one (metres).
@@ -133,14 +133,18 @@ fn a_tapped_hole_is_cut_at_its_minor_diameter_and_an_unknown_size_is_refused() {
     let removed = done.removed_by(0).expect("the volume removed");
     assert!(removed > cylinder + HOLE_TOLERANCE_M3, "removed {removed} m^3, cylinder {cylinder}");
 
-    // The same M6 hole to the next face, its thread modelled: it removes what was measured.
+    // The same M6 hole to the next face, its thread modelled: in a plain block the next face
+    // is the far one, so it removes what the through-all hole did.
     let through_all = threaded((METRIC_STANDARD, METRIC_SIZE), true);
     let shape = HoleShape { extent: HoleExtent::ThroughNext, ..through_all };
     let spec = one_hole(doc, (-10.0, 5.0), &shape);
     let done = timed("hole (physical thread, through next)", || backend.hole(&spec));
     let thread = done.holes[0].thread.clone().expect("the thread read back");
     assert!(thread.physical, "the thread was not modelled: {thread:?}");
-    check_hole("modelled hole to the next face", &done, MODELLED_NEXT_M3);
+    assert_eq!(done.holes[0].status, Some(FeatureStatus::Ok));
+    let to_next = done.removed_by(0).expect("the volume removed");
+    println!("  removed {to_next} m^3 to the next face, {removed} m^3 through all");
+    assert!((to_next - removed).abs() <= MODELLED_TOLERANCE_M3, "{to_next} m^3 against {removed}");
 
     // A size no hole database has: refused, and its hole data deleted again.
     let before = count(&backend, &datas);

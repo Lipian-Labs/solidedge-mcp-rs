@@ -5,10 +5,10 @@
 
 use se_com::automation::Value;
 
+use super::DIAMETER;
 use super::fake::refused;
 use super::hole::{cause, count, one};
 use super::tapped::{SIZE, modelled, threaded, unc};
-use super::DIAMETER;
 use crate::backend::modeling::hole::{HoleExtent, HoleKind, HoleShape, ThreadDepth};
 
 /// The plain call, as logged.
