@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `se_extrude` and `se_revolve`: a finite protrusion from a registered sketch, then the
 //! feature list and the body re-read. The steps around the add ([`open_part`],
-//! [`add_to_model`], [`finish`]) are shared with the cutouts.
+//! [`add_to_model`], [`finish`]) are shared with the cutouts. An error of the add call or of a
+//! step after it says whether the feature is in the model (see `added`).
 
 use se_com::automation::{Handle, Value};
 
+use super::added::{after_add, sent};
 use super::registry::Registry;
 use super::{call_object, get_object, integer, refusal};
 use crate::backend::BackendError;
@@ -103,7 +105,7 @@ fn first_feature<A: Automation>(
         ),
     };
     let member = method.trim_start_matches("Models.");
-    let model = reader.act(Act::Call, models.into(), member, &args, method)?;
+    let model = sent(reader.act(Act::Call, models.into(), member, &args, method))?;
     if let Value::Object(h) = model {
         reader.release(h);
     }
@@ -177,7 +179,8 @@ pub(super) struct ModelCall {
     pub(super) args: Vec<Value>,
 }
 
-/// Run `call` on the first model.
+/// Run `call` on the first model. Only the add itself changes the model: the lookups before it
+/// fail with nothing changed.
 pub(super) fn add_to_model<A: Automation>(
     reader: &mut Reader<'_, A>,
     models: Handle,
@@ -187,7 +190,7 @@ pub(super) fn add_to_model<A: Automation>(
     let collection = call.collection;
     let features = get_object(reader, model, collection, &format!("Model.{collection}"))?;
     reader.release(model);
-    let added = reader.act(Act::Call, features.into(), call.member, &call.args, call.method)?;
+    let added = sent(reader.act(Act::Call, features.into(), call.member, &call.args, call.method))?;
     if let Value::Object(h) = added {
         reader.release(h);
     }
@@ -196,8 +199,18 @@ pub(super) fn add_to_model<A: Automation>(
 }
 
 /// After a feature was added: hide its profile, frame the window, re-read the feature list and
-/// the body, and release `Models`.
+/// the body, and release `Models`. Every error says that the feature was added.
 pub(super) fn finish<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    part: Part,
+    profile: Handle,
+    method: &'static str,
+) -> Result<FeatureDone, BackendError> {
+    reread(reader, part, profile, method).map_err(after_add)
+}
+
+/// The steps of [`finish`], with their plain errors.
+fn reread<A: Automation>(
     reader: &mut Reader<'_, A>,
     part: Part,
     profile: Handle,

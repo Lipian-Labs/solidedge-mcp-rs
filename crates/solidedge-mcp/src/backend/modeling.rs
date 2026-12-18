@@ -437,6 +437,18 @@ pub struct FeatureDone {
     pub shells: Option<usize>,
 }
 
+/// The note every error of a step after a feature was added carries (issue 64): the framing
+/// and the re-reads of the feature list and the body.
+pub const FEATURE_ADDED: &str = "the feature was added to the model before this; look at \
+                                 se_features before calling again, or a second one is added";
+
+/// The note a timeout of the call that adds a feature carries (issue 64): Solid Edge may still
+/// finish the call.
+pub const FEATURE_MAY_BE_ADDED: &str = "the call that adds the feature was sent and Solid Edge \
+                                        may still finish it, so the feature may be in the \
+                                        model; look at se_features before calling again, or a \
+                                        second one may be added";
+
 /// What the registry holds, for checks without Solid Edge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registered {

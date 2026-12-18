@@ -17,6 +17,7 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::constraints::{ConstraintReport, DIM_DRIVING, DimensionDone};
+use solidedge_mcp::backend::modeling::{FEATURE_ADDED, FEATURE_MAY_BE_ADDED};
 use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
@@ -261,6 +262,29 @@ async fn a_feature_with_a_failed_status_is_an_error_result() {
     assert!(failed.contains("status failed"), "{failed}");
     assert!(failed.contains("Models.AddFiniteRevolvedProtrusion"), "{failed}");
     client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_error_once_the_feature_may_be_there_says_so_in_the_tools_answer() {
+    let waited = Duration::from_millis(250);
+    let late = format!("ExtrudedProtrusions.AddFinite ({FEATURE_MAY_BE_ADDED})");
+    let after = format!("View.Fit ({FEATURE_ADDED})");
+    let cases = [
+        (BackendError::Timeout { what: late, waited }, FEATURE_MAY_BE_ADDED),
+        (BackendError::Timeout { what: after, waited }, FEATURE_ADDED),
+    ];
+    for (error, note) in cases {
+        let backend = seeded();
+        backend.0.lock().unwrap().fail = Some(error);
+        let client = connect("added", Mode::Full, Arc::clone(&backend) as Arc<dyn Backend>).await;
+        let args = json!({"document": "doc-1", "sketch": "sketch-2", "distance": 1, "units": "in"});
+        let text = err(&client, "se_extrude", args).await;
+        assert!(text.contains("Solid Edge did not answer"), "{text}");
+        assert!(text.contains(note), "{text}");
+        assert!(text.contains("look at se_features before calling again"), "{text}");
+        assert_eq!(calls(&backend), ["extrude"]);
+        client.cancel().await.unwrap();
+    }
 }
 
 #[tokio::test]
