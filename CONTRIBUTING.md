@@ -82,3 +82,9 @@ flowchart TD
 3. The owner adds the `merge-approved` label. GitHub squash-merges the pull request on its own as soon as `ci` is green and every review thread is resolved, then deletes the branch. Removing the label before then cancels the merge.
 
 Any other label starts a run that does no work and posts nothing, so `ci` keeps the real run's status; it never cancels the real run.
+
+## Contributors
+
+- **The repository owner** maintains the project: decides what is built, reviews every change and merges it.
+- **Claude**, Anthropic's AI model working through Claude Code, writes and reviews code, tests and documentation under the owner's direction. Some commits carry the trailer `Co-Authored-By: Claude <noreply@anthropic.com>`.
+- Everyone whose pull request is merged; see the [contributors page](https://github.com/Lipian-Labs/solidedge-mcp-rs/graphs/contributors).
