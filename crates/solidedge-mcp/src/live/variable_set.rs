@@ -281,7 +281,9 @@ fn result_text(spec: &VariableSetSpec, done: &VariableSetDone, result: &SetResul
         (_, None) => out.push_str("No body volume to compare.\n"),
     }
     if !result.features_read {
-        out.push_str("The feature list could not be read.\n");
+        out.push_str(
+            "The feature list could not be read whole, so a feature in trouble may be missing here.\n",
+        );
     }
     if !result.failed.is_empty() {
         let _ = writeln!(out, "Failed features ({}):", result.failed.len());

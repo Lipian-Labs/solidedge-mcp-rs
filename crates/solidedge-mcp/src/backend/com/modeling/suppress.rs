@@ -62,6 +62,8 @@ struct Site<'a> {
     /// The suppress variable's name before the call.
     name: &'a str,
     table: &'a [TableEntry],
+    /// Whether the table was read only in part, so a name's absence from it proves nothing.
+    partial: bool,
 }
 
 /// Suppress the feature `spec` names, bring it back, or give its suppress variable a formula.
@@ -85,7 +87,8 @@ pub(in crate::backend::com) fn feature_suppress<A: Automation>(
     };
     let variables = get_object(reader, doc, "Variables", "PartDocument.Variables")?;
     let (table, scan) = scan_table(reader, variables)?;
-    let site = Site { doc, feature, variable, variables, name: &name, table: &table };
+    let partial = scan.partial();
+    let site = Site { doc, feature, variable, variables, name: &name, table: &table, partial };
     let outcome = change(reader, &site, spec)?;
     for handle in [variables, variable, feature] {
         reader.release(handle);
@@ -202,7 +205,8 @@ fn present_value<A: Automation>(
     })
 }
 
-/// Our own refusals, before anything is put: a new name another entry has; a state by hand
+/// Our own refusals, before anything is put: a new name another entry has, or may have
+/// because the table was read only in part; a state by hand
 /// for a variable with a formula (Solid Edge would take it and remove the formula); a loop
 /// the formula would close.
 fn precheck<A: Automation>(
@@ -210,10 +214,13 @@ fn precheck<A: Automation>(
     at: &Site<'_>,
     spec: &SuppressSpec,
 ) -> Result<Option<SuppressRefusal>, BackendError> {
-    if let Some(new) = spec.rename.as_deref().filter(|new| !same(new, at.name))
-        && let Some(taken) = at.table.iter().find(|e| same(&e.name, new))
-    {
-        return Ok(Some(SuppressRefusal::NameTaken(taken.name.clone())));
+    if let Some(new) = spec.rename.as_deref().filter(|new| !same(new, at.name)) {
+        if let Some(taken) = at.table.iter().find(|e| same(&e.name, new)) {
+            return Ok(Some(SuppressRefusal::NameTaken(taken.name.clone())));
+        }
+        if at.partial {
+            return Ok(Some(SuppressRefusal::NameUnchecked(new.to_owned())));
+        }
     }
     match &spec.change {
         SuppressChange::State(_) => {

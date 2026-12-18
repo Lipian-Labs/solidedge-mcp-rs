@@ -151,6 +151,8 @@ pub enum SuppressRefusal {
     Loop(Vec<String>),
     /// The new name belongs to this other entry of the variable table.
     NameTaken(String),
+    /// The variable table was read only in part, so whether this new name is free is unknown.
+    NameUnchecked(String),
     /// Solid Edge refused the formula; it keeps the old one.
     SolidEdge(FormulaRefusal),
 }

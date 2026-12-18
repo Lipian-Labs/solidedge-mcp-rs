@@ -1692,7 +1692,7 @@ impl SolidEdgeServer {
     /// formula takes no state by hand, and a formula that would close a loop is refused with
     /// the loop printed. `name` renames the suppress variable. Re-reads the feature, the
     /// variable, the variables its formula uses (se_variable_set on those then switches the
-    /// feature), the body volume before and after ("no body" with the base feature
+    /// feature), the body volume before and after ("none read" with the base feature
     /// suppressed), and any feature now failed (an error then). `dry_run: true` checks only.
     /// `full` mode only.
     #[tool(annotations(

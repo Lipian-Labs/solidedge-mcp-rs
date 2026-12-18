@@ -173,8 +173,11 @@ fn a_hole_is_suppressed_by_hand_and_by_a_variable_and_a_state_over_a_formula_is_
     };
     let doc = part.id;
     let solid = block(&backend, doc);
-    let (name, with_hole) = hole(&backend, doc);
-    assert!(with_hole < solid - VOLUME_TOLERANCE_M3, "the hole removed nothing: {with_hole}");
+    let (name, measured) = hole(&backend, doc);
+    // The expected volume comes from the geometry, not from what the hole call answered.
+    let radius = metres(HOLE_DIAMETER) / 2.0;
+    let with_hole = solid - std::f64::consts::PI * radius * radius * metres(HEIGHT);
+    assert_volume("with the hole", Some(measured), with_hole);
     let target = (doc, name.as_str());
 
     // By hand: suppressed, the block is solid again; brought back, the hole is there again.

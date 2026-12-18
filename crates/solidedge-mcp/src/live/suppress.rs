@@ -48,6 +48,10 @@ pub struct FeatureSuppressArgs {
     pub dry_run: Option<bool>,
 }
 
+/// The most characters any text argument may have as it arrives, before it is trimmed: the
+/// longest limit among them. Each argument's own, smaller limit is checked after trimming.
+const MAX_RAW_CHARS: usize = 256;
+
 /// `se_feature_suppress`'s checks: the id, the feature's name, exactly one of a state or a
 /// formula, and the new name.
 ///
@@ -58,6 +62,19 @@ pub fn prepare_suppress(
     args: &FeatureSuppressArgs,
     registered: &Registered,
 ) -> Result<SuppressSpec, String> {
+    let texts = [
+        ("document", Some(args.document.as_str())),
+        ("feature", Some(args.feature.as_str())),
+        ("formula", args.formula.as_deref()),
+        ("name", args.name.as_deref()),
+    ];
+    for (label, text) in texts {
+        if text.is_some_and(|t| t.chars().count() > MAX_RAW_CHARS) {
+            return Err(format!(
+                "`{label}` is longer than {MAX_RAW_CHARS} characters; nothing was sent."
+            ));
+        }
+    }
     let document = document_id(&args.document, registered)?;
     let change = match (args.suppressed, args.formula.as_deref()) {
         (Some(suppressed), None) => SuppressChange::State(suppressed),
@@ -157,6 +174,13 @@ fn refusal_text(spec: &SuppressSpec, done: &SuppressDone, refusal: &SuppressRefu
             safe_text(taken, SHOWN_NAME),
             spec.document
         ),
+        SuppressRefusal::NameUnchecked(name) => format!(
+            "Refused: the variable table of {} was read only in part, so whether the name {} \
+             is free is unknown. Leave `name` out, or rename the variable in Solid Edge. Nothing \
+             was put. {unchanged}\n",
+            spec.document,
+            safe_text(name, SHOWN_NAME)
+        ),
         SuppressRefusal::SolidEdge(code) => {
             let mut out = format!(
                 "Solid Edge refused {} for {variable}: {}. It keeps the old formula.\n",
@@ -237,7 +261,9 @@ fn result_text(spec: &SuppressSpec, done: &SuppressDone, result: &SuppressResult
     uses_lines(&mut out, result);
     volume_line(&mut out, result);
     if !result.features_read {
-        out.push_str("The feature list could not be read.\n");
+        out.push_str(
+            "The feature list could not be read whole, so a feature in trouble may be missing here.\n",
+        );
     }
     if !result.troubled.is_empty() {
         let _ = writeln!(out, "Features now in trouble ({}):", result.troubled.len());
@@ -295,15 +321,15 @@ fn uses_lines(out: &mut String, result: &SuppressResult) {
 fn volume_line(out: &mut String, result: &SuppressResult) {
     let volume = |v: Option<f64>| match v {
         Some(v) => format!("{v:.6e} m^3 ({:.6} in^3)", v * CUBIC_INCHES_PER_M3),
-        None => "no body".to_owned(),
+        None => "none read".to_owned(),
     };
     let before = volume(result.volume_before);
     let after = volume(result.volume_after);
     let _ = writeln!(out, "Body volume: {before} before, {after} after.");
     if result.volume_after.is_none() {
         out.push_str(
-            "There is no body: with the base feature suppressed, everything built on it is \
-             suppressed too.\n",
+            "No body volume was read. With the base feature suppressed there is no body, \
+             because everything built on it is suppressed too; se_features shows the states.\n",
         );
     }
 }

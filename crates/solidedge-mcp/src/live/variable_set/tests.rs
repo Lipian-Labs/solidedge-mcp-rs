@@ -123,7 +123,7 @@ fn a_failed_feature_makes_the_change_an_error() {
     let edited = done(SetAction::Edited, Ok(result));
     let text = set_text(&spec(Change::Formula("4 in".into())), &edited).unwrap_err();
     assert!(text.contains("Failed features (1):\n- Extrude 2\n"), "{text}");
-    assert!(text.contains("The feature list could not be read."), "{text}");
+    assert!(text.contains("The feature list could not be read whole"), "{text}");
     assert!(text.contains("No body volume to compare."), "{text}");
 }
 

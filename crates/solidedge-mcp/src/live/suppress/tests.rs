@@ -127,7 +127,7 @@ fn a_suppression_by_hand_lists_the_states_the_variable_and_the_volumes() {
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    for absent in ["se_drives", "partial", "trouble", "renamed", "no body"] {
+    for absent in ["se_drives", "partial", "trouble", "renamed", "none read"] {
         assert!(!text.contains(absent), "{absent}: {text}");
     }
 }
@@ -159,7 +159,10 @@ fn a_formula_lists_what_it_uses_and_points_at_the_variable_tool() {
 fn a_missing_volume_is_no_body_and_not_an_error() {
     let result = SuppressResult { volume_after: None, ..suppressed_result() };
     let text = suppress_text(&spec(SuppressChange::State(true)), &done(Ok(result))).unwrap();
-    assert!(text.contains("before, no body after.\nThere is no body: with the base"), "{text}");
+    assert!(
+        text.contains("before, none read after.\nNo body volume was read. With the base"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -241,4 +244,19 @@ fn a_partial_scan_is_said() {
     partial.scan = Scan { read: 1000, total: Some(1500), dimensions: true };
     let text = suppress_text(&spec(SuppressChange::State(true)), &partial).unwrap();
     assert!(text.contains("The loop check was partial: it read 1000 of 1500 entries"), "{text}");
+}
+
+#[test]
+fn a_text_argument_is_capped_before_it_is_trimmed() {
+    let padded = " ".repeat(4096);
+    let err = prepare_suppress(&args(None, Some(&padded)), &reg()).unwrap_err();
+    assert!(err.contains("`formula` is longer than 256 characters"), "{err}");
+}
+
+#[test]
+fn a_new_name_is_refused_when_the_table_was_read_only_in_part() {
+    let refusal = SuppressRefusal::NameUnchecked("HoleOff".to_owned());
+    let err = suppress_text(&spec(SuppressChange::State(true)), &done(Err(refusal))).unwrap_err();
+    assert!(err.contains("whether the name HoleOff is free is unknown"), "{err}");
+    assert!(err.contains("Nothing was put."), "{err}");
 }

@@ -232,7 +232,8 @@ fn failed_features<A: Automation>(
 }
 
 /// The names and statuses of the features of the ordered feature list whose status is
-/// `wanted` (at most [`MAX_FEATURES_CHECKED`] are checked), and whether the list was read. An
+/// `wanted` (at most [`MAX_FEATURES_CHECKED`] are checked), and whether the whole list was
+/// read: false when it did not answer its count or holds more than are checked. An
 /// entry that answers no status (a sketch, a reference plane) is passed over.
 pub(super) fn features_where<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -259,5 +260,5 @@ pub(super) fn features_where<A: Automation>(
         reader.release(feature);
     }
     reader.release(features);
-    Ok((found, total.is_some()))
+    Ok((found, total.is_some_and(|t| t <= MAX_FEATURES_CHECKED)))
 }
