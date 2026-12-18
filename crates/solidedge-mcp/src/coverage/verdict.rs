@@ -107,9 +107,8 @@ fn sample_for(param: &ParamInfo, named: &NamedKinds) -> GenericArg {
 /// One argument per parameter of `detail`.
 fn sample_args(detail: &MemberDetail, named: &NamedKinds) -> Vec<GenericArg> {
     let is_method = matches!(detail.kind, MemberKind::Method);
-    let one = |p: &ParamInfo| match is_method && byref::is_output(p) {
-        true => GenericArg::Out,
-        false => sample_for(p, named),
+    let one = |p: &ParamInfo| {
+        if is_method && byref::is_output(p) { GenericArg::Out } else { sample_for(p, named) }
     };
     detail.params.iter().map(one).collect()
 }
