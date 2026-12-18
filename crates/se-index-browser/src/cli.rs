@@ -62,7 +62,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, CliErr
         if text == "-h" || text == "--help" {
             return Ok(Command::Help);
         } else if text == "--index" {
-            let value = args.next().filter(|v| !v.is_empty());
+            // An option after it (`--index --other`) is not its file.
+            let is_file = |v: &OsString| !v.is_empty() && !v.to_string_lossy().starts_with('-');
+            let value = args.next().filter(is_file);
             index = Some(PathBuf::from(value.ok_or(CliError::MissingIndexValue)?));
         } else if let Some(value) = text.strip_prefix("--index=") {
             if value.is_empty() {
@@ -99,7 +101,14 @@ mod tests {
 
     #[test]
     fn index_without_a_file_is_refused() {
-        for args in [&["--index"][..], &["--index="], &["--index", ""]] {
+        let refused = [
+            &["--index"][..],
+            &["--index="],
+            &["--index", ""],
+            &["--index", "--bogus"],
+            &["--index", "-h"],
+        ];
+        for args in refused {
             assert_eq!(parsed(args), Err(CliError::MissingIndexValue));
         }
     }

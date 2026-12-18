@@ -16,7 +16,7 @@ Or from this folder:
 cargo run -- --index <file>
 ```
 
-Without `--index` it opens the file `SE_MCP_INDEX` names, else `%LOCALAPPDATA%\solidedge-mcp-rs\index.db`: the same rule as the server. When there is no index, the window says where it looked; build one with `solidedge-mcp index build`.
+Without `--index` it opens the file `SE_MCP_INDEX` names, else `%LOCALAPPDATA%\solidedge-mcp-rs\index.db`: the same rule as the server. When there is no index, the window says where it looked; build one with `solidedge-mcp index build` (with the same `--index <file>` when you gave the browser one).
 
 ## What it shows
 
