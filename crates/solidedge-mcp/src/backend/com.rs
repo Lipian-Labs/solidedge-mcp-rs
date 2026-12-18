@@ -48,6 +48,9 @@
 //! and `se_features` read are listed in the `properties`, `variables`, `occurrences`,
 //! `selection` and `features` submodules.
 //!
+//! `DisplayAlerts` is read and set only by the alerts guard, through the `alerts` submodule,
+//! which also turns it on once after each attach.
+//!
 //! `se_links` and `se_links_repoint` do not use this session: they reach Design Manager through
 //! a session of their own per call (the `links` submodule).
 
@@ -175,6 +178,8 @@ struct CallState {
     /// Handles whose release failed (the worker was busy); released at the next call.
     leftover: Vec<Handle>,
     item: Option<ItemAccess>,
+    /// The connection whose `DisplayAlerts` was last checked (the `alerts` submodule).
+    attach: alerts::AttachCheck,
 }
 
 /// The [`Backend`] over a lazily started `se_com` session attached to the running Solid Edge.
@@ -287,13 +292,14 @@ impl ComBackend {
     ) -> Result<T, BackendError> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let session = self.session()?;
-        let CallState { leftover, item } = &mut *calls;
+        let CallState { leftover, item, attach } = &mut *calls;
         retry_releases(&session, leftover);
         let result = {
             let mut reader = Reader::new(&session, leftover, item);
             read(&mut reader)
             // `reader` is dropped here, releasing what it still holds.
         };
+        attach.after_call(&session);
         if lost(&result) {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             modeling::forget_all(&session, &mut registry, leftover);
@@ -311,10 +317,11 @@ impl ComBackend {
     ) -> Result<T, BackendError> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let session = self.session()?;
-        let CallState { leftover, item } = &mut *calls;
+        let CallState { leftover, item, attach } = &mut *calls;
         retry_releases(&session, leftover);
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         let result = modeling::run(&session, leftover, item, &mut registry, act);
+        attach.after_call(&session);
         self.publish(&registry);
         if matches!(result, Err(BackendError::Disconnected { .. })) {
             self.forget_kept();
@@ -565,6 +572,14 @@ impl Backend for ComBackend {
 
     fn document_export(&self, spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
         self.run_model(|reader, registry| export::export(reader, registry, spec))
+    }
+
+    fn alerts(&self) -> Result<Option<bool>, BackendError> {
+        self.read_alerts()
+    }
+
+    fn set_alerts(&self, on: bool) -> Result<(), BackendError> {
+        self.write_alerts(on)
     }
 }
 
@@ -1099,6 +1114,7 @@ pub(super) fn read_active_document<A: Automation>(
 #[cfg(test)]
 mod tests;
 
+mod alerts;
 mod document;
 mod drawing;
 mod drives;

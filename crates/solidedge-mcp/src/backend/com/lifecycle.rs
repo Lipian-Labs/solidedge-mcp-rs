@@ -9,7 +9,8 @@
 //! `Documents` (get). Documents: `Count`, `Item(index)` as `se_documents` reads them, and
 //! `Open(filename)` (method; only the first argument is sent). Document: `Name`, `FullName`,
 //! `Path`, `Type`, `ReadOnly`, `Dirty` (gets); `Save()`, `SaveAs(newname)` and
-//! `Close(savechanges)` (methods; `Close` always gets false). `DisplayAlerts` is never put.
+//! `Close(savechanges)` (methods; `Close` always gets false). `DisplayAlerts` is never put
+//! here; the alerts guard turns it off around `se_open` only when the call asks for it.
 //!
 //! A registered document the user closed answers its first read with the object gone, which
 //! the reader reports as not found: it is then dropped from the registry.

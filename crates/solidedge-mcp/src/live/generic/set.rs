@@ -20,6 +20,7 @@ use serde::Deserialize;
 
 use super::args;
 use super::{Checker, MAX_TEXT_CHARS, value_text};
+use crate::alerts::AlertsArg;
 use crate::backend::generic::set::took;
 use crate::backend::generic::{
     GenericArg, GenericTarget, GenericValue, Reading, Scalar, SetAnswer, SetOutcome, SetRefusal,
@@ -46,6 +47,9 @@ pub struct SetArgs {
     pub value: serde_json::Value,
     /// true checks everything and reads the current value, and writes nothing.
     pub dry_run: Option<bool>,
+    /// "off" turns Solid Edge's question dialogs off for this call only; they are turned back
+    /// on when the call ends, whatever happens. "on" (the default) leaves them on.
+    pub alerts: Option<AlertsArg>,
 }
 
 /// A value that must be in the input, even as null.

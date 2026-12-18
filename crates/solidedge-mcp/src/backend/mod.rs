@@ -877,6 +877,28 @@ pub trait Backend: Send + Sync + fmt::Debug {
     fn generic_release(&self, _request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
         Err(BackendError::Unsupported { what: "releasing kept handles".to_owned() })
     }
+
+    /// Whether Solid Edge asks its questions (`Application.DisplayAlerts`), read without
+    /// attaching: `None` when this backend is not attached. The default answers `None`, so a
+    /// backend that cannot tell is never asked to change them (`crate::alerts`).
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] of the read.
+    fn alerts(&self) -> Result<Option<bool>, BackendError> {
+        Ok(None)
+    }
+
+    /// Turn Solid Edge's questions on or off (`Application.DisplayAlerts`). Only the alerts
+    /// guard calls it (`crate::alerts`); it may attach. The default answers that this backend
+    /// cannot change them.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] of the write.
+    fn set_alerts(&self, _on: bool) -> Result<(), BackendError> {
+        Err(BackendError::Unsupported { what: "turning alerts on or off".to_owned() })
+    }
 }
 
 #[cfg(test)]

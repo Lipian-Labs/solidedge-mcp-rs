@@ -34,6 +34,7 @@ const FACTS: ServerFacts<'static> = ServerFacts {
     index: IndexState::Present,
     build_command: "solidedge-mcp index build",
     audit: None,
+    alerts: None,
 };
 
 fn modal(title: &str) -> DialogInfo {
@@ -103,6 +104,25 @@ fn status_names_the_audit_log_folder() {
         ),
         "{text}"
     );
+}
+
+#[test]
+fn status_says_whether_alerts_are_on_after_the_audit_log() {
+    let facts = ServerFacts { alerts: Some("off (a write call turns them back on)"), ..FACTS };
+    let text = status(&Ok(app()), None, &facts).unwrap();
+    assert!(
+        text.contains(
+            "Audit log: off\n\
+             Alerts: off (a write call turns them back on)\n\
+             Next: "
+        ),
+        "{text}"
+    );
+    let gone = BackendError::NotRunning { detail: "invented".to_owned() };
+    let facts = ServerFacts { alerts: Some("unknown (not attached to Solid Edge)"), ..FACTS };
+    let text = status(&Err(gone), None, &facts).unwrap();
+    let tail = "Audit log: off\nAlerts: unknown (not attached to Solid Edge)\n";
+    assert!(text.ends_with(tail), "{text}");
 }
 
 #[test]

@@ -114,6 +114,8 @@ pub struct ServerFacts<'a> {
     pub build_command: &'a str,
     /// The audit log folder, `None` when the log is off.
     pub audit: Option<&'a Path>,
+    /// The `Alerts:` line after its label, `None` when no tool is guarded (`crate::alerts`).
+    pub alerts: Option<&'a str>,
 }
 
 fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
@@ -129,6 +131,9 @@ fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
     let _ = writeln!(out, "API index: {index}");
     let audit = facts.audit.map_or_else(|| "off".to_owned(), |folder| folder.display().to_string());
     let _ = writeln!(out, "Audit log: {audit}");
+    if let Some(alerts) = facts.alerts {
+        let _ = writeln!(out, "Alerts: {alerts}");
+    }
 }
 
 /// How a dialog shows in a successful `se_status`.

@@ -36,6 +36,7 @@ fn the_arguments_are_checked_for_their_form() {
         member: "Visible".to_owned(),
         value,
         dry_run: Some(true),
+        alerts: None,
     };
     assert_eq!(
         request(&args(json!(true))),
