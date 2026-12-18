@@ -71,10 +71,16 @@ mod stand_in;
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
 mod support {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
+    /// Counts the folders made, so tests that share a name do not share a folder.
+    static FOLDERS: AtomicUsize = AtomicUsize::new(0);
+
     pub(crate) fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-gen-{name}"));
+        let turn = FOLDERS.fetch_add(1, Ordering::Relaxed);
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-gen-{name}-{turn}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -172,7 +178,7 @@ mod support {
     }
 }
 
-use stand_in::{DOCUMENTS_HANDLE, DOCUMENT_HANDLE, Script, StandIn, object};
+use stand_in::{DOCUMENT_HANDLE, DOCUMENTS_HANDLE, Script, StandIn, object};
 use support::*;
 
 #[tokio::test]
@@ -317,9 +323,9 @@ async fn the_mode_decides_which_methods_se_call_runs() {
     let save = json!({"target": "application", "member": "saveasjt", "args": ["C:\\out.jt"]});
     assert_eq!(
         refused(Mode::Full, "se_call", save).await,
-        "se_call never runs SaveAsJT, and no mode allows it (full mode now): opening, saving and \
-         closing documents and ending Solid Edge are left to the document tools of a later \
-         phase, and methods that run macros or commands run code."
+        "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, save, close, export \
+             or print documents, end Solid Edge, change application settings, or run macros \
+             or commands."
     );
     let backend = Arc::new(StandIn::default());
     let client = connect("full", Mode::Full, Arc::clone(&backend), true).await;

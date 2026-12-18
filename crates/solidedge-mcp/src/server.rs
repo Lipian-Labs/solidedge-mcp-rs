@@ -1863,9 +1863,10 @@ impl SolidEdgeServer {
     /// ("application", "active_document", or a handle se_get or se_call returned). Checked
     /// first against the API index and the argument types. In readonly and engineer mode only
     /// methods known to change nothing (the collection lookup Item); in full mode any indexed
-    /// method except those that open, save, close or quit (names starting Open, Save, Close,
-    /// Quit) or run code (starting Run, containing Macro, StartCommand). Object results are
-    /// kept as handles.
+    /// method except those that open, save, close, quit, export or print (names starting
+    /// Open, Save, Close, Quit, Exit, Export, Print), change application settings
+    /// (SetGlobalParameter) or run code (starting Run or StartCommand, containing Macro).
+    /// Object results are kept as handles.
     #[tool(annotations(
         title = "Call a Solid Edge method by name",
         read_only_hint = false,

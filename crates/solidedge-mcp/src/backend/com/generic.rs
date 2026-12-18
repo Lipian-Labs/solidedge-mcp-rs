@@ -28,12 +28,12 @@ use se_com::automation::{AutomationError, Handle, Target, TypeIdentity, Value};
 
 use super::{Automation, Object, Reader, degrades, fatal};
 use crate::backend::BackendError;
+use crate::backend::generic::refusal::MemberRef;
 use crate::backend::generic::{
     CallKind, GenericAnswer, GenericArg, GenericOutcome, GenericRefusal, GenericRequest,
     GenericTarget, HandlePlace, HandleText, LiveReason, MemberCheck, ObjectType, ReleaseOutcome,
     ReleaseRequest, Scalar,
 };
-use crate::backend::generic::refusal::MemberRef;
 
 pub(super) use kept::Kept;
 use kept::Lookup;
@@ -135,8 +135,9 @@ fn gone(kept: &mut Kept, handle: Handle) -> Stop {
     let text = HandleText::parse(&handle.to_string());
     match text {
         Some(handle) => GenericRefusal::StaleHandle { handle }.into(),
-        None => BackendError::Failed { cause: format!("a kept handle has no text: {handle}") }
-            .into(),
+        None => {
+            BackendError::Failed { cause: format!("a kept handle has no text: {handle}") }.into()
+        }
     }
 }
 

@@ -170,10 +170,10 @@ pub fn release(args: &ReleaseArgs) -> Result<ReleaseRequest, String> {
     match (&args.handles, all) {
         (None, true) => Ok(ReleaseRequest::All),
         (Some(_), true) => Err("Give `handles` or `all: true`, not both.".to_owned()),
-        (None, false) => Err(
-            "Give `handles` (the handles to give back) or `all: true` (every kept handle)."
-                .to_owned(),
-        ),
+        (None, false) => {
+            Err("Give `handles` (the handles to give back) or `all: true` (every kept handle)."
+                .to_owned())
+        }
         (Some(texts), false) => handles(texts),
     }
 }

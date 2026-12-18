@@ -13,8 +13,7 @@ use solidedge_mcp::backend::generic::{
 };
 use solidedge_mcp::backend::{
     self as b, Backend, BackendError, DialogInfo, DocumentRead, DocumentRef, GenericOutcome,
-    GenericRefusal, GenericRequest, ListOptions, MemberCheck, Page, ReleaseOutcome,
-    ReleaseRequest,
+    GenericRefusal, GenericRequest, ListOptions, MemberCheck, Page, ReleaseOutcome, ReleaseRequest,
 };
 
 /// The library of every invented type.
@@ -59,10 +58,7 @@ impl StandIn {
             GenericTarget::ActiveDocument => Err(GenericRefusal::NoActiveDocument),
             GenericTarget::Handle(h) => {
                 self.0.lock().unwrap().kept.get(h.as_str()).cloned().ok_or_else(|| {
-                    GenericRefusal::UnknownHandle {
-                        handle: h.clone(),
-                        place: HandlePlace::Target,
-                    }
+                    GenericRefusal::UnknownHandle { handle: h.clone(), place: HandlePlace::Target }
                 })
             }
         }
@@ -71,10 +67,7 @@ impl StandIn {
     /// Keeps an object of type `name` under `text`.
     fn keep(&self, text: &str, name: &str) -> GenericValue {
         self.0.lock().unwrap().kept.insert(text.to_owned(), object(name));
-        GenericValue::Object(KeptObject {
-            handle: handle(text),
-            object_type: Some(object(name)),
-        })
+        GenericValue::Object(KeptObject { handle: handle(text), object_type: Some(object(name)) })
     }
 
     fn send(&self, member: &str) -> Result<GenericValue, GenericRefusal> {
@@ -133,10 +126,7 @@ impl Backend for StandIn {
         })
     }
 
-    fn generic_release(
-        &self,
-        request: &ReleaseRequest,
-    ) -> Result<ReleaseOutcome, BackendError> {
+    fn generic_release(&self, request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
         let mut s = self.0.lock().unwrap();
         let released = match request {
             ReleaseRequest::All => std::mem::take(&mut s.kept).len(),

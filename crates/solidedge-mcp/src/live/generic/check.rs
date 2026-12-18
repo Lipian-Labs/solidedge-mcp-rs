@@ -91,7 +91,8 @@ impl Checker {
             .index
             .member(&object.name, &self.member, Some(&object.library))
             .map_err(|e| failed(&e))?;
-        let detail = signature::pick(&found).ok_or_else(|| GenericRefusal::NotInIndex(at.clone()))?;
+        let detail =
+            signature::pick(&found).ok_or_else(|| GenericRefusal::NotInIndex(at.clone()))?;
         let named = named_kinds(&self.index, signature::named_types(detail))?;
         let call = SignatureCall { kind: self.kind, at: &at, args: &self.args, named: &named };
         signature::check(detail, &call)?;

@@ -47,8 +47,10 @@ fn library_name(lib: &ITypeLib) -> Result<Option<String>, AutomationError> {
     let mut context = 0u32;
     // SAFETY: `name` and `context` are live locals the call fills (the BSTR is then owned by
     // `name`); the documentation string and help file are not asked for.
-    unsafe { lib.GetDocumentation(MEMBERID_NIL, Some(&raw mut name), None, &raw mut context, None) }
-        .map_err(type_info_error)?;
+    unsafe {
+        lib.GetDocumentation(MEMBERID_NIL, Some(&raw mut name), None, &raw mut context, None)
+    }
+    .map_err(type_info_error)?;
     info_text(&name, "a type library name, in UTF-16 units")
 }
 

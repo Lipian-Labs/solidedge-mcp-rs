@@ -178,8 +178,8 @@ pub enum GenericRefusal {
     },
     /// An argument that does not fit its parameter's declared type.
     ArgumentType {
-        /// The member.
-        at: MemberRef,
+        /// The member (boxed to keep the refusal small).
+        at: Box<MemberRef>,
         /// The parameter.
         param: ParamRef,
         /// The declared type, as the index writes it.
@@ -192,7 +192,7 @@ pub enum GenericRefusal {
     /// A parameter whose declared type these tools cannot pass.
     UnsupportedType {
         /// The member.
-        at: MemberRef,
+        at: Box<MemberRef>,
         /// The parameter.
         param: ParamRef,
         /// The declared type, as the index writes it.
@@ -283,9 +283,9 @@ fn not_allowed(member: &str, mode: Mode, rule: Rule) -> String {
             READ_ONLY_METHODS.join(", ")
         ),
         Rule::DenyList => format!(
-            "se_call never runs {member}, and no mode allows it ({} mode now): opening, saving \
-             and closing documents and ending Solid Edge are left to the document tools of a \
-             later phase, and methods that run macros or commands run code.",
+            "se_call never runs {member}, and no mode allows it ({} mode now). It does not open, save, close, export \
+             or print documents, end Solid Edge, change application settings, or run macros \
+             or commands.",
             mode.as_str()
         ),
     }
@@ -339,10 +339,7 @@ fn cap_reached(kept: usize, more: usize) -> String {
 /// "needs at least" or "takes at most" `counts.0` arguments, with `counts.1` given.
 fn argument_count(at: &MemberRef, bound: &str, counts: (usize, usize)) -> String {
     let (limit, given) = counts;
-    format!(
-        "{at} {bound} {}; {given} given. se_api_member shows its parameters.",
-        arguments(limit)
-    )
+    format!("{at} {bound} {}; {given} given. se_api_member shows its parameters.", arguments(limit))
 }
 
 impl GenericRefusal {

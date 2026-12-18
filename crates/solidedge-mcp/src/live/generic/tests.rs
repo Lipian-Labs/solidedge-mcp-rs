@@ -103,10 +103,7 @@ fn other_argument_shapes_are_refused_with_a_sentence() {
             "Argument 1 is an array holding something other than booleans, numbers and \
              strings; arrays of objects, arrays of arrays and null items are not taken.",
         ),
-        (
-            json!([long]),
-            "Argument 1 is a string of 4097 characters; at most 4096 are taken.",
-        ),
+        (json!([long]), "Argument 1 is a string of 4097 characters; at most 4096 are taken."),
     ];
     for (value, expected) in cases {
         assert_eq!(parse(value), Err(expected.to_owned()));

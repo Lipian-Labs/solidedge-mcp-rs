@@ -141,16 +141,16 @@ impl ParamClass {
 
     /// Whether `arg` fits; a left-out argument is checked before.
     fn fits(self, arg: &GenericArg) -> bool {
-        match (self, arg) {
+        matches!(
+            (self, arg),
             (Self::Anything, _)
-            | (Self::Text, GenericArg::Scalar(Scalar::Text(_)))
-            | (Self::Integer, GenericArg::Scalar(Scalar::Int(_)))
-            | (Self::Number, GenericArg::Scalar(Scalar::Int(_) | Scalar::Number(_)))
-            | (Self::Boolean, GenericArg::Scalar(Scalar::Bool(_)))
-            | (Self::Object, GenericArg::Handle(_) | GenericArg::Null)
-            | (Self::Array, GenericArg::Array(_)) => true,
-            _ => false,
-        }
+                | (Self::Text, GenericArg::Scalar(Scalar::Text(_)))
+                | (Self::Integer, GenericArg::Scalar(Scalar::Int(_)))
+                | (Self::Number, GenericArg::Scalar(Scalar::Int(_) | Scalar::Number(_)))
+                | (Self::Boolean, GenericArg::Scalar(Scalar::Bool(_)))
+                | (Self::Object, GenericArg::Handle(_) | GenericArg::Null)
+                | (Self::Array, GenericArg::Array(_))
+        )
     }
 }
 
@@ -201,10 +201,8 @@ pub fn classify(type_text: &str, named: &NamedKinds, budget: usize) -> ParamClas
     let d = declared(type_text);
     if d.array {
         let element = classify(d.base, named, budget);
-        let plain = !matches!(
-            element,
-            ParamClass::Object | ParamClass::Array | ParamClass::Unsupported
-        );
+        let plain =
+            !matches!(element, ParamClass::Object | ParamClass::Array | ParamClass::Unsupported);
         return if d.depth <= 1 && plain { ParamClass::Array } else { ParamClass::Unsupported };
     }
     match (d.depth, builtin(d.base)) {
@@ -342,7 +340,7 @@ fn check_argument(
     let class = classify(&type_text, call.named, MAX_ALIAS_DEPTH);
     if class == ParamClass::Unsupported {
         return Err(GenericRefusal::UnsupportedType {
-            at,
+            at: Box::new(at),
             param: param_ref(position, info),
             type_text,
         });
@@ -351,7 +349,7 @@ fn check_argument(
         return Ok(());
     }
     Err(GenericRefusal::ArgumentType {
-        at,
+        at: Box::new(at),
         param: param_ref(position, info),
         type_text,
         expected: class.expected(),

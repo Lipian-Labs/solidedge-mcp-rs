@@ -15,8 +15,8 @@ use super::{Ask, Kept, call, release};
 use crate::backend::generic::refusal::{LiveReason, MemberRef};
 use crate::backend::generic::{
     CallKind, GenericAnswer, GenericArg, GenericOutcome, GenericRefusal, GenericRequest,
-    GenericTarget, GenericValue, HandlePlace, HandleText, KeptObject, MAX_KEPT_HANDLES,
-    ObjectType, ReleaseOutcome, ReleaseRequest, Scalar,
+    GenericTarget, GenericValue, HandlePlace, HandleText, KeptObject, MAX_KEPT_HANDLES, ObjectType,
+    ReleaseOutcome, ReleaseRequest, Scalar,
 };
 use crate::backend::{BackendError, DialogInfo};
 
@@ -394,8 +394,7 @@ fn the_leftover_retry_never_touches_kept_handles() {
     let (outcome, mut leftover) = run_with(&fake, &mut kept, Ask { request: &asked, check: &pass });
     assert!(matches!(outcome, Ok(GenericOutcome::Answered(_))));
     let documents = app_get("Documents");
-    let (_, kept_leftover) =
-        run_with(&fake, &mut kept, Ask { request: &documents, check: &pass });
+    let (_, kept_leftover) = run_with(&fake, &mut kept, Ask { request: &documents, check: &pass });
     assert!(kept_leftover.is_empty(), "{kept_leftover:?}");
     assert_eq!(leftover.len(), 1);
     *fake.release_fails.lock().unwrap() = false;

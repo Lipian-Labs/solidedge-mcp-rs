@@ -10,9 +10,14 @@
 //!   methods known to change nothing.
 //! - In `full` mode any indexed method is called except those [`denied`] matches, in every
 //!   mode and on every type: document and application lifecycle (names starting with `Save`,
-//!   `Close`, `Quit` or `Open`, which phase 3 gives tools of their own with their own rules) and
-//!   anything that runs code or a user-interface command (names starting with `Run`, containing
-//!   `Macro`, or exactly `StartCommand`).
+//!   `Close`, `Quit`, `Exit` or `Open`, which phase 3 gives tools of their own with their own
+//!   rules), writing files or printing (names starting with `Export` or `Print`), application
+//!   settings (`SetGlobalParameter`) and anything that runs code or a user-interface command
+//!   (names starting with `Run` or `StartCommand`, or containing `Macro`).
+//!
+//! A deny rule by name cannot be complete: a method with a harmless name may still write a
+//! file. `full` mode is the user's choice to let the client model, and the rule removes what
+//! is known to reach outside the model.
 //!
 //! The rule is checked against the member name as the API index resolved it, not the text the
 //! client typed. Names are compared ignoring ASCII case, as automation does.
@@ -25,15 +30,17 @@ use crate::mode::Mode;
 /// `Item` is the collection lookup.
 pub const READ_ONLY_METHODS: [&str; 1] = ["Item"];
 
-/// Name starts `se_call` never runs: lifecycle (`Save`, `Close`, `Quit`, `Open`) and running
-/// code (`Run`).
-pub const DENIED_PREFIXES: [&str; 5] = ["Save", "Close", "Quit", "Open", "Run"];
+/// Name starts `se_call` never runs: lifecycle (`Save`, `Close`, `Quit`, `Exit`, `Open`),
+/// writing files and printing (`Export`, `Print`) and running code or commands (`Run`,
+/// `StartCommand`).
+pub const DENIED_PREFIXES: [&str; 9] =
+    ["Save", "Close", "Quit", "Exit", "Open", "Export", "Print", "Run", "StartCommand"];
 
 /// Name parts `se_call` never runs: anything about macros.
 pub const DENIED_CONTAINS: [&str; 1] = ["Macro"];
 
-/// Whole names `se_call` never runs: starting a user-interface command.
-pub const DENIED_NAMES: [&str; 1] = ["StartCommand"];
+/// Whole names `se_call` never runs: changing an application setting.
+pub const DENIED_NAMES: [&str; 1] = ["SetGlobalParameter"];
 
 /// Whether `name` starts with `prefix`, ignoring ASCII case.
 fn starts_with(name: &str, prefix: &str) -> bool {
@@ -96,7 +103,12 @@ mod tests {
             ("AddFiniteExtrudedProtrusion", false),
             ("Delete", false),
             ("Activate", false),
-            ("StartCommandLater", false),
+            ("StartCommandLater", true),
+            ("ExportToFile", true),
+            ("PrintOut", true),
+            ("Exit", true),
+            ("SetGlobalParameter", true),
+            ("GetGlobalParameter", false),
             ("Sa", false),
         ];
         for (name, expected) in cases {
@@ -144,9 +156,9 @@ mod tests {
         let text = check(Mode::Full, CallKind::Call, "SaveAsJT").unwrap_err().to_string();
         assert_eq!(
             text,
-            "se_call never runs SaveAsJT, and no mode allows it (full mode now): opening, saving \
-             and closing documents and ending Solid Edge are left to the document tools of a \
-             later phase, and methods that run macros or commands run code."
+            "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, save, close, export \
+             or print documents, end Solid Edge, change application settings, or run macros \
+             or commands."
         );
     }
 }
