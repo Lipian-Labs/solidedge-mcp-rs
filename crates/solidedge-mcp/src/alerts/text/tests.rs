@@ -17,10 +17,7 @@ fn the_status_line_says_on_off_or_unknown_with_the_reason() {
     assert_eq!(status_line(&Ok(Some(true)), true), "on", "a read showing on owes nothing");
     assert_eq!(status_line(&Ok(Some(false)), false), "off (a write call turns them back on)");
     assert_eq!(status_line(&Ok(None), false), "unknown (not attached to Solid Edge)");
-    assert_eq!(
-        status_line(&Err(busy()), false),
-        "unknown (Solid Edge is busy (an invented call))"
-    );
+    assert_eq!(status_line(&Err(busy()), false), "unknown (Solid Edge is busy (an invented call))");
     assert_eq!(
         status_line(&Err(busy()), true),
         "unknown (Solid Edge is busy (an invented call)); a restore failed earlier, so the next \

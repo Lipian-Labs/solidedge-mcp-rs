@@ -301,7 +301,7 @@ async fn only_write_tools_take_alerts_and_save_and_export_never_do() {
         declaring.push(tool.name.to_string());
     }
     declaring.sort();
-    assert_eq!(declaring, ["se_call", "se_open"]);
+    assert_eq!(declaring, ["se_call", "se_open", "se_set"]);
     for name in ["se_save", "se_export", "se_get"] {
         let tool = tools.iter().find(|t| t.name == name).unwrap();
         let schema = Value::Object((*tool.input_schema).clone());

@@ -12,7 +12,8 @@
 //! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
 //! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
 //! Every tool that is not read-only runs inside the alerts guard ([`crate::alerts`]) and the
-//! audit log ([`crate::audit`]); `se_open` and `se_call` take `alerts: "off"`.
+//! audit log ([`crate::audit`]); `se_open`, `se_call`
+//! and `se_set` take `alerts: "off"`.
 //!
 //! # Permission mode
 //!
@@ -134,7 +135,8 @@ after a check against this index: the value must have the property's declared ty
 would convert it otherwise). It reads the property before and after and says whether the value \
 took; dry_run: true writes nothing. It never writes properties of the application object, nor \
 Dirty, ReadOnly or DisplayAlerts. \
-14. Solid Edge's question dialogs (alerts) stay on. se_open and se_call take alerts: \"off\" \
+14. Solid Edge's question dialogs (alerts) stay on. se_open, se_call and se_set take \
+alerts: \"off\" \
 to turn them off for that one call (opening a sub-assembly then does not ask whether to open its \
 parent); they are turned back on when it ends. Every write call checks them at its start and end \
 and turns them back on if they were left off, and says so; se_status shows them.";

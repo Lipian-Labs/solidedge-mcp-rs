@@ -14,12 +14,10 @@ pub(crate) const FOUND_OFF: &str =
 /// The end of the answer of a call that ran with alerts off, once they are on again.
 pub(crate) const OFF_FOR_CALL: &str = "Alerts were off for this call and are on again.";
 /// The refusal of a write call while another one runs with alerts off.
-pub(crate) const BUSY_WITH_ALERTS_OFF: &str =
-    "Solid Edge is busy: another call is running with alerts off. Nothing was sent; try again \
+pub(crate) const BUSY_WITH_ALERTS_OFF: &str = "Solid Edge is busy: another call is running with alerts off. Nothing was sent; try again \
      when it ends.";
 /// The refusal of a call with `alerts: "off"` while other write calls still run.
-pub(crate) const BUSY_WITH_OTHERS: &str =
-    "Alerts could not be turned off: other write calls are still running. Nothing was sent; try \
+pub(crate) const BUSY_WITH_OTHERS: &str = "Alerts could not be turned off: other write calls are still running. Nothing was sent; try \
      again when they end.";
 /// Why a restore did not take: the read back still shows alerts off.
 pub(crate) const STILL_OFF: &str = "Solid Edge still reports them off";

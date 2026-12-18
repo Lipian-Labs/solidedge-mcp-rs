@@ -95,11 +95,7 @@ fn boxed<'a>(future: impl Future<Output = Response> + Send + 'a) -> ResponseFutu
 
 /// One guarded call: the argument first (a bad value is refused before anything is read),
 /// then the guard; the tool is called (and so reads its arguments) only when the guard runs it.
-async fn run<S>(
-    route: Arc<Route>,
-    inner: Handler<S>,
-    context: ToolCallContext<'_, S>,
-) -> Response {
+async fn run<S>(route: Arc<Route>, inner: Handler<S>, context: ToolCallContext<'_, S>) -> Response {
     let ask = match guard::asked(context.arguments.as_ref(), route.declares) {
         Ok(ask) => ask,
         Err(text) => return Ok(refused(&[text]).into()),

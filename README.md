@@ -144,7 +144,7 @@ To see how much of the API `se_get` and `se_call` reach, and why the rest is ref
 
 ## Alerts
 
-Solid Edge's question dialogs (`DisplayAlerts`) stay on. `se_open` and `se_call` take `alerts: "off"` to turn them off for that one call, so opening a sub-assembly does not stop to ask whether to open its parent; they are turned back on when the call ends, also when it fails. With alerts off Solid Edge would also overwrite a file on save without asking, so `se_save` and `se_export` never take the argument. Every write call checks alerts at its start and end and turns them back on if something left them off, and says so in its answer; `se_status` shows them, and the server turns them on when it attaches and when it shuts down. Details in [the server's README](crates/solidedge-mcp/README.md#alerts).
+Solid Edge's question dialogs (`DisplayAlerts`) stay on. `se_open`, `se_call` and `se_set` take `alerts: "off"` to turn them off for that one call, so opening a sub-assembly does not stop to ask whether to open its parent; they are turned back on when the call ends, also when it fails. With alerts off Solid Edge would also overwrite a file on save without asking, so `se_save` and `se_export` never take the argument. Every write call checks alerts at its start and end and turns them back on if something left them off, and says so in its answer; `se_status` shows them, and the server turns them on when it attaches and when it shuts down. Details in [the server's README](crates/solidedge-mcp/README.md#alerts).
 
 ## Building
 

@@ -100,7 +100,7 @@ fn a_refusal_says_why_and_what_the_checks_did() {
     let refused = not_turned_off("Solid Edge still reports them on");
     assert_eq!(
         refusal("Solid Edge still reports them on", &Fix::Untouched, &Fix::Restored),
-        [refused.clone()]
+        std::slice::from_ref(&refused)
     );
     assert_eq!(
         refusal("Solid Edge still reports them on", &Fix::Restored, &busy),
