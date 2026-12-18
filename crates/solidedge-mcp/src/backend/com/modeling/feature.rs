@@ -190,8 +190,7 @@ pub(super) fn add_to_model<A: Automation>(
     let collection = call.collection;
     let features = get_object(reader, model, collection, &format!("Model.{collection}"))?;
     reader.release(model);
-    let added =
-        sent(reader.act(Act::Call, features.into(), call.member, &call.args, call.method))?;
+    let added = sent(reader.act(Act::Call, features.into(), call.member, &call.args, call.method))?;
     if let Value::Object(h) = added {
         reader.release(h);
     }
