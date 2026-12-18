@@ -19,7 +19,8 @@
 //! The tapped part (`live_holes_real/tapped.rs`) creates another part with the same block and
 //! a tapped hole in it, and closes it without saving; see there. The options part
 //! (`live_holes_real/options.rs`) does the same in two more parts for chamfers, a
-//! counterdrill, a depth to the tip, the cut diameter and a thread clearance.
+//! counterdrill, a depth to the tip, the cut diameter and a thread clearance, and the
+//! tolerances part (`live_holes_real/tolerances.rs`) in one more for tolerances.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -155,6 +156,9 @@ mod options;
 #[cfg(test)]
 #[path = "live_holes_real/tapped.rs"]
 mod tapped;
+#[cfg(test)]
+#[path = "live_holes_real/tolerances.rs"]
+mod tolerances;
 
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]

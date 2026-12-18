@@ -11,7 +11,8 @@
 //! confirm too.
 //!
 //! A counterdrill takes the two sizes of a counterbore and the angle of a countersink. The
-//! arguments for chamfers and the other options of a hole are in `options`.
+//! arguments for chamfers and the other options of a hole are in `options`, and the one for
+//! the tolerances on its sizes in `tolerances`.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -28,6 +29,7 @@ use self::options::hole_options;
 pub use self::options::{ChamferArg, CutDiameterArg, DepthToArg};
 pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
+pub use self::tolerances::{ToleranceArg, TolerancesArg};
 
 /// Refusals of `se_hole`'s extent.
 const SEVERAL_EXTENTS: &str =
@@ -145,6 +147,13 @@ pub struct HoleArgs {
     pub end_chamfer: Option<ChamferArg>,
     /// For a counterbore: a chamfer where its wide part meets the hole.
     pub neck_chamfer: Option<ChamferArg>,
+    /// Tolerances on the hole's sizes, one key per size: `diameter` (not for a tapped hole),
+    /// `depth` (with a `depth` only), `counterbore_diameter` and `counterbore_depth` (for a
+    /// counterbore or a counterdrill) and `countersink_diameter` (for a countersink). Each is
+    /// {"upper": length, "lower": length}, signed deviations in `units`; `diameter` takes
+    /// {"fit": "H7"} instead, with an optional "shaft": "g6". A tolerance is stored on the
+    /// hole and does not change the solid.
+    pub tolerances: Option<TolerancesArg>,
     /// "right" (default) or "left": the side of the plane the holes go into, named as for
     /// se_extrude. A side that points away from the material removes nothing.
     pub side: Option<SideArg>,
@@ -347,6 +356,7 @@ pub fn prepare_hole(args: &HoleArgs, registered: &Registered) -> Result<HoleSpec
 
 mod options;
 mod text;
+mod tolerances;
 
 #[cfg(test)]
 mod tests;

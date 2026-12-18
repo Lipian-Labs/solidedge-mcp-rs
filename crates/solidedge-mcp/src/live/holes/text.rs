@@ -6,11 +6,13 @@
 //! calculated volume is that of a plain hole of that diameter (`HoleShape::cut_at`). A modelled
 //! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
 //! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
-//! The words for chamfers and the other options are in `options`.
+//! The words for chamfers and the other options are in `options`, those for tolerances in
+//! `tolerances`.
 
 use std::fmt::Write as _;
 
 use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
+use self::tolerances::tolerance_words;
 use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::thread::MAX_THREAD_TEXT;
 use crate::backend::modeling::hole::{
@@ -158,8 +160,9 @@ pub fn hole_dry_run(spec: &HoleSpec) -> String {
         HoleKind::Tapped(_) => format!(" {SIZE_LATER}"),
         _ => String::new(),
     };
+    let tolerances = tolerance_words(spec, None).map(|t| format!(" {t}")).unwrap_or_default();
     dry_run_text(&format!(
-        "{} would get {} {} on reference plane {}, into its {} side, at {}. {}{later}",
+        "{} would get {} {} on reference plane {}, into its {} side, at {}. {}{tolerances}{later}",
         spec.document,
         spec.centres.len(),
         shape_words(spec),
@@ -303,7 +306,7 @@ impl Report<'_> {
 }
 
 /// The opening lines: what was placed, a tapped hole's thread as the first hole read it back,
-/// and the calculated volume.
+/// the tolerances, and the calculated volume.
 fn opening(spec: &HoleSpec, done: &HoleDone) -> String {
     let plane = done
         .plane_name
@@ -323,6 +326,9 @@ fn opening(spec: &HoleSpec, done: &HoleDone) -> String {
         (&spec.shape.kind, first.and_then(|h| h.thread.as_ref()))
     {
         out.push_str(&thread_line(spec, thread, read));
+    }
+    if let Some(tolerances) = tolerance_words(spec, first) {
+        let _ = writeln!(out, "{tolerances}");
     }
     let _ = writeln!(out, "{}", calculated_words(spec, first));
     out
@@ -358,3 +364,4 @@ pub fn hole_text(spec: &HoleSpec, done: &HoleDone) -> Result<String, String> {
 }
 
 mod options;
+mod tolerances;

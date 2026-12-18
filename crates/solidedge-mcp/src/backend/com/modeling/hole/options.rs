@@ -23,16 +23,19 @@
 //!   length (1; the percentage form is not offered).
 //!
 //! None of these is read back: the volume the hole removes shows them.
+//!
+//! The tolerances on the hole's sizes are put last, after the calls: see `tolerance`.
 
 use se_com::automation::{Handle, Value};
 
+use super::tolerance::put_tolerances;
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::modeling::hole::options::{CHAMFER_ON, THREAD_CLEARANCE_ABSOLUTE};
 use crate::backend::modeling::hole::{ChamferAt, HoleKind, HoleOptions, HoleSpec};
 
-/// Put the options of `spec` on its hole data `data`: the properties first, then the calls.
-/// Nothing is sent for a hole without options.
+/// Put the options of `spec` on its hole data `data`: the properties first, then the calls,
+/// then the tolerances. Nothing is sent for a hole without options.
 pub(super) fn put_options<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
@@ -46,7 +49,7 @@ pub(super) fn put_options<A: Automation>(
         let what = format!("HoleData.{member}");
         reader.act(Act::Call, data.into(), member, &arguments, &what)?;
     }
-    Ok(())
+    put_tolerances(reader, data, spec)
 }
 
 /// The members to put on the hole data of `spec`, in order.

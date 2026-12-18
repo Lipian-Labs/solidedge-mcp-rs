@@ -1676,6 +1676,12 @@ impl SolidEdgeServer {
     /// the depth of a hole with a `bottom_angle` to the cone's tip; a tapped hole takes
     /// `cut_diameter` ("minor" by default, "tap_drill" or "nominal") or, with
     /// `physical_thread: true`, a `thread_clearance`.
+    /// `tolerances` stores a tolerance on sizes of the hole, one key per size: `diameter`
+    /// (not tapped), `depth`, `counterbore_diameter`, `counterbore_depth` and
+    /// `countersink_diameter`, each {"upper": length, "lower": length}, signed deviations;
+    /// `diameter` takes {"fit": "H7"} instead, with an optional "shaft", and its limits are
+    /// read back (a fit class Solid Edge does not know is refused). A tolerance
+    /// does not change the solid.
     /// Each centre gets its own feature and two driving dimensions from the base axes, whose
     /// variable names are reported for se_variable_set. Reports each hole's name and the
     /// volume it removed, against the calculated volume for a hole with a depth (a tapped hole

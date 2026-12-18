@@ -2,6 +2,7 @@
 //! The arguments of `se_hole` for what a hole takes beside its kind and extent (chamfers, what
 //! a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut at, a modelled
 //! thread's clearance), and their conversion to the backend's options in metres and degrees.
+//! The tolerances are read in `tolerances` and carried with the options.
 //! Which hole takes which option is checked with the hole's other sizes, by the backend's
 //! plain data.
 
@@ -9,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::HoleArgs;
+use super::tolerances::hole_tolerances;
 use crate::backend::modeling::hole::options::CHAMFER_ANGLE_DEFAULT_DEG;
 use crate::backend::modeling::hole::{Chamfer, ChamferAt, CutDiameter, DepthTo, HoleOptions};
 use crate::backend::modeling::{Units, length};
@@ -90,5 +92,6 @@ pub(super) fn hole_options(args: &HoleArgs, units: Units) -> Result<HoleOptions,
         depth_to: args.depth_to.map(DepthToArg::depth_to),
         cut_diameter: args.cut_diameter.map(CutDiameterArg::cut),
         thread_clearance: clearance.transpose()?,
+        tolerances: hole_tolerances(args.tolerances.as_ref(), units)?,
     })
 }

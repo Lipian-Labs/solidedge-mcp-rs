@@ -19,7 +19,8 @@
 //!
 //! A counterdrilled hole is in [`counterdrill`]. What a hole takes beside its kind and extent
 //! (chamfers, what a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut
-//! at, a modelled thread's clearance) is in [`options`].
+//! at, a modelled thread's clearance) is in [`options`], and the tolerances on its sizes in
+//! [`tolerance`].
 
 use std::f64::consts::PI;
 
@@ -30,6 +31,9 @@ pub use self::counterdrill::COUNTERDRILL_ANGLE_DEFAULT_DEG;
 pub use self::done::{HoleDone, HoleMade, Located, falls_short};
 pub use self::options::{Chamfer, ChamferAt, CutDiameter, DepthTo, HoleOptions};
 pub use self::thread::{Thread, ThreadDepth, ThreadRead};
+pub use self::tolerance::{
+    ClassName, Deviations, Fit, FitRead, Tolerance, ToleranceGroup, ToleranceOf, Tolerances,
+};
 
 /// The most centres one call takes.
 pub const MAX_HOLES: usize = 16;
@@ -454,3 +458,4 @@ pub mod options;
 #[cfg(test)]
 mod tests;
 pub mod thread;
+pub mod tolerance;

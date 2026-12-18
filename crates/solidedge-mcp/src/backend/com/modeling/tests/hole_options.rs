@@ -34,24 +34,24 @@ const OPTION_LINES: [&str; 5] = [
     "get data.HeadClearance",
 ];
 
-fn through() -> HoleExtent {
+pub(super) fn through() -> HoleExtent {
     HoleExtent::ThroughAll
 }
 
 /// A hole one inch deep, with a V bottom of `bottom_angle_deg` when given.
-fn finite(bottom_angle_deg: Option<f64>) -> HoleExtent {
+pub(super) fn finite(bottom_angle_deg: Option<f64>) -> HoleExtent {
     HoleExtent::Finite { depth: IN, bottom_angle_deg }
 }
 
-fn shape(kind: HoleKind, extent: HoleExtent) -> HoleShape {
+pub(super) fn shape(kind: HoleKind, extent: HoleExtent) -> HoleShape {
     HoleShape { diameter: DIAMETER, kind, extent }
 }
 
-fn counterbore() -> HoleKind {
+pub(super) fn counterbore() -> HoleKind {
     HoleKind::Counterbore { diameter: OFFSET, depth: RECESS }
 }
 
-fn counterdrill() -> HoleKind {
+pub(super) fn counterdrill() -> HoleKind {
     HoleKind::Counterdrill { diameter: OFFSET, depth: RECESS, angle_deg: 118.0 }
 }
 
@@ -61,7 +61,7 @@ fn chamfer(angle_deg: f64) -> Option<Chamfer> {
 }
 
 /// A tapped hole through all, its thread modelled when `physical`.
-fn tapped(physical: bool) -> HoleShape {
+pub(super) fn tapped(physical: bool) -> HoleShape {
     HoleShape::tapped(Thread { physical, ..unc(ThreadDepth::Full) }, through())
 }
 
@@ -74,7 +74,7 @@ fn optioned(mut fake: Fake) -> Fake {
 }
 
 /// A part for a hole of `shape`; a tapped hole's data reads back its thread, modelled.
-fn part_for(shape: &HoleShape) -> Fake {
+pub(super) fn part_for(shape: &HoleShape) -> Fake {
     if !matches!(shape.kind, HoleKind::Tapped(_)) {
         return optioned(drilled(shape));
     }
@@ -84,20 +84,24 @@ fn part_for(shape: &HoleShape) -> Fake {
 }
 
 /// One hole of `shape` with `options` at [`OFF_AXES`] in a fresh part.
-fn one_with(fake: &Fake, shape: HoleShape, options: HoleOptions) -> Result<HoleDone, BackendError> {
+pub(super) fn one_with(
+    fake: &Fake,
+    shape: HoleShape,
+    options: HoleOptions,
+) -> Result<HoleDone, BackendError> {
     let mut wanted = spec(&[OFF_AXES], shape);
     wanted.options = options;
     place(fake, &mut parted(fake), &wanted.checked().unwrap())
 }
 
 /// The position of the first log line that starts with `prefix`.
-fn first(fake: &Fake, prefix: &str) -> usize {
+pub(super) fn first(fake: &Fake, prefix: &str) -> usize {
     let log = fake.log();
     log.iter().position(|l| l.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {log:?}"))
 }
 
 /// The position of the log line `line`, and that it was sent once.
-fn once(fake: &Fake, line: &str) -> usize {
+pub(super) fn once(fake: &Fake, line: &str) -> usize {
     let log = fake.log();
     assert_eq!(log.iter().filter(|l| *l == line).count(), 1, "{line}: {log:?}");
     first(fake, line)

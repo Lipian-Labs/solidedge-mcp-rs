@@ -5,8 +5,8 @@
 //! send nothing, sizes and centres arrive in metres and angles in degrees, and the texts of
 //! placed holes, of a hole that only partly met material and of a hole that removed nothing.
 //! The tapped form is in `live_holes/tapped.rs`, a counterdrill and the options (chamfers and
-//! the like) in `live_holes/options.rs`. Every name is invented; expected text is written by
-//! hand.
+//! the like) in `live_holes/options.rs`, the tolerances in `live_holes/tolerances.rs`. Every
+//! name is invented; expected text is written by hand.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -20,10 +20,11 @@ use solidedge_mcp::backend::modeling::VolumeAccuracy;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
     DialogInfo, DocId, DocumentInfo, DocumentList, DocumentRead, DocumentRef, ExtrudeSpec,
-    FeatureDone, FeatureList, FeatureStatus, HoleDone, HoleExtent, HoleKind, HoleMade, HoleSpec,
-    ListOptions, Located, NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList,
-    Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchSpec, ThreadRead,
-    VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
+    FeatureDone, FeatureList, FeatureStatus, FitRead, HoleDone, HoleExtent, HoleKind, HoleMade,
+    HoleSpec, ListOptions, Located, NewPart, OccurrenceOptions, OccurrenceTree, Page,
+    PropertySetList, Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchSpec,
+    ThreadRead, VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage,
+    ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -36,6 +37,9 @@ const CYLINDER: f64 = 2.827_433_388_230_814e-7;
 const NOMINAL: f64 = 0.00635;
 const TAP_DRILL: f64 = 0.005_105_4;
 const MINOR: f64 = 0.004_975_9;
+/// The limits the stand-in reads back for any fit class (metres): those of H7 on 6 mm.
+const FIT_UPPER: f64 = 1.27e-5;
+const FIT_LOWER: f64 = 0.0;
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
@@ -65,6 +69,12 @@ mod support {
         let (nominal, tap_drill, minor) = (Some(NOMINAL), Some(TAP_DRILL), Some(MINOR));
         let (description, physical) = (thread.size.clone(), thread.physical);
         Some(ThreadRead { description, nominal, tap_drill, minor, physical })
+    }
+
+    /// The limits a fit class reads back in the stand-in; `None` for a hole without a fit.
+    fn fit_of(spec: &HoleSpec) -> Option<FitRead> {
+        let read = FitRead { upper: Some(FIT_UPPER), lower: Some(FIT_LOWER) };
+        spec.options.tolerances.fit().map(|_| read)
     }
 
     /// How the stand-in holds one coordinate: on the axis at zero, else driven.
@@ -210,6 +220,7 @@ mod support {
                     depth,
                     volume_after: Some(volume),
                     thread: thread_of(spec),
+                    fit: fit_of(spec),
                 });
             }
             let plane_name = Some("Top".to_owned());
@@ -327,6 +338,9 @@ mod options;
 #[cfg(test)]
 #[path = "live_holes/tapped.rs"]
 mod tapped;
+#[cfg(test)]
+#[path = "live_holes/tolerances.rs"]
+mod tolerances;
 
 #[tokio::test]
 async fn the_hole_tool_is_listed_only_in_full_mode_and_not_read_only() {

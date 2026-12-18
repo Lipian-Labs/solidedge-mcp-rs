@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What `se_hole` answers: each hole added, how its centre is held, the thread a tapped hole's
-//! data read back, and the body's volumes.
+//! data read back, the limits of a fit class, and the body's volumes.
 
 use super::HOLE_VOLUME_TOLERANCE;
 use super::thread::ThreadRead;
+use super::tolerance::FitRead;
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::{Point, VolumeAccuracy};
 
@@ -43,6 +44,8 @@ pub struct HoleMade {
     pub volume_after: Option<f64>,
     /// For a tapped hole: the thread its hole data read back, checked against the size asked.
     pub thread: Option<ThreadRead>,
+    /// For a hole with a fit class on its diameter: the limits its hole data read back.
+    pub fit: Option<FitRead>,
 }
 
 /// What `se_hole` did.
