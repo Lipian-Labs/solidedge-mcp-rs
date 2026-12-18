@@ -75,7 +75,8 @@ pub use modeling::{
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
-    OccurrenceOptions, OccurrenceTree, ReadStats, file_name, reads_occurrences,
+    OccurrenceOptions, OccurrenceTree, ReadStats, Suppressed, SuppressedComponent, file_name,
+    reads_occurrences,
 };
 pub use properties::{
     DocumentHeader, DocumentRead, FieldValue, Page, PropertyInfo, PropertyList, PropertySetInfo,

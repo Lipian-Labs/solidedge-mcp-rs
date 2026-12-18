@@ -10,12 +10,16 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use se_com::automation::{Access, AutomationError, Handle, Target, Value};
+use se_com::automation::{
+    Access, Argument, AutomationError, CallOutputs, Handle, Target, Value,
+};
 
 use super::*;
 use crate::backend::com::ItemAccess;
 use crate::backend::occurrences::file_name;
 use crate::backend::{DialogInfo, DocumentKind, ErrorKind};
+
+mod suppressed_tests;
 
 const DISP_E_MEMBERNOTFOUND: i32 = 0x8002_0003_u32 as i32;
 
@@ -151,6 +155,8 @@ struct Fake {
     fail: HashMap<(String, String), fn() -> AutomationError>,
     /// Top-level positions whose `Item` is refused.
     refuse_items: Vec<usize>,
+    /// What `GetSuppressedComponents` returns.
+    suppressed: Vec<suppressed_tests::Hidden>,
     live: Mutex<HashMap<Handle, String>>,
     minted: Mutex<u32>,
     log: Mutex<Vec<String>>,
@@ -239,6 +245,9 @@ impl Fake {
                     "Path" => s(doc_data.full.rsplit_once('\\').map_or("", |(f, _)| f)),
                     "Type" => Ok(Value::Int(doc_data.kind)),
                     "Occurrences" => Ok(self.mint(format!("occs:d{d}"))),
+                    "GetSuppressedComponents" if kind == "call_by_ref" => {
+                        Ok(suppressed_tests::outputs(self))
+                    }
                     _ => Err(missing()),
                 }
             }
@@ -254,6 +263,9 @@ impl Fake {
                     return Err(exception());
                 }
                 Ok(self.mint(format!("{prefix}{i}")))
+            }
+            (id, member, None) if id.starts_with("sup:") => {
+                suppressed_tests::member(self, id, member)
             }
             (id, member, None) if self.node(id).is_some() => {
                 let node = self.node(id).unwrap();
@@ -310,6 +322,19 @@ impl Automation for Fake {
 
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
         self.resolve("call", target, name, args)
+    }
+
+    fn call_by_ref(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Argument],
+    ) -> Result<CallOutputs, AutomationError> {
+        suppressed_tests::check_arguments(args);
+        match self.resolve("call_by_ref", target, name, &[])? {
+            Value::Array(outputs) => Ok(CallOutputs { value: Value::Empty, outputs }),
+            other => panic!("unexpected answer {other:?}"),
+        }
     }
 
     fn release(&self, handle: Handle) -> Result<(), AutomationError> {
@@ -469,9 +494,11 @@ fn the_top_level_is_read_with_every_field_and_only_gets_and_item_calls() {
     assert_eq!(tree.stats.occurrences, 13);
     let log = fake.log();
     assert_eq!(tree.stats.calls, log.len());
-    // Only gets, plus the collections' Item; never the referenced documents.
+    // Only gets, plus the collections' Item and the one call for the suppressed occurrences;
+    // never the referenced documents.
     for line in &log {
-        assert!(line.starts_with("get ") || line.contains(".Item("), "{line}");
+        let suppressed = line == "call_by_ref doc1.GetSuppressedComponents";
+        assert!(line.starts_with("get ") || line.contains(".Item(") || suppressed, "{line}");
         assert!(!line.contains("OccurrenceDocument"), "{line}");
     }
     assert_eq!(

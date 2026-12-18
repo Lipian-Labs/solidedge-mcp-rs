@@ -80,8 +80,8 @@ pub(super) trait Automation {
     fn get(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
     /// A method call.
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
-    /// A method call with by-reference arguments (`se_call` only). The readers' test doubles
-    /// never make one, so they keep this refusal.
+    /// A method call with by-reference arguments (`se_call`, and the occurrence readers'
+    /// `GetSuppressedComponents`). Test doubles that never make one keep this refusal.
     fn call_by_ref(
         &self,
         _target: Target,

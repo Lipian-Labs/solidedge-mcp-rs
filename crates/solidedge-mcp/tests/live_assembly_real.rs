@@ -7,8 +7,8 @@
 //! It never starts Solid Edge and never opens, activates, saves, closes or changes a document:
 //! it lists the open documents, counts them, reads the first open assembly's whole occurrence
 //! tree by its place in the list, counts the documents again, reads its bill of materials
-//! (every level), counts them once more. Only property gets plus the collections' `Item` (see
-//! `backend/com/occurrences.rs`). It prints:
+//! (every level), counts them once more. Only property gets plus the collections' `Item` and
+//! the document's `GetSuppressedComponents` (see `backend/com/occurrences.rs`). It prints:
 //!
 //! - the occurrence count per level;
 //! - per occurrence its path, a file NUMBER (the same number for the same file, compared as
@@ -17,6 +17,11 @@
 //!   only, in reports, which is `IncludeInBom` at the top level and `!ExcludeFromReports`
 //!   below);
 //! - the occurrences Solid Edge did not return or returned without a file or quantity;
+//! - the suppressed top-level occurrences (not in the tree, read with
+//!   `GetSuppressedComponents`): their count, and per one its occurrence id, a file number (the
+//!   tree's number when the tree references the same file) and its name's length, never the
+//!   name; and the count the bill of materials read. The test never suppresses anything;
+//!   suppress an occurrence by hand first to see one;
 //! - the document count before and after each read, to show the file-name members load no
 //!   document;
 //! - the time of each read and per occurrence;
@@ -36,7 +41,7 @@ use std::time::Duration;
 
 use solidedge_mcp::backend::{
     ASSEMBLY_KINDS, Backend, Bom, BomLevels, BomOptions, ComBackend, DocumentRead, DocumentRef,
-    MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats,
+    MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions, OccurrenceTree, ReadStats, Suppressed,
 };
 
 use reads::*;
@@ -157,7 +162,7 @@ mod support {
         };
         println!(
             "  rows {}, skipped {}, unreadable {}, unknown file {}, unknown quantity {}, too deep \
-             {}, complete {}, read: {}",
+             {}, complete {}, suppressed {:?}, read: {}",
             bom.rows.len(),
             bom.skipped,
             bom.unreadable,
@@ -165,6 +170,7 @@ mod support {
             bom.unknown_quantity,
             bom.too_deep,
             bom.complete,
+            bom.suppressed.count(),
             cost(&bom.stats)
         );
         Some(bom)
@@ -287,10 +293,34 @@ mod show {
         );
     }
 
-    /// The occurrences that may be suppressed or otherwise odd: not returned, no file, no
-    /// quantity at the top level, or hidden. Suppression itself is not read by the backend.
+    /// The suppressed top-level occurrences, which are not in the tree: per one its id, a
+    /// file number and its name's length (never the name).
+    pub(crate) fn suppressed(tree: &OccurrenceTree, files: &FileNumbers) {
+        let (count, components, capped) = match &tree.suppressed {
+            Suppressed::Read { count, components, capped } => (count, components, capped),
+            Suppressed::Unknown { reason } => {
+                println!("  suppressed: could not be read ({reason})");
+                return;
+            }
+        };
+        println!(
+            "  suppressed (not in the tree): {count}, read {}, cut by the cap {capped}",
+            components.len()
+        );
+        for component in components.iter().take(MAX_PRINTED) {
+            println!(
+                "  suppressed id {:?}: file #{:?} (file given {}), name length {:?}",
+                component.id,
+                files.of_file(component.file.as_deref()),
+                component.file.is_some(),
+                chars(component.name.as_deref())
+            );
+        }
+    }
+
+    /// The occurrences that are otherwise odd: not returned, no file, no quantity at the top
+    /// level, or hidden.
     pub(crate) fn odd(tree: &OccurrenceTree, files: &FileNumbers) {
-        println!("  suppressed: not read (the backend's occurrence data has no such field)");
         let odd = tree.items.iter().filter(|i| {
             !i.read
                 || i.file.is_none()
@@ -389,6 +419,7 @@ fn assembly_occurrences_quantities_flags_and_bom_of_the_running_solid_edge() {
     show::levels(&tree);
     show::occurrences(&tree, &files);
     show::quantities(&tree, &files);
+    show::suppressed(&tree, &files);
     show::odd(&tree, &files);
     show::flags(&tree);
     let Some(bom) = read_bom(&backend, &document) else { return };
@@ -404,4 +435,7 @@ fn assembly_occurrences_quantities_flags_and_bom_of_the_running_solid_edge() {
     assert_eq!(before, after_tree, "reading the tree changed the number of open documents");
     assert_eq!(before, after_bom, "reading the bom changed the number of open documents");
     assert!(!complete || agree, "the bill of materials does not agree with the tree");
+    if let (Some(listed), Some(counted)) = (tree.suppressed.count(), bom.suppressed.count()) {
+        assert_eq!(listed, counted, "the two reads found different suppressed counts");
+    }
 }

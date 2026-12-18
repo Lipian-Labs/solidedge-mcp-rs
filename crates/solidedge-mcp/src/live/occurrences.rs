@@ -13,7 +13,7 @@ use super::properties::{document_label, fit, not_read, plural, resolve};
 use super::{MAX_NAME_CHARS, MAX_PATH_CHARS, quoted_name, safe_text};
 use crate::backend::{
     Backend, BackendError, DocumentRead, OccurrenceInfo, OccurrenceOptions, OccurrenceTree,
-    ReadStats, file_name,
+    ReadStats, Suppressed, SuppressedComponent, file_name,
 };
 
 /// `se_occurrences` occurrences read per call: default and maximum.
@@ -22,6 +22,10 @@ pub const OCCURRENCE_LIMIT: (usize, usize) = (200, 1000);
 pub const MAX_DEPTH: usize = 8;
 /// The longest `from` path, in bytes.
 pub const MAX_FROM_BYTES: usize = 128;
+/// The suppressed occurrences' lines take at most this share of an answer: 1/4.
+const SECTION_SHARE: usize = 4;
+/// The most characters shown of why the suppressed occurrences could not be read.
+pub(super) const MAX_REASON_CHARS: usize = 200;
 /// What `se_occurrences` and `se_bom` read, for their wrong-kind error.
 pub const WORKS_ON: &str =
     "assembly documents (assembly, weldment assembly and synchronous assembly)";
@@ -219,6 +223,64 @@ fn occurrence_line(info: &OccurrenceInfo, paths: bool) -> String {
     line
 }
 
+/// One suppressed occurrence: `- "Bolt.par:2", file "Bolt.par"`.
+fn suppressed_line(component: &SuppressedComponent, paths: bool) -> String {
+    let file = match component.file.as_deref() {
+        Some(file) => format!("file {}", shown_file(file, paths)),
+        None => "file unknown".to_owned(),
+    };
+    format!("- {}, {file}\n", quoted_name(component.name.as_deref()))
+}
+
+/// The lines of `components` that fit in `budget` characters, and how many those are.
+fn suppressed_lines(
+    components: &[SuppressedComponent],
+    paths: bool,
+    budget: usize,
+) -> (String, usize) {
+    let (mut text, mut used, mut shown) = (String::new(), 0usize, 0usize);
+    for component in components {
+        let line = suppressed_line(component, paths);
+        used = used.saturating_add(line.chars().count());
+        if used > budget {
+            break;
+        }
+        text.push_str(&line);
+        shown = shown.saturating_add(1);
+    }
+    (text, shown)
+}
+
+/// The section on the top level's suppressed occurrences, which are not among the rows:
+/// nothing when there are none, one line when they could not be read. Its lines stop at
+/// `budget` characters, so the footer it is part of stays small.
+fn suppressed_section(suppressed: &Suppressed, paths: bool, budget: usize) -> String {
+    let (count, components, capped) = match suppressed {
+        Suppressed::Unknown { reason } => {
+            return format!(
+                "Suppressed occurrences could not be read ({}).\n",
+                safe_text(reason, MAX_REASON_CHARS)
+            );
+        }
+        Suppressed::Read { count: 0, .. } => return String::new(),
+        Suppressed::Read { count, components, capped } => (*count, components, *capped),
+    };
+    let mut text = format!("Suppressed (not in the list above): {count}\n");
+    let (lines, shown) = suppressed_lines(components, paths, budget);
+    text.push_str(&lines);
+    let unshown = components.len().saturating_sub(shown);
+    if unshown > 0 {
+        let _ = writeln!(text, "- and {unshown} more not shown (this answer's size limit)");
+    }
+    let left = count.saturating_sub(components.len());
+    if left > 0 && capped {
+        let _ = writeln!(text, "- and {left} more not read (`limit`)");
+    } else if left > 0 {
+        let _ = writeln!(text, "- and {left} more that Solid Edge did not return");
+    }
+    text
+}
+
 /// `from="3/1"`, with the depth to keep when it is not 1.
 fn go_on(path: &[usize], depth: usize) -> String {
     if depth > 1 {
@@ -229,9 +291,10 @@ fn go_on(path: &[usize], depth: usize) -> String {
 }
 
 /// `se_occurrences`: the rows of `read` (read as `request` asked), as many as fit in
-/// `max_chars` with the header and the footer, which always fit. The footer says where to go
-/// on (after the last row shown), how many rows shown Solid Edge did not return, and what the
-/// read cost.
+/// `max_chars` with the header and the footer, which always fit. The footer lists the
+/// suppressed occurrences of the top level (not among the rows), says where to go on (after
+/// the last row shown), how many rows shown Solid Edge did not return, and what the read
+/// cost.
 ///
 /// # Errors
 ///
@@ -257,11 +320,15 @@ pub fn tree(
     if !from.is_empty() {
         let _ = writeln!(header, "From occurrence {}:", path_text(from));
     }
-    if tree.top_level == 0 {
+    if tree.top_level == 0 && tree.suppressed.count().is_some_and(|n| n > 0) {
+        header.push_str("The assembly has no occurrences that are not suppressed.\n");
+    } else if tree.top_level == 0 {
         header.push_str("The assembly has no occurrences.\n");
     }
+    let budget = max_chars.checked_div(SECTION_SHARE).unwrap_or(0);
+    let section = suppressed_section(&tree.suppressed, request.paths, budget);
     let footer = |shown: usize, _cut: bool| {
-        let mut text = String::new();
+        let mut text = section.clone();
         match tree.items.get(shown) {
             Some(first_left) => {
                 let _ = writeln!(

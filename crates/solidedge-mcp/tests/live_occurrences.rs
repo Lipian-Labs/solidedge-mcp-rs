@@ -2,8 +2,9 @@
 //! `se_occurrences` and `se_bom` end to end through rmcp's client, against a stand-in
 //! [`Backend`] that holds invented assemblies as trees and answers like the COM backend
 //! (depth-first order, a cap on occurrences read, `from` paths, quantities multiplied down,
-//! reference-only and not-in-reports occurrences left out), so no Solid Edge is needed.
-//! Every name is invented; expected text is written by hand.
+//! reference-only and not-in-reports occurrences left out, suppressed top-level occurrences
+//! apart), so no Solid Edge is needed. Every name is invented; expected text is written by
+//! hand.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -18,8 +19,8 @@ use solidedge_mcp::backend::{
     ActiveDocument, AppStatus, Backend, BackendError, Bom, BomLevels, BomOptions, BomTally,
     DialogInfo, DocumentHeader, DocumentInfo, DocumentKind, DocumentList, DocumentRead,
     DocumentRef, FeatureList, ListOptions, MAX_BOM_LEVELS, OccurrenceInfo, OccurrenceOptions,
-    OccurrenceTree, Page, PropertySetList, ReadStats, Selection, SetLookup, VariableQuery,
-    VariableTable, reads_occurrences,
+    OccurrenceTree, Page, PropertySetList, ReadStats, Selection, SetLookup, Suppressed,
+    VariableQuery, VariableTable, reads_occurrences,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
@@ -116,11 +117,13 @@ mod support {
         top
     }
 
-    /// An open document: what se_documents shows, and its occurrences.
+    /// An open document: what se_documents shows, its occurrences, and its suppressed
+    /// top-level occurrences (not among them).
     #[derive(Debug, Clone)]
     pub(crate) struct Doc {
         pub(crate) info: DocumentInfo,
         pub(crate) top: Vec<Node>,
+        pub(crate) suppressed: Suppressed,
     }
 
     pub(crate) fn doc(name: &str, kind: DocumentKind, path: &str, top: Vec<Node>) -> Doc {
@@ -134,6 +137,23 @@ mod support {
                 full_path: Some(path.to_owned()),
             },
             top,
+            suppressed: Suppressed::default(),
+        }
+    }
+
+    /// `suppressed` as the COM backend reads it for a listing capped at `max`, or (`max` of
+    /// `None`) for a bill of materials, which reads only the count.
+    fn suppressed_read(suppressed: &Suppressed, max: Option<usize>) -> Suppressed {
+        match (suppressed, max) {
+            (Suppressed::Read { count, components, .. }, Some(max)) => Suppressed::Read {
+                count: *count,
+                components: components.iter().take(max).cloned().collect(),
+                capped: components.len() > max,
+            },
+            (Suppressed::Read { count, .. }, None) => {
+                Suppressed::Read { count: *count, components: Vec::new(), capped: false }
+            }
+            (unknown, _) => unknown.clone(),
         }
     }
 
@@ -382,8 +402,13 @@ mod support {
             let items: Vec<OccurrenceInfo> =
                 all.iter().skip(start).take(options.max_occurrences).cloned().collect();
             let next = all.get(start.checked_add(items.len()).unwrap()).map(|i| i.path.clone());
-            let data =
-                OccurrenceTree { top_level: doc.top.len(), stats: stats(items.len()), items, next };
+            let data = OccurrenceTree {
+                top_level: doc.top.len(),
+                stats: stats(items.len()),
+                items,
+                next,
+                suppressed: suppressed_read(&doc.suppressed, Some(options.max_occurrences)),
+            };
             Ok(DocumentRead::Read { document: header, data })
         }
 
@@ -413,6 +438,7 @@ mod support {
             };
             t.add(&doc.top, 1, 1);
             let mut bom = t.bom;
+            bom.suppressed = suppressed_read(&doc.suppressed, None);
             bom.rows = t.rows.into_rows();
             bom.stats = stats(t.read);
             Ok(DocumentRead::Read { document: header, data: bom })
@@ -592,6 +618,10 @@ mod support {
 }
 
 use support::*;
+
+#[cfg(test)]
+#[path = "live_occurrences/suppressed.rs"]
+mod suppressed;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
