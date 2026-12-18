@@ -7,11 +7,12 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::occurrences::{WORKS_ON, shown_file, stats_line};
+use super::occurrences::{MAX_REASON_CHARS, WORKS_ON, shown_file, stats_line};
 use super::properties::{document_label, fit, more_line, not_read, plural, range, resolve};
+use super::safe_text;
 use crate::backend::{
     Backend, BackendError, Bom, BomLevels, BomOptions, BomRow, DocumentRead, MAX_BOM_LEVELS,
-    file_name,
+    Suppressed, file_name,
 };
 
 /// `se_bom` rows per call: default and maximum.
@@ -188,20 +189,41 @@ pub fn bom(
     Ok(fit(&header, &rows, &footer, max_chars))
 }
 
-/// What was left out of `bom` and why, one line each, and how the totals are made.
-fn notes(bom: &Bom, request: &BomRequest) -> String {
-    let mut text = String::new();
+/// "Left out: ..." for the occurrences `bom` skipped and the suppressed ones (decision 22),
+/// or nothing when there are none; a line saying the suppressed ones could not be counted.
+fn left_out(bom: &Bom) -> String {
+    let mut parts = Vec::new();
     if bom.skipped > 0 {
-        let _ = writeln!(
-            text,
-            "Left out: {} occurrence{} marked reference only or not in reports, with what {} \
-             contain{}.",
+        parts.push(format!(
+            "{} occurrence{} marked reference only or not in reports, with what {} contain{}",
             bom.skipped,
             plural(bom.skipped),
             if bom.skipped == 1 { "it" } else { "they" },
             if bom.skipped == 1 { "s" } else { "" }
+        ));
+    }
+    let suppressed = bom.suppressed.count().unwrap_or(0);
+    if suppressed > 0 {
+        let them = if suppressed == 1 { "it" } else { "them" };
+        parts.push(format!("{suppressed} suppressed (se_occurrences names {them})"));
+    }
+    let mut text = String::new();
+    if !parts.is_empty() {
+        let _ = writeln!(text, "Left out: {}.", parts.join("; "));
+    }
+    if let Suppressed::Unknown { reason } = &bom.suppressed {
+        let _ = writeln!(
+            text,
+            "Suppressed occurrences could not be counted ({}).",
+            safe_text(reason, MAX_REASON_CHARS)
         );
     }
+    text
+}
+
+/// What was left out of `bom` and why, one line each, and how the totals are made.
+fn notes(bom: &Bom, request: &BomRequest) -> String {
+    let mut text = left_out(bom);
     if bom.unknown_quantity > 0 {
         let _ = writeln!(
             text,

@@ -13,7 +13,9 @@
 //! `SubOccurrences` (gets). A sub-occurrence: `Name`, `SubOccurrenceFileName`, `Visible`,
 //! `Subassembly`, `ExcludeFromReports`, `SubOccurrences` (gets). Never `OccurrenceDocument` or
 //! `SubOccurrenceDocument`, which hand out the referenced document. Nothing is put, saved or
-//! activated.
+//! activated. After the walk, the document's `GetSuppressedComponents` (a method with
+//! by-reference outputs) and three gets per suppressed occurrence, in the `suppressed`
+//! submodule.
 
 use std::time::Duration;
 
@@ -28,12 +30,26 @@ use crate::backend::occurrences::{
 };
 use crate::backend::{BackendError, DocumentHeader, DocumentRead, DocumentRef};
 
+mod suppressed;
+
+use suppressed::{Want, read_suppressed};
+
+/// An assembly opened for a read.
+struct Opened {
+    /// What the document check read of it.
+    document: DocumentHeader,
+    /// The document itself, kept for its suppressed occurrences.
+    doc: Handle,
+    /// Its `Occurrences` collection.
+    occurrences: Handle,
+}
+
 /// The checked document and its `Occurrences` collection, or the answer to give instead (no
 /// active document, or a document of another kind; nothing more was read).
 fn open<A: Automation, T>(
     reader: &mut Reader<'_, A>,
     target: &DocumentRef,
-) -> Result<Result<(DocumentHeader, Handle), DocumentRead<T>>, BackendError> {
+) -> Result<Result<Opened, DocumentRead<T>>, BackendError> {
     let Some(doc) = checked_document(reader, target)? else {
         return Ok(Err(DocumentRead::NoActiveDocument));
     };
@@ -44,12 +60,14 @@ fn open<A: Automation, T>(
     }
     let occurrences =
         reader.object(doc.handle.into(), "Occurrences", "AssemblyDocument.Occurrences")?;
-    reader.release(doc.handle);
     match occurrences {
-        Object::Some(occurrences) => Ok(Ok((document, occurrences))),
-        _ => Err(BackendError::Unsupported {
-            what: "the document's Occurrences collection".to_owned(),
-        }),
+        Object::Some(occurrences) => Ok(Ok(Opened { document, doc: doc.handle, occurrences })),
+        _ => {
+            reader.release(doc.handle);
+            Err(BackendError::Unsupported {
+                what: "the document's Occurrences collection".to_owned(),
+            })
+        }
     }
 }
 
@@ -308,7 +326,7 @@ pub(super) fn read_occurrences<A: Automation>(
 ) -> Result<DocumentRead<OccurrenceTree>, BackendError> {
     let started = clock();
     let calls_before = reader.reads();
-    let (document, occurrences) = match open(reader, target)? {
+    let Opened { document, doc, occurrences } = match open(reader, target)? {
         Ok(opened) => opened,
         Err(answer) => return Ok(answer),
     };
@@ -324,6 +342,8 @@ pub(super) fn read_occurrences<A: Automation>(
     });
     release_all(reader, stack);
     let walked = result?;
+    let suppressed = read_suppressed(reader, doc, Want::List { cap: options.max_occurrences })?;
+    reader.release(doc);
     let stats = ReadStats {
         occurrences: walked.read,
         calls: reader.reads().saturating_sub(calls_before),
@@ -331,7 +351,7 @@ pub(super) fn read_occurrences<A: Automation>(
     };
     Ok(DocumentRead::Read {
         document,
-        data: OccurrenceTree { top_level, items, next: walked.next, stats },
+        data: OccurrenceTree { top_level, items, next: walked.next, suppressed, stats },
     })
 }
 
@@ -345,7 +365,7 @@ pub(super) fn read_bom<A: Automation>(
 ) -> Result<DocumentRead<Bom>, BackendError> {
     let started = clock();
     let calls_before = reader.reads();
-    let (document, occurrences) = match open(reader, target)? {
+    let Opened { document, doc, occurrences } = match open(reader, target)? {
         Ok(opened) => opened,
         Err(answer) => return Ok(answer),
     };
@@ -396,6 +416,8 @@ pub(super) fn read_bom<A: Automation>(
     );
     release_all(reader, stack);
     let walked = result?;
+    bom.suppressed = read_suppressed(reader, doc, Want::Count)?;
+    reader.release(doc);
     bom.rows = tally.into_rows();
     bom.complete = walked.next.is_none();
     bom.stats = ReadStats {

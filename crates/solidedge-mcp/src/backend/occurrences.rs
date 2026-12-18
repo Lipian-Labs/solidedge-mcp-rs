@@ -16,8 +16,15 @@
 //!
 //! The members that return the referenced document itself (`OccurrenceDocument`,
 //! `SubOccurrenceDocument`) are never read: the file name strings tell which file an
-//! occurrence references without asking Solid Edge for that document. Suppression is not an
-//! occurrence property in the type libraries, so it is not shown.
+//! occurrence references without asking Solid Edge for that document.
+//!
+//! # Suppressed occurrences
+//!
+//! A suppressed occurrence leaves the `Occurrences` collection (measured on Solid Edge 2026:
+//! six items became five, and the later ones moved up one place), and no occurrence member
+//! says it is suppressed. So both readers also call the document's
+//! `GetSuppressedComponents` once, for the top level only ([`Suppressed`]): `se_occurrences`
+//! names them in a section of their own, `se_bom` counts them as left out (decision 22).
 //!
 //! # Cost
 //!
@@ -105,8 +112,61 @@ pub struct OccurrenceTree {
     /// reached the end of the tree (within the depth). A position, so an occurrence that
     /// could not be read is neither repeated nor skipped by the next call.
     pub next: Option<Vec<usize>>,
+    /// The suppressed occurrences of the top level, which are not in `items`.
+    pub suppressed: Suppressed,
     /// What the read cost.
     pub stats: ReadStats,
+}
+
+/// One suppressed occurrence of an assembly's top level, as `GetSuppressedComponents` gives
+/// it. `None` fields are unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SuppressedComponent {
+    /// Its name.
+    pub name: Option<String>,
+    /// Its occurrence id.
+    pub id: Option<i64>,
+    /// The file it references, as Solid Edge gives it (usually a full path).
+    pub file: Option<String>,
+}
+
+/// The suppressed occurrences of an assembly's top level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suppressed {
+    /// They were read.
+    Read {
+        /// How many there are.
+        count: usize,
+        /// The first ones, at most the read's cap. A bill of materials reads only the count,
+        /// so it leaves this empty.
+        components: Vec<SuppressedComponent>,
+        /// Whether the cap left some out of `components`.
+        capped: bool,
+    },
+    /// They could not be read (the method is missing on an older version, or Solid Edge
+    /// refused it); why, in a few words.
+    Unknown {
+        /// Why.
+        reason: String,
+    },
+}
+
+impl Default for Suppressed {
+    /// None suppressed.
+    fn default() -> Self {
+        Self::Read { count: 0, components: Vec::new(), capped: false }
+    }
+}
+
+impl Suppressed {
+    /// How many there are, `None` when they could not be read.
+    #[must_use]
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            Self::Read { count, .. } => Some(*count),
+            Self::Unknown { .. } => None,
+        }
+    }
 }
 
 /// How deep [`Backend::bom`](super::Backend::bom) goes.
@@ -163,6 +223,9 @@ pub struct Bom {
     pub unknown_quantity: usize,
     /// Sub-assemblies at [`MAX_BOM_LEVELS`] whose contents were not read.
     pub too_deep: usize,
+    /// The suppressed top-level occurrences, never counted in `rows` (they are not in the
+    /// `Occurrences` collection); only their count is read.
+    pub suppressed: Suppressed,
     /// Whether every occurrence was read: `false` when the cap stopped the read, so the
     /// totals are partial.
     pub complete: bool,

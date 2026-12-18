@@ -187,3 +187,42 @@ fn arguments_get_defaults_and_limits() {
     });
     assert_eq!((r.options.levels, r.options.max_occurrences, r.limit), (BomLevels::Top, 10_000, 1));
 }
+
+#[test]
+fn suppressed_occurrences_are_left_out_and_counted() {
+    let mut b = small();
+    b.rows.truncate(1);
+    b.suppressed = Suppressed::Read { count: 2, components: Vec::new(), capped: false };
+    assert_eq!(
+        render(&b, &request(&BomArgs::default()), 24_000),
+        format!(
+            "Bill of materials of \"Frame.asm\" (assembly), all levels: 1 distinct file:\n\
+             - \"Bolt.par\": 8\n\
+             Left out: 2 suppressed (se_occurrences names them).\n\
+             {TOTALS}\
+             Read 11 occurrences in 5.0 ms (70 calls to Solid Edge).\n"
+        )
+    );
+    b.skipped = 1;
+    b.suppressed = Suppressed::Read { count: 1, components: Vec::new(), capped: false };
+    let text = render(&b, &request(&BomArgs::default()), 24_000);
+    assert!(
+        text.contains(
+            "\nLeft out: 1 occurrence marked reference only or not in reports, with what it \
+             contains; 1 suppressed (se_occurrences names it).\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn suppressed_occurrences_that_could_not_be_counted_say_so() {
+    let mut b = small();
+    b.suppressed = Suppressed::Unknown { reason: "Solid Edge refused it".to_owned() };
+    let text = render(&b, &request(&BomArgs::default()), 24_000);
+    assert!(
+        text.contains("\nSuppressed occurrences could not be counted (Solid Edge refused it).\n"),
+        "{text}"
+    );
+    assert!(!text.contains("Left out"), "{text}");
+}

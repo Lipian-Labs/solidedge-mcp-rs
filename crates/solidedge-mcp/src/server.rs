@@ -1261,7 +1261,8 @@ impl SolidEdgeServer {
     /// and flags (assembly with its sub-occurrence count, quantity when not 1, hidden,
     /// reference only, not in reports). `depth` levels (default 1); at most `limit`
     /// occurrences are read (default 200, at most 1000), and the answer names the `from` path
-    /// that goes on. Changes nothing.
+    /// that goes on. Suppressed occurrences are not in the tree and are listed after it, for
+    /// the top level only (not those inside sub-assemblies). Changes nothing.
     #[tool(annotations(
         title = "Show the occurrence tree of a Solid Edge assembly",
         read_only_hint = true,
@@ -1294,8 +1295,9 @@ impl SolidEdgeServer {
     /// file name, with its total quantity (each top-level occurrence's quantity multiplied
     /// down its subtree) and whether it is an assembly. `levels`: "all" (default;
     /// sub-assemblies are rows too) or "top". Occurrences marked reference only or not in
-    /// reports are left out and counted. Reads at most `max_occurrences` occurrences
-    /// (default 2000, at most 10000); rows are paged with `offset`. Changes nothing.
+    /// reports are left out and counted, and so are suppressed top-level occurrences. Reads
+    /// at most `max_occurrences` occurrences (default 2000, at most 10000); rows are paged
+    /// with `offset`. Changes nothing.
     #[tool(annotations(
         title = "Show the bill of materials of a Solid Edge assembly",
         read_only_hint = true,

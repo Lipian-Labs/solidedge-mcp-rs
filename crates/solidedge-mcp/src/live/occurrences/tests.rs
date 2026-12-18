@@ -62,6 +62,7 @@ fn small() -> OccurrenceTree {
             bolt,
         ],
         next: None,
+        suppressed: Suppressed::default(),
         stats: ReadStats { occurrences: 5, calls: 44, elapsed: Duration::from_micros(23_460) },
     }
 }
@@ -271,5 +272,128 @@ fn arguments_get_defaults_and_limits() {
         })
         .unwrap_err(),
         "`from` is 200 bytes long, over the 128-byte limit; shorten it."
+    );
+}
+
+fn hidden(name: &str, file: &str) -> SuppressedComponent {
+    SuppressedComponent { name: Some(name.to_owned()), id: Some(7), file: Some(file.to_owned()) }
+}
+
+/// `small()` with `suppressed`, at depth 2 with full paths when `paths`.
+fn render_suppressed(suppressed: Suppressed, paths: bool) -> String {
+    let mut t = small();
+    t.suppressed = suppressed;
+    render(&t, 2, &[], 200, paths, 24_000)
+}
+
+#[test]
+fn suppressed_occurrences_are_listed_after_the_rows() {
+    let two = Suppressed::Read {
+        count: 2,
+        components: vec![
+            hidden("Bolt.par:2", "C:\\Lib\\Bolt.par"),
+            SuppressedComponent { name: None, id: None, file: None },
+        ],
+        capped: false,
+    };
+    assert_eq!(
+        render_suppressed(two.clone(), false),
+        "Occurrences of \"Frame.asm\" (assembly), 2 levels: 3 at the top level.\n\
+         - 1 \"Base.par:1\", file \"Base.par\"\n\
+         - 2 \"Hinge.asm:1\", file \"Hinge.asm\", assembly of 2 sub-occurrences\n\
+         \x20 - 2/1 \"Pin.par:1\", file \"Pin.par\"\n\
+         \x20 - 2/2 \"Pin.par:2\", file \"Pin.par\", hidden\n\
+         - 3 \"Bolt.par:1\", file \"Bolt.par\", quantity 4, reference only, not in reports\n\
+         Suppressed (not in the list above): 2\n\
+         - \"Bolt.par:2\", file \"Bolt.par\"\n\
+         - (name unknown), file unknown\n\
+         Read 5 occurrences in 23.5 ms (44 calls to Solid Edge).\n"
+    );
+    let text = render_suppressed(two, true);
+    assert!(text.contains("\n- \"Bolt.par:2\", file \"C:\\Lib\\Bolt.par\"\n"), "{text}");
+    // None suppressed: no section at all.
+    assert!(!render_suppressed(Suppressed::default(), false).contains("Suppressed"));
+}
+
+#[test]
+fn suppressed_occurrences_left_unread_are_counted() {
+    let capped = Suppressed::Read {
+        count: 5,
+        components: vec![hidden("Pin.par:1", "C:\\Lib\\Pin.par"), hidden("Pin.par:2", "Pin.par")],
+        capped: true,
+    };
+    assert!(render_suppressed(capped, false).contains(
+        "Suppressed (not in the list above): 5\n\
+             - \"Pin.par:1\", file \"Pin.par\"\n\
+             - \"Pin.par:2\", file \"Pin.par\"\n\
+             - and 3 more not read (`limit`)\n\
+             Read 5 "
+    ));
+    let short = Suppressed::Read {
+        count: 2,
+        components: vec![hidden("Pin.par:1", "C:\\Lib\\Pin.par")],
+        capped: false,
+    };
+    let text = render_suppressed(short, false);
+    assert!(text.contains("\n- and 1 more that Solid Edge did not return\n"), "{text}");
+}
+
+#[test]
+fn suppressed_occurrences_that_could_not_be_read_say_so_in_one_line() {
+    let mut t = small();
+    t.next = Some(vec![3, 1]);
+    t.suppressed = Suppressed::Unknown {
+        reason: "Solid Edge refused GetSuppressedComponents: no such member".to_owned(),
+    };
+    let text = render(&t, 3, &[], 5, false, 24_000);
+    assert!(
+        text.contains(
+            "- 3 \"Bolt.par:1\", file \"Bolt.par\", quantity 4, reference only, not in reports\n\
+             Suppressed occurrences could not be read (Solid Edge refused \
+             GetSuppressedComponents: no such member).\n\
+             More: the read stopped after 5 occurrences"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_assembly_whose_occurrences_are_all_suppressed() {
+    let t = OccurrenceTree {
+        suppressed: Suppressed::Read {
+            count: 1,
+            components: vec![hidden("Base.par:1", "C:\\Work\\Base.par")],
+            capped: false,
+        },
+        stats: ReadStats { occurrences: 0, calls: 9, elapsed: Duration::from_millis(2) },
+        ..OccurrenceTree::default()
+    };
+    assert_eq!(
+        render(&t, 1, &[], 200, false, 24_000),
+        "Occurrences of \"Frame.asm\" (assembly), top level only: 0 at the top level.\n\
+         The assembly has no occurrences that are not suppressed.\n\
+         Suppressed (not in the list above): 1\n\
+         - \"Base.par:1\", file \"Base.par\"\n\
+         Read 0 occurrences in 2.0 ms (9 calls to Solid Edge).\n"
+    );
+}
+
+#[test]
+fn many_suppressed_occurrences_keep_the_answer_within_its_size() {
+    let components: Vec<SuppressedComponent> = (1..=1000)
+        .map(|i| hidden(&format!("{i:04}{}", "W".repeat(150)), "C:\\Lib\\Part.par"))
+        .collect();
+    let mut t = small();
+    t.suppressed = Suppressed::Read { count: 1000, components, capped: false };
+    let text = render(&t, 2, &[], 200, false, 24_000);
+    assert!(text.chars().count() <= 24_000, "{}", text.chars().count());
+    let listed = text.lines().filter(|l| l.ends_with(", file \"Part.par\"")).count();
+    assert!(listed > 10 && listed < 1000, "{listed}");
+    assert!(
+        text.contains(&format!(
+            "\n- and {} more not shown (this answer's size limit)\nRead 5 ",
+            1000_usize.checked_sub(listed).unwrap()
+        )),
+        "{text}"
     );
 }
