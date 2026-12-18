@@ -140,9 +140,8 @@ impl Folders {
 
 /// Whether two folders are the same, ignoring case and a final separator (Windows paths).
 fn same_folder(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| {
-        p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
-    };
+    let norm =
+        |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
     norm(a) == norm(b)
 }
 
@@ -201,12 +200,10 @@ impl Runner for ProcessRunner {
 /// What a Windows Installer exit code means: whether the product is now installed, and words.
 #[must_use]
 pub fn outcome(code: i32) -> (bool, &'static str) {
-    INSTALLER_CODES
-        .iter()
-        .find(|(known, _, _)| *known == code)
-        .map_or((false, "failed (see Windows Installer's list of error codes)"), |(_, ok, words)| {
-            (*ok, *words)
-        })
+    INSTALLER_CODES.iter().find(|(known, _, _)| *known == code).map_or(
+        (false, "failed (see Windows Installer's list of error codes)"),
+        |(_, ok, words)| (*ok, *words),
+    )
 }
 
 #[cfg(test)]

@@ -89,7 +89,7 @@ pub fn check(fetch: &dyn Fetch, settings: &Settings, running: &str) -> Result<Ch
         Version::parse(running).ok_or_else(|| CheckError::BadRunning(running.to_owned()))?;
     let json = fetch.get_text(&feed.url).map_err(CheckError::Fetch)?;
     let release = parse_release(&json).map_err(CheckError::Feed)?;
-    let latest = Version::from_tag(&release.tag)
-        .ok_or_else(|| CheckError::BadTag(release.tag.clone()))?;
+    let latest =
+        Version::from_tag(&release.tag).ok_or_else(|| CheckError::BadTag(release.tag.clone()))?;
     Ok(Checked { running, latest, standing: Standing::of(running, latest), release })
 }

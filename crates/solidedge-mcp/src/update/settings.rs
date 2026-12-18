@@ -45,9 +45,10 @@ impl Settings {
     /// Reads [`CHECK_ENV`] and [`FEED_ENV`]. An empty variable counts as unset.
     #[must_use]
     pub fn from_env(env: &dyn Env) -> Self {
-        let off = env.var(CHECK_ENV).and_then(|v| v.into_string().ok()).is_some_and(|v| {
-            OFF_VALUES.iter().any(|off| v.trim().eq_ignore_ascii_case(off))
-        });
+        let off = env
+            .var(CHECK_ENV)
+            .and_then(|v| v.into_string().ok())
+            .is_some_and(|v| OFF_VALUES.iter().any(|off| v.trim().eq_ignore_ascii_case(off)));
         if off {
             return Self::Off;
         }

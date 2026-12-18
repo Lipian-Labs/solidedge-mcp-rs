@@ -191,7 +191,8 @@ fn next_hop(
 /// Reads at most `cap` bytes of `reader`; [`FetchError::TooLarge`] when there are more.
 fn read_capped(reader: impl Read, cap: u64, sink: &mut dyn io::Write) -> Result<u64, FetchError> {
     let mut limited = reader.take(cap.saturating_add(1));
-    let copied = io::copy(&mut limited, sink).map_err(|err| FetchError::Network(err.to_string()))?;
+    let copied =
+        io::copy(&mut limited, sink).map_err(|err| FetchError::Network(err.to_string()))?;
     if copied > cap {
         return Err(FetchError::TooLarge(cap));
     }
@@ -245,9 +246,6 @@ mod tests {
     #[test]
     fn errors_read_as_sentences() {
         assert_eq!(FetchError::Status(404).to_string(), "the server answered HTTP 404");
-        assert_eq!(
-            FetchError::TooLarge(1024).to_string(),
-            "the answer is larger than 1024 bytes"
-        );
+        assert_eq!(FetchError::TooLarge(1024).to_string(), "the answer is larger than 1024 bytes");
     }
 }

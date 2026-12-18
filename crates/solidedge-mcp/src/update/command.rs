@@ -154,10 +154,11 @@ fn plan(args: &UpdateArgs, cx: &Context<'_>, checked: &Checked) -> Result<Plan, 
         (Some(scope), _) => (scope, false),
         (None, Some(scope)) => (scope, true),
         (None, None) => {
-            let place = cx.folders.exe_dir.as_ref().map_or_else(
-                || "an unknown folder".to_owned(),
-                |dir| dir.display().to_string(),
-            );
+            let place = cx
+                .folders
+                .exe_dir
+                .as_ref()
+                .map_or_else(|| "an unknown folder".to_owned(), |dir| dir.display().to_string());
             return Err(format!(
                 "cannot tell whether this copy is installed per user or per machine: it runs \
                  from {place}, which is not the installer's default folder for either. Run \
