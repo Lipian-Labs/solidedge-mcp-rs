@@ -20,6 +20,8 @@ pub(crate) struct Script {
     pub(crate) status: Option<FeatureStatus>,
     /// How many features the part has.
     pub(crate) features: usize,
+    /// What `extrude` answers instead of a feature, after recording the call.
+    pub(crate) fail: Option<BackendError>,
 }
 
 /// A [`Backend`] that only models, in memory.
@@ -179,6 +181,9 @@ impl Backend for StandIn {
             let mut s = self.0.lock().unwrap();
             s.calls.push("extrude");
             s.extrudes.push(*spec);
+            if let Some(error) = s.fail.clone() {
+                return Err(error);
+            }
         }
         Ok(self.feature("Models.AddFiniteExtrudedProtrusion", "Extrude 1"))
     }

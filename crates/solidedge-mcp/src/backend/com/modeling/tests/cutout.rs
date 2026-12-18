@@ -18,7 +18,7 @@ const BEFORE: f64 = 2.5e-6;
 const AFTER: f64 = 2.0e-6;
 
 /// The model with a body (one model) whose cutout collections lower its volume to [`AFTER`].
-fn body() -> Fake {
+pub(super) fn body() -> Fake {
     let mut f = model();
     f.val("models", "Count", Value::Int(1));
     f.obj("model", "ExtrudedCutouts", "cutouts");
@@ -34,7 +34,7 @@ fn cut(fake: &Fake, registry: &mut Registry, extent: CutExtent, side: Side) -> C
     try_cut(fake, registry, extent, side).unwrap()
 }
 
-fn try_cut(
+pub(super) fn try_cut(
     fake: &Fake,
     registry: &mut Registry,
     extent: CutExtent,
@@ -44,7 +44,7 @@ fn try_cut(
     step(fake, registry, |r, g| cut_extrude(r, g, &spec))
 }
 
-fn turn(fake: &Fake, registry: &mut Registry) -> Result<CutDone, BackendError> {
+pub(super) fn turn(fake: &Fake, registry: &mut Registry) -> Result<CutDone, BackendError> {
     let spec = RevolveSpec { document: DOC, sketch: SKETCH, angle: TAU, side: Side::Left };
     step(fake, registry, |r, g| cut_revolve(r, g, &spec))
 }

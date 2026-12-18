@@ -47,7 +47,7 @@
 //! This file holds [`run`], [`part_new`] and the small helpers the others share; the registry
 //! is in `registry`, sketches in `sketch`, their relations and dimensions in `constrain`, and
 //! the features in `feature` and `cutout`; `se_variable_set` is in `variable`, and naming a
-//! dimension in `naming`.
+//! dimension in `naming`. `added` holds what an error says once a feature may be in the model.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -202,6 +202,7 @@ pub(super) fn part_new<A: Automation>(
     Ok(NewPart { id, name, kind, mode_before, switched_to_ordered })
 }
 
+mod added;
 mod constrain;
 mod cutout;
 mod feature;
