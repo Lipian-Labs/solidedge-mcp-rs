@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `cargo xtask <command>`: development commands for this repository, run from any folder in it.
+//! `cargo xtask <command>`: development commands for this repository, run from any folder of its
+//! workspace (not from inside `crates/se-index-browser`, a workspace of its own).
 //!
 //! - `browser [arguments]`: build and open the index browser (`crates/se-index-browser`, a
 //!   workspace of its own) with its arguments passed on, e.g. `--index <file>`.

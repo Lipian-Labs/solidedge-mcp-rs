@@ -4,7 +4,7 @@ A development-only desktop window for looking at the Solid Edge API index the MC
 
 ## Run it
 
-From anywhere in the repository:
+From anywhere else in the repository (this folder is a workspace of its own, where `cargo xtask` finds no such package):
 
 ```powershell
 cargo xtask browser --index <file>
