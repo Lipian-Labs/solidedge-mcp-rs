@@ -127,7 +127,10 @@ fn two_suppressed_are_named_and_every_object_is_released() {
     // A bill of materials reads only the count, and does not count them as skipped.
     let fake = frame_with(two());
     let bom = read(bom_of(&fake, &bom_options(BomLevels::All, 2000)).unwrap());
-    assert_eq!(bom.suppressed, Suppressed::Read { count: 2, components: Vec::new(), capped: false });
+    assert_eq!(
+        bom.suppressed,
+        Suppressed::Read { count: 2, components: Vec::new(), capped: false }
+    );
     assert!(calls_to(&fake, "sup:").is_empty());
     assert_eq!(bom.skipped, 2);
 }

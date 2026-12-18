@@ -322,15 +322,13 @@ fn suppressed_occurrences_left_unread_are_counted() {
         components: vec![hidden("Pin.par:1", "C:\\Lib\\Pin.par"), hidden("Pin.par:2", "Pin.par")],
         capped: true,
     };
-    assert!(
-        render_suppressed(capped, false).contains(
-            "Suppressed (not in the list above): 5\n\
+    assert!(render_suppressed(capped, false).contains(
+        "Suppressed (not in the list above): 5\n\
              - \"Pin.par:1\", file \"Pin.par\"\n\
              - \"Pin.par:2\", file \"Pin.par\"\n\
              - and 3 more not read (`limit`)\n\
              Read 5 "
-        )
-    );
+    ));
     let short = Suppressed::Read {
         count: 2,
         components: vec![hidden("Pin.par:1", "C:\\Lib\\Pin.par")],

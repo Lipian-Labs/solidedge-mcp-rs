@@ -46,8 +46,10 @@ pub(super) enum Want {
 
 /// The arguments: the component type by value, then the two outputs, sent empty.
 fn arguments() -> [Argument; 3] {
-    let output =
-        |element: ByRefElement, array: bool| ByRef { kind: ByRefKind { element, array }, start: None };
+    let output = |element: ByRefElement, array: bool| ByRef {
+        kind: ByRefKind { element, array },
+        start: None,
+    };
     [
         Argument::Value(Value::Int(ALL_COMPONENTS)),
         Argument::ByRef(output(ByRefElement::I32, false)),

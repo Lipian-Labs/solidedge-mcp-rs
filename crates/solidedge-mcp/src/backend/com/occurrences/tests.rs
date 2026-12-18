@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use se_com::automation::{
-    Access, Argument, AutomationError, CallOutputs, Handle, Target, Value,
-};
+use se_com::automation::{Access, Argument, AutomationError, CallOutputs, Handle, Target, Value};
 
 use super::*;
 use crate::backend::com::ItemAccess;
