@@ -103,14 +103,45 @@ fn features_check_sketch_ownership_axes_and_ranges() {
 }
 
 #[test]
-fn the_registry_cap_is_checked_before_creating() {
-    assert!(prepare_part(&reg()).is_ok());
+fn the_dry_run_of_a_new_part_says_when_the_registry_is_full() {
+    assert_eq!(part_dry_run(&reg()), "a new part document would be created.");
     let full = Registered {
         documents: (1..=6).map(DocId).collect(),
         opened: Vec::new(),
         sketches: Vec::new(),
     };
-    assert!(prepare_part(&full).unwrap_err().contains("already holds 6"));
+    let text = part_dry_run(&full);
+    assert!(text.contains("only if one of the 6 documents"), "{text}");
+    assert!(text.contains("doc-6") && text.contains("se_close"), "{text}");
+}
+
+/// A sketch on plane 3 of doc-1 whose profile `Profile.End` refused, with `leftover`.
+fn refused_sketch(leftover: Option<Leftover>) -> Result<String, String> {
+    let circle = Element::Circle { centre: Point { x: 0.0, y: 0.0 }, radius: 0.01 };
+    let spec = SketchSpec::new(DocId(1), 3, vec![circle], None).unwrap();
+    let done = SketchDone {
+        id: None,
+        plane_name: None,
+        elements: 1,
+        constraints: ConstraintReport::default(),
+        axis: false,
+        validation: spec.validation(),
+        status: 1,
+        leftover,
+    };
+    sketch_text(&spec, &done)
+}
+
+#[test]
+fn a_refused_profile_says_what_became_of_the_unfinished_sketch() {
+    let removed = refused_sketch(Some(Leftover::Removed)).unwrap_err();
+    assert!(removed.contains("It was not registered; the unfinished sketch was removed."));
+    let kept = refused_sketch(Some(Leftover::Kept("ProfileSet.Delete failed".to_owned())));
+    let kept = kept.unwrap_err();
+    assert!(
+        kept.contains("the unfinished sketch could not be removed (ProfileSet.Delete failed)."),
+        "{kept}"
+    );
 }
 
 #[test]

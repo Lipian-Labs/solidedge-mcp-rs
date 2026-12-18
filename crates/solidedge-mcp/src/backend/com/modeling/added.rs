@@ -24,8 +24,9 @@ pub(super) fn after_add(error: BackendError) -> BackendError {
     noted(error, FEATURE_ADDED)
 }
 
-/// `error` with `note` in brackets after its own text; the kind stays.
-fn noted(error: BackendError, note: &str) -> BackendError {
+/// `error` with `note` in brackets after its own text; the kind stays. Also used for the
+/// notes of a failed sketch and of a new part (issue 60).
+pub(super) fn noted(error: BackendError, note: &str) -> BackendError {
     let with = |text: String| format!("{text} ({note})");
     match error {
         BackendError::NotRunning { detail } => BackendError::NotRunning { detail: with(detail) },

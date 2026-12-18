@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `se_sketch`: a profile on a base reference plane with the checked geometry, its relations
-//! and dimensions, its axis of revolution, then `Profile.End`; registered when that passes.
+//! and dimensions, its axis of revolution, then `Profile.End`; registered when that passes. A
+//! sketch that fails, or whose profile `Profile.End` refuses, deletes its profile set again.
 
 use se_com::automation::{Handle, Value};
 
+use super::closed::has_room;
 use super::constrain::{Objects, constrain};
 use super::registry::Registry;
+use super::unfinished::{abandon, remove_set};
 use super::{call_object, get_object, integer};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, view};
-use crate::backend::constraints;
-use crate::backend::modeling::{Element, MAX_SKETCHES, Needs, SketchDone, SketchSpec};
+use crate::backend::constraints::{self, ConstraintReport};
+use crate::backend::modeling::{Element, MAX_SKETCHES, Needs, SketchDone, SketchId, SketchSpec};
 
 /// The collections of a profile, taken when first needed.
 #[derive(Default)]
@@ -86,7 +89,8 @@ pub(super) struct Opened {
     pub(super) profile: Handle,
 }
 
-/// Add a profile set to `doc` with one profile on base reference plane `plane` (1-based).
+/// Add a profile set to `doc` with one profile on base reference plane `plane` (1-based). A
+/// failure after the profile set was added deletes it again (see `unfinished`).
 pub(super) fn open_profile<A: Automation>(
     reader: &mut Reader<'_, A>,
     doc: Handle,
@@ -108,106 +112,163 @@ pub(super) fn open_profile<A: Automation>(
     let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
     let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
     reader.release(sets);
-    let profiles = get_object(reader, set, "Profiles", "ProfileSet.Profiles")?;
-    let profile = call_object(reader, profiles, "Add", &[Value::Object(on)], "Profiles.Add")?;
-    reader.release(profiles);
+    let profile = match first_profile(reader, set, on) {
+        Ok(profile) => profile,
+        Err(e) => return Err(abandon(reader, set, e)),
+    };
     reader.release(on);
     Ok(Opened { planes, available, plane_name, set, profile })
 }
 
-/// Create the sketch `spec` describes in its registered document.
+/// A new profile of `set` on reference plane `on`.
+fn first_profile<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    set: Handle,
+    on: Handle,
+) -> Result<Handle, BackendError> {
+    let profiles = get_object(reader, set, "Profiles", "ProfileSet.Profiles")?;
+    let profile = call_object(reader, profiles, "Add", &[Value::Object(on)], "Profiles.Add")?;
+    reader.release(profiles);
+    Ok(profile)
+}
+
+/// What a sketch's profile got before it was ended, and what `Profile.End` answered.
+struct Built {
+    /// The relations and dimensions added or refused.
+    report: ConstraintReport,
+    /// The axis of revolution `Profile.SetAxisOfRevolution` answered.
+    axis: Option<Handle>,
+    /// What `Profile.End` returned (0: valid).
+    status: i64,
+}
+
+/// The elements drawn in a profile and the axis line, with the collections taken.
+struct Drawn {
+    collections: Collections,
+    elements: Vec<Handle>,
+    axis_line: Option<Handle>,
+}
+
+/// Create the sketch `spec` describes in its registered document. A full registry first drops
+/// the documents closed in Solid Edge. A sketch that fails after its profile set was added, or
+/// whose profile `Profile.End` refuses, deletes the profile set again (see `unfinished`).
 pub(in crate::backend::com) fn sketch<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
     spec: &SketchSpec,
 ) -> Result<SketchDone, BackendError> {
-    let doc = registry.doc(spec.document, Needs::Part)?;
-    if registry.sketch_count() >= MAX_SKETCHES {
+    registry.doc(spec.document, Needs::Part)?;
+    if !has_room(reader, registry, |g| g.sketch_count() >= MAX_SKETCHES)? {
         return Err(BackendError::Failed {
             cause: format!("this session already holds {MAX_SKETCHES} sketches"),
         });
     }
-    let Opened { planes, available, plane_name, set, profile } =
-        open_profile(reader, doc, spec.plane)?;
-    let index = i64::from(spec.plane);
+    let doc = registry.doc(spec.document, Needs::Part)?;
+    let opened = open_profile(reader, doc, spec.plane)?;
+    let built = build(reader, &opened, spec);
+    let built = match built.and_then(|b| view::frame(reader, doc).map(|_| b)) {
+        Ok(built) => built,
+        Err(e) => return Err(abandon(reader, opened.set, e)),
+    };
+    let leftover = (built.status != 0).then(|| remove_set(reader, opened.set));
+    reader.release(opened.set);
+    let ended = (spec, opened.profile, built.axis);
+    let id = (built.status == 0).then(|| register(reader, registry, ended));
+    Ok(SketchDone {
+        id,
+        plane_name: opened.plane_name,
+        elements: spec.elements.len(),
+        constraints: built.report,
+        axis: built.axis.is_some(),
+        validation: spec.validation(),
+        status: built.status,
+        leftover,
+    })
+}
 
-    let mut c = Collections::default();
-    let mut drawn = Vec::with_capacity(spec.elements.len());
+/// Register a valid sketch: its profile and axis are kept past the call.
+fn register<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    registry: &mut Registry,
+    (spec, profile, axis): (&SketchSpec, Handle, Option<Handle>),
+) -> SketchId {
+    reader.keep(profile);
+    if let Some(h) = axis {
+        reader.keep(h);
+    }
+    let id = registry.add_sketch(spec.document, profile, axis);
+    registry.note_section(id, spec.plane, spec.loops);
+    id
+}
+
+/// Draw, constrain and end the profile of `opened`, and read whether it is under-defined.
+fn build<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    opened: &Opened,
+    spec: &SketchSpec,
+) -> Result<Built, BackendError> {
+    let profile = opened.profile;
+    let drawn = draw_all(reader, profile, spec)?;
+    let plan = constraints::plan(spec);
+    let base = if plan.needs_base() {
+        let index = i64::from(spec.plane);
+        base_axes(reader, profile, opened.planes, opened.available, index)?
+    } else {
+        None
+    };
+    reader.release(opened.planes);
+    let objects = Objects { drawn: &drawn.elements, axis: drawn.axis_line, base };
+    let mut report = constrain(reader, profile, &plan, &objects, spec)?;
+    let axis = match drawn.axis_line {
+        Some(line) => Some(set_axis(reader, profile, line)?),
+        None => None,
+    };
+    for h in base.into_iter().flat_map(|(x, y)| [x, y]).chain(drawn.elements) {
+        reader.release(h);
+    }
+    drawn.collections.release(reader);
+    let validation = [Value::Int(spec.validation())];
+    let ended = reader.act(Act::Call, profile.into(), "End", &validation, "Profile.End")?;
+    let status = integer(&ended, "Profile.End")?;
+    let what = "ProfileSet.IsUnderDefined";
+    report.under_defined = reader.boolean(opened.set.into(), "IsUnderDefined", what)?;
+    Ok(Built { report, axis, status })
+}
+
+/// Draw the elements of `spec` in `profile`, and its axis line when it has one.
+fn draw_all<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    profile: Handle,
+    spec: &SketchSpec,
+) -> Result<Drawn, BackendError> {
+    let mut collections = Collections::default();
+    let mut elements = Vec::with_capacity(spec.elements.len());
     for element in &spec.elements {
-        drawn.push(c.draw(reader, profile, element)?);
+        elements.push(collections.draw(reader, profile, element)?);
     }
     let axis_line = match spec.axis {
         Some((a, b)) => {
-            let lines = Collections::get(&mut c.lines, reader, profile, "Lines2d")?;
-            Some(call_object(
-                reader,
-                lines,
-                "AddBy2Points",
-                &[Value::Float(a.x), Value::Float(a.y), Value::Float(b.x), Value::Float(b.y)],
-                "Lines2d.AddBy2Points (axis)",
-            )?)
+            let lines = Collections::get(&mut collections.lines, reader, profile, "Lines2d")?;
+            let ends = [a.x, a.y, b.x, b.y].map(Value::Float);
+            let what = "Lines2d.AddBy2Points (axis)";
+            Some(call_object(reader, lines, "AddBy2Points", &ends, what)?)
         }
         None => None,
     };
-    let plan = constraints::plan(spec);
-    let base = if plan.needs_base() {
-        base_axes(reader, profile, planes, available, index)?
-    } else {
-        None
-    };
-    reader.release(planes);
-    let objects = Objects { drawn: &drawn, axis: axis_line, base };
-    let mut report = constrain(reader, profile, &plan, &objects, spec)?;
-    let axis = match axis_line {
-        Some(line) => {
-            let refaxis = call_object(
-                reader,
-                profile,
-                "SetAxisOfRevolution",
-                &[Value::Object(line)],
-                "Profile.SetAxisOfRevolution",
-            )?;
-            reader.release(line);
-            Some(refaxis)
-        }
-        None => None,
-    };
-    if let Some((x, y)) = base {
-        reader.release(x);
-        reader.release(y);
-    }
-    for h in drawn.into_iter().chain([c.lines, c.arcs, c.circles].into_iter().flatten()) {
-        reader.release(h);
-    }
-    let validation = spec.validation();
-    let status = integer(
-        &reader.act(Act::Call, profile.into(), "End", &[Value::Int(validation)], "Profile.End")?,
-        "Profile.End",
-    )?;
-    report.under_defined =
-        reader.boolean(set.into(), "IsUnderDefined", "ProfileSet.IsUnderDefined")?;
-    reader.release(set);
-    view::frame(reader, doc)?;
-    let id = if status == 0 {
-        reader.keep(profile);
-        if let Some(h) = axis {
-            reader.keep(h);
-        }
-        let id = registry.add_sketch(spec.document, profile, axis);
-        registry.note_section(id, spec.plane, spec.loops);
-        Some(id)
-    } else {
-        None
-    };
-    Ok(SketchDone {
-        id,
-        plane_name,
-        elements: spec.elements.len(),
-        constraints: report,
-        axis: axis.is_some(),
-        validation,
-        status,
-    })
+    Ok(Drawn { collections, elements, axis_line })
+}
+
+/// Make `line` the profile's axis of revolution: the `RefAxis` answered; the line is released.
+fn set_axis<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    profile: Handle,
+    line: Handle,
+) -> Result<Handle, BackendError> {
+    let what = "Profile.SetAxisOfRevolution";
+    let refaxis =
+        call_object(reader, profile, "SetAxisOfRevolution", &[Value::Object(line)], what)?;
+    reader.release(line);
+    Ok(refaxis)
 }
 
 /// The base x and y axes of a profile on plane `index`: the other two base planes projected

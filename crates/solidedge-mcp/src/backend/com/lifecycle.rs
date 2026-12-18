@@ -17,7 +17,7 @@
 
 use se_com::automation::{Handle, Target, Value};
 
-use super::modeling::Registry;
+use super::modeling::{Registry, drop_doc, gone};
 use super::{Act, Automation, BackendError, ListOptions, Reader, read_documents};
 use crate::backend::lifecycle::{
     CloseSpec, Closed, DocumentRefusal, MAX_DOCUMENTS_SCANNED, OpenSpec, Opened, Outcome, SaveSpec,
@@ -58,20 +58,6 @@ pub(super) fn with_note(error: BackendError, note: &str) -> BackendError {
     }
 }
 
-/// The error for a registered document the user closed, now dropped from the registry.
-fn gone(id: DocId) -> BackendError {
-    BackendError::NotFound {
-        what: format!("document {id}: it was closed in Solid Edge and is no longer registered"),
-    }
-}
-
-/// Take document `id` and its sketches out of the registry and release their handles.
-fn drop_doc<A: Automation>(reader: &mut Reader<'_, A>, registry: &mut Registry, id: DocId) {
-    for handle in registry.remove_doc(id) {
-        reader.release(handle);
-    }
-}
-
 /// A registered document read for the first time in a call: its handle, name and full path
 /// (`Some("")`: never saved). One the user closed is dropped from the registry.
 pub(super) struct Identified {
@@ -91,7 +77,7 @@ pub(super) fn identify<A: Automation>(
         Ok((name, full)) => Ok(Identified { handle, name, full }),
         Err(BackendError::NotFound { .. }) => {
             drop_doc(reader, registry, id);
-            Err(gone(id))
+            Err(gone(&[id]))
         }
         Err(e) => Err(e),
     }

@@ -1435,14 +1435,9 @@ impl SolidEdgeServer {
         &self,
         Parameters(args): Parameters<live::modeling::PartNewArgs>,
     ) -> CallToolResult {
-        if let Err(text) = live::modeling::prepare_part(&self.backend.modeling_registry()) {
-            return error_result(text);
-        }
         if args.dry_run == Some(true) {
-            return text_result(
-                live::modeling::dry_run_text("a new part document would be created."),
-                "",
-            );
+            let what = live::modeling::part_dry_run(&self.backend.modeling_registry());
+            return text_result(live::modeling::dry_run_text(&what), "");
         }
         let answer =
             self.run_live(|b| b.part_new().map(|part| Ok(live::modeling::part_text(&part)))).await;

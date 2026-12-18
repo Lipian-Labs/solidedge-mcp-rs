@@ -187,6 +187,7 @@ mod support {
                 axis: spec.axis.is_some(),
                 validation: spec.validation(),
                 status: 0,
+                leftover: None,
             })
         }
 

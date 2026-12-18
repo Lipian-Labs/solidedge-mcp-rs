@@ -14,13 +14,23 @@
 //! prints counts, statuses, volumes and timings. Each COM call times out after 30 s; on any
 //! error the test stops at once without retrying. When Solid Edge is not running it says so
 //! and passes.
+//!
+//! A second test (issue 60) creates one new part, draws an open profile in it (three sides of
+//! a square, where the sketch asks for a closed one), and checks that `Profile.End` refuses it,
+//! that the unfinished sketch is removed and that the part's `ProfileSets.Count` (read through
+//! the generic tools, on the active document after its name is checked) is the same before
+//! and after. It then closes that part without saving.
 
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::constraints::DIM_DRIVING;
+use solidedge_mcp::backend::generic::{
+    CallKind, CallPlan, GenericTarget, GenericValue, ObjectType,
+};
 use solidedge_mcp::backend::modeling::{angle, length};
 use solidedge_mcp::backend::{
-    Backend, BackendError, ComBackend, Element, ErrorKind, FeatureDone, FeatureStatus, Point,
+    Backend, BackendError, CloseSpec, ComBackend, DocId, Element, ErrorKind, FeatureDone,
+    FeatureStatus, GenericOutcome, GenericRefusal, GenericRequest, Leftover, Point, ReleaseRequest,
     RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
 };
 
@@ -128,6 +138,54 @@ mod support {
     pub(crate) fn metres(inches: f64) -> f64 {
         length(inches, Units::Inch, "radius").unwrap()
     }
+
+    /// What one generic get answered; a refusal or an error stops the test.
+    pub(crate) fn generic_get(
+        backend: &ComBackend,
+        target: GenericTarget,
+        member: &str,
+    ) -> GenericValue {
+        let asked = GenericRequest {
+            kind: CallKind::Get,
+            target,
+            member: member.to_owned(),
+            args: Vec::new(),
+        };
+        let check = |_: &ObjectType| Ok::<CallPlan, GenericRefusal>(CallPlan::default());
+        match timed(&format!("get {member}"), || backend.generic(&asked, &check)) {
+            GenericOutcome::Answered(answer) => answer.value,
+            other => panic!("get {member} was refused: {other:?}"),
+        }
+    }
+
+    /// The active document's `ProfileSets.Count`, after a check that the active document is
+    /// the part named `name`; every handle taken is given back.
+    pub(crate) fn profile_sets(backend: &ComBackend, name: Option<&str>) -> i64 {
+        let active = generic_get(backend, GenericTarget::ActiveDocument, "Name");
+        let GenericValue::Text(active) = active else { panic!("no name: {active:?}") };
+        assert_eq!(Some(active.as_str()), name, "the active document is not the new part");
+        let sets = generic_get(backend, GenericTarget::ActiveDocument, "ProfileSets");
+        let GenericValue::Object(sets) = sets else { panic!("not an object: {sets:?}") };
+        let count = generic_get(backend, GenericTarget::Handle(sets.handle), "Count");
+        backend.generic_release(&ReleaseRequest::All).unwrap();
+        match count {
+            GenericValue::Int(n) => n,
+            other => panic!("ProfileSets.Count answered {other:?}"),
+        }
+    }
+
+    /// Three sides of a 1 in square on plane 1 of `doc`: an open profile. The spec is built
+    /// closed, then its fourth side and the joints that name it are taken out, so the tool's
+    /// own check (which takes closed chains only) is passed by hand.
+    pub(crate) fn open_profile(doc: DocId) -> SketchSpec {
+        let square = [inch(0.0, 0.0), inch(1.0, 0.0), inch(1.0, 1.0), inch(0.0, 1.0)];
+        let mut spec = SketchSpec::new(doc, 1, outline(&square), None).unwrap();
+        let open = spec.elements.len().checked_sub(1).unwrap();
+        spec.elements.truncate(open);
+        spec.loop_of.truncate(open);
+        spec.joints.retain(|j| j.first < open && j.second < open);
+        spec
+    }
 }
 
 use support::*;
@@ -196,4 +254,33 @@ fn the_acceptance_part_is_built_in_a_new_part() {
     assert!((volume - VOLUME_IN3).abs() <= VOLUME_TOLERANCE_IN3, "volume {volume} in^3");
     // Kept by the registry: the document, and each sketch's profile and axis.
     assert_eq!(backend.live_handles().unwrap(), Some(7));
+}
+
+#[test]
+#[ignore = "needs a running Solid Edge; creates one new part, draws an open profile in it and \
+            closes it without saving"]
+fn a_profile_solid_edge_refuses_leaves_no_profile_set_behind() {
+    let backend = ComBackend::solid_edge(TIMEOUT);
+    let part = match backend.part_new() {
+        Ok(part) => part,
+        Err(e) if e.kind() == ErrorKind::NotRunning => {
+            println!("part_new: Solid Edge not running; nothing is created");
+            return;
+        }
+        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    };
+    let name = part.name.as_deref();
+    let before = profile_sets(&backend, name);
+    let done = timed("sketch (open profile)", || backend.sketch(&open_profile(part.id)));
+    println!("  Profile.End {}, leftover {:?}", done.status, done.leftover);
+    let after = profile_sets(&backend, name);
+    println!("  ProfileSets.Count {before} before, {after} after");
+    assert_eq!(done.id, None, "{done:?}");
+    assert_ne!(done.status, 0, "{done:?}");
+    assert_eq!(done.leftover, Some(Leftover::Removed), "{done:?}");
+    assert_eq!(after, before, "the unfinished profile set stayed in the document");
+    let discard = CloseSpec { document: part.id, discard: true };
+    let closed = timed("close (discard)", || backend.document_close(&discard));
+    assert!(closed.is_ok(), "close was refused: {closed:?}");
+    assert_eq!(backend.live_handles().unwrap(), Some(0));
 }

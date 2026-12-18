@@ -20,12 +20,15 @@ use crate::backend::modeling::{
 use crate::backend::{BackendError, DocumentKind, ErrorKind};
 
 mod added;
+mod closed;
 mod cutout;
 pub(in crate::backend::com) mod fake;
 mod hole;
+mod part;
 mod registry;
 mod suppress;
 mod sweep;
+mod unfinished;
 mod variable;
 
 /// Metres per inch.
@@ -46,7 +49,8 @@ const FIRST_EXTRUDE: &str = "call models.AddFiniteExtrudedProtrusion(1,objects[p
 
 /// A Solid Edge whose `Documents.Add` gives a synchronous part, `doc`, and whose objects answer
 /// what the modeling calls ask: the dimensions measure what is drawn and turn driving when
-/// made so, the profile ends valid, the window frames, and the first model's body is one shell.
+/// made so, the profile ends valid, a profile set can be deleted, the window frames, and the
+/// first model's body is one shell.
 fn model() -> Fake {
     let mut f = Fake::default();
     f.obj("app", "Documents", "docs");
@@ -91,6 +95,7 @@ fn model() -> Fake {
     f.obj("profile", "SetAxisOfRevolution", "axis");
     f.val("profile", "End", Value::Int(0));
     f.val("set", "IsUnderDefined", Value::Bool(false));
+    f.val("set", "Delete", Value::Empty);
     f.obj("doc", "Windows", "windows");
     f.obj("windows", "Item(1)", "window");
     f.obj("window", "View", "view");
@@ -221,7 +226,7 @@ fn a_failure_after_documents_add_keeps_the_document_registered_and_names_it() {
 }
 
 #[test]
-fn the_document_cap_refuses_before_documents_add() {
+fn the_document_cap_with_every_document_open_reads_their_names_and_refuses_before_adding() {
     let fake = model();
     let mut registry = Registry::default();
     for _ in 0..MAX_DOCUMENTS {
@@ -230,7 +235,7 @@ fn the_document_cap_refuses_before_documents_add() {
     fake.clear_log();
     let err = step(&fake, &mut registry, part_new).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Failed);
-    assert!(fake.log().is_empty(), "{:?}", fake.log());
+    assert_eq!(fake.log(), vec!["get doc.Name".to_owned(); MAX_DOCUMENTS]);
     assert_eq!(registry.view().documents.len(), MAX_DOCUMENTS);
 }
 

@@ -14,8 +14,9 @@ use super::selection::type_text;
 use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, Needs, NewPart, Point,
-    Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle, length,
+    DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, MAX_ELEMENTS, Needs,
+    NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle,
+    length,
 };
 use crate::backend::{FeatureStatus, ModelingMode};
 
@@ -249,20 +250,20 @@ fn list(ids: impl Iterator<Item = String>) -> String {
     if all.is_empty() { "none".to_owned() } else { all.join(", ") }
 }
 
-/// `se_part_new`'s check: room in the registry.
-///
-/// # Errors
-///
-/// The text of an error result.
-pub fn prepare_part(registered: &Registered) -> Result<(), String> {
-    if registered.documents.len() >= MAX_DOCUMENTS {
-        return Err(format!(
-            "This session already holds {MAX_DOCUMENTS} documents it created or opened ({}); \
-             close one with se_close first.",
-            list(registered.documents.iter().map(ToString::to_string))
-        ));
+/// What `se_part_new`'s dry run says would happen. The cap on documents is not refused here:
+/// only the real call can tell whether a registered document was closed in Solid Edge, and it
+/// drops those before it refuses (issue 60).
+#[must_use]
+pub fn part_dry_run(registered: &Registered) -> String {
+    if registered.documents.len() < MAX_DOCUMENTS {
+        return "a new part document would be created.".to_owned();
     }
-    Ok(())
+    format!(
+        "a new part document would be created only if one of the {MAX_DOCUMENTS} documents this \
+         session holds ({}) was closed in Solid Edge; else the call is refused, so close one \
+         with se_close first.",
+        list(registered.documents.iter().map(ToString::to_string))
+    )
 }
 
 /// The elements of a tool call, given in `units`, as elements in metres.
@@ -484,10 +485,17 @@ pub fn sketch_text(spec: &SketchSpec, done: &SketchDone) -> Result<String, Strin
         Some(id) => Ok(format!(
             "Sketch {id} on {body} (valid).{constraints}\nNext: se_extrude or se_revolve with sketch \"{id}\".\n"
         )),
-        None => Err(format!(
-            "The profile on {body}: Solid Edge did not accept it as a valid closed profile. \
-             It was not registered; the unfinished profile stays in the document.{constraints}\n"
-        )),
+        None => {
+            let leftover = done.leftover.as_ref().map_or_else(
+                || "the unfinished sketch stays in the document".to_owned(),
+                Leftover::clause,
+            );
+            Err(format!(
+                "The profile on {body}: Solid Edge did not accept it as a valid closed profile. \
+                 It was not registered; {}.{constraints}\n",
+                safe_text(&leftover, 400)
+            ))
+        }
     }
 }
 

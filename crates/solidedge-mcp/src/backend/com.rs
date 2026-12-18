@@ -594,6 +594,10 @@ pub(super) enum Act {
     Put,
 }
 
+/// What a not-found error says when the object behind a handle went away; the modeling
+/// registry looks for it to drop documents closed in Solid Edge (issue 60).
+pub(super) const OBJECT_WENT_AWAY: &str = "went away (closed?) while it was read";
+
 /// An error that concerns the whole connection, as a [`BackendError`]; every other error is
 /// about one member and makes that field unknown ([`degrades`]).
 fn fatal(error: AutomationError, what: &str) -> BackendError {
@@ -622,9 +626,7 @@ fn fatal(error: AutomationError, what: &str) -> BackendError {
         // One object went away (its document closed, say) while Solid Edge and every other
         // handle stay: the read can be repeated, so this is no lost connection.
         AutomationError::ObjectGone { .. } => BackendError::NotFound {
-            what: format!(
-                "the object behind {what} went away (closed?) while it was read; read it again"
-            ),
+            what: format!("the object behind {what} {OBJECT_WENT_AWAY}; read it again"),
         },
         AutomationError::Disconnected { hresult, .. } => BackendError::Disconnected {
             detail: format!("while reading {what}, HRESULT {hresult:#010X}"),

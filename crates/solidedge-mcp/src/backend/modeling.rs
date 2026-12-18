@@ -12,6 +12,8 @@
 //! returns": a document never saved has no path, so its identity could not be proven by name
 //! on a later call. The registry is capped ([`MAX_DOCUMENTS`], [`MAX_SKETCHES`]), cleared when
 //! the connection to Solid Edge is lost (the handles are stale then) and gone with the server.
+//! A document the user closed in Solid Edge is dropped, with its sketches, when a cap would
+//! refuse or when a tool finds it gone (issue 60).
 //!
 //! # Units and geometry
 //!
@@ -29,6 +31,7 @@ use super::DocumentKind;
 use super::features::FeatureInfo;
 
 pub use self::cutout::{CUT_VOLUME_TOLERANCE, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec};
+pub use self::leftover::Leftover;
 
 /// The most elements one sketch takes.
 pub const MAX_ELEMENTS: usize = 64;
@@ -427,6 +430,9 @@ pub struct SketchDone {
     pub validation: i64,
     /// What `Profile.End` returned (0: valid).
     pub status: i64,
+    /// What became of the profile set when `Profile.End` refused the profile; `None` for a
+    /// valid one.
+    pub leftover: Option<Leftover>,
 }
 
 /// A feature `se_extrude` or `se_revolve` created, re-read afterwards.
@@ -552,6 +558,7 @@ pub fn kind_refusal(doc: DocId, kind: DocumentKind, needs: Needs) -> String {
 mod cutout;
 mod geometry;
 pub mod hole;
+mod leftover;
 pub mod suppress;
 pub mod sweep;
 

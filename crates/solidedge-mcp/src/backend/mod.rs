@@ -70,7 +70,8 @@ pub use modeling::suppress::{
 pub use modeling::sweep::{PathInput, PathJoint, SectionSketch, SweepDone, SweepSpec};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
-    Needs, NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
+    Leftover, Needs, NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId,
+    SketchSpec, Units,
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
