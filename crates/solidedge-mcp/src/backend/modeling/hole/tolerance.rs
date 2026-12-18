@@ -141,10 +141,9 @@ impl ToleranceOf {
     fn wrong_kind(self, kind: &HoleKind) -> String {
         let takes = match self {
             Self::CountersinkDiameter => "a countersink hole",
-            Self::Diameter
-            | Self::Depth
-            | Self::CounterboreDiameter
-            | Self::CounterboreDepth => "a counterbore or counterdrill hole",
+            Self::Diameter | Self::Depth | Self::CounterboreDiameter | Self::CounterboreDepth => {
+                "a counterbore or counterdrill hole"
+            }
         };
         format!(
             "`tolerances.{}` given for a {} hole; it is for {takes}. Leave it out, or change \

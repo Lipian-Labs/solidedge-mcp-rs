@@ -33,8 +33,7 @@ const CLASS_LOWER: &str = "HoleDiameterToleranceHoleClassLower";
 /// What becomes of the hole data of a refused hole.
 const STAYS: &str =
     "so no hole was added at this centre; the unused hole data stays in the document";
-const DELETED: &str =
-    "so no hole was added at this centre; the unused hole data was deleted again";
+const DELETED: &str = "so no hole was added at this centre; the unused hole data was deleted again";
 
 fn countersink() -> HoleKind {
     HoleKind::Countersink { diameter: OFFSET, angle_deg: 82.0 }

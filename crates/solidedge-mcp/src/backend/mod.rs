@@ -64,8 +64,8 @@ pub use lifecycle::{
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::hole::{
     Chamfer, ClassName, CutDiameter, DepthTo, Deviations, Fit, FitRead, HoleDone, HoleExtent,
-    HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, Thread, ThreadDepth,
-    ThreadRead, Tolerance, Tolerances,
+    HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, Thread, ThreadDepth, ThreadRead,
+    Tolerance, Tolerances,
 };
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
