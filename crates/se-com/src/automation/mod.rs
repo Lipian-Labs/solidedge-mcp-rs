@@ -41,7 +41,9 @@
 //! unless it is gone the call fails with the plain [`AutomationError::Exception`]. A busy
 //! probe counts as alive because the other choice would drop every live handle on a merely busy
 //! server, while releasing the one handle that already reported its object gone can never leave a
-//! handle naming a wrong object. `worker.rs` has the details.
+//! handle naming a wrong object. No probe is made once the caller has timed out: a candidate
+//! then keeps its original error and its handle, and a server-gone code from a handle releases
+//! only that handle, as after a busy probe. `worker.rs` has the details.
 //! [`Session::status`] never attaches, and a request on a handle from before the disconnect is
 //! [`AutomationError::StaleHandle`] without attaching: callers get their child handles again.
 //!
@@ -157,6 +159,7 @@ mod value;
 mod connect;
 #[allow(unsafe_code)]
 mod filter;
+mod gone;
 #[allow(unsafe_code)]
 mod invoke;
 #[allow(unsafe_code)]
