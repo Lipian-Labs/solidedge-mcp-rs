@@ -38,7 +38,7 @@ pub(super) fn unc(depth: ThreadDepth) -> Thread {
 }
 
 /// A tapped hole of [`SIZE`] of `extent` whose thread is to be modelled.
-fn modelled(extent: HoleExtent) -> HoleShape {
+pub(super) fn modelled(extent: HoleExtent) -> HoleShape {
     HoleShape::tapped(Thread { physical: true, ..unc(ThreadDepth::Full) }, extent)
 }
 

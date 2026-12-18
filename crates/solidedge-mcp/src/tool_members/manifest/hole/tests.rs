@@ -55,6 +55,7 @@ fn every_offered_member_names_an_argument_of_the_tool() {
         "thread_clearance",
         "depth",
         "through_all",
+        "through_next",
         "bottom_angle",
         "depth_to",
         "start_chamfer",

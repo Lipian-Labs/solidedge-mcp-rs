@@ -14,16 +14,19 @@
 //!   several centres in one profile only one hole is made.
 //! - The two driving dimensions of a centre: see `locate`.
 //! - `Models.Item(1)` -> `Model.Holes` (property) -> `Holes.AddFinite(profile, side, depth,
-//!   hole data)` or `Holes.AddThroughAll(profile, side, hole data)` (methods). The side is 1
-//!   (left) or 2 (right), as for a protrusion. One hole data per hole: two holes sharing one
-//!   share its depth.
+//!   hole data)`, `Holes.AddThroughAll(profile, side, hole data)` or
+//!   `Holes.AddThroughNext(profile, side, hole data)` (methods). The side is 1 (left) or 2
+//!   (right), as for a protrusion. One hole data per hole: two holes sharing one share its
+//!   depth. A through-next hole ends at the next face of the body (in a plain block, the far
+//!   face); its `ExtentType` reads 14 (13 finite, 16 through all), which the tool does not read.
 //! - For a tapped hole whose thread is to be modelled only: `Holes.AddFiniteEx(profile, side,
-//!   depth, hole data, true)` or `Holes.AddThroughAllEx(profile, side, hole data, true)`, the
-//!   same calls with one more boolean, the physical thread, at the end. With `true` the thread
-//!   is modelled in the same call (with `false` they behave as the plain calls, which every
-//!   other hole keeps using).
+//!   depth, hole data, true)`, `Holes.AddThroughAllEx(profile, side, hole data, true)` or
+//!   `Holes.AddThroughNextEx(profile, side, hole data, true)`, the same calls with one more
+//!   boolean, the physical thread, at the end. With `true` the thread is modelled in the same
+//!   call (with `false` they behave as the plain calls, which every other hole keeps using).
 //! - Hole: `Status` (1216476310 OK, 1216476311 failed), `Name` (e.g. `Hole_3`), `Depth` (read
-//!   for a finite hole only; it fails for a through-all hole) and `Delete()`.
+//!   for a finite hole only; it fails for a through-all hole and is not asked of a through-next
+//!   one) and `Delete()`.
 //!   `ProfileSet.Delete()` removes the profile a deleted hole leaves behind.
 //! - Hole: `CreatePhysicalThread` (boolean property), read only after an `Ex` call. It reads
 //!   true once a physical thread was modelled, false otherwise.
@@ -244,8 +247,9 @@ fn on_profile<A: Automation>(
     let name = reader.string(t, "Name", "Hole.Name")?;
     let depth = match site.spec.shape.extent {
         HoleExtent::Finite { .. } => reader.float(t, "Depth", "Hole.Depth")?,
-        // Measured: `Depth` fails for a through-all hole.
-        HoleExtent::ThroughAll => None,
+        // Measured: `Depth` fails for a through-all hole. A through-next hole has no depth
+        // of its own either.
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
     };
     reader.release(feature);
     hide(reader, profile)?;
@@ -305,8 +309,9 @@ fn centre_profile<A: Automation>(
     Ok((profile, x, y))
 }
 
-/// `Holes.AddFinite` or `Holes.AddThroughAll` on the first model, or their `Ex` form with
-/// the physical thread `true` last when the thread is to be modelled: the new hole.
+/// `Holes.AddFinite`, `Holes.AddThroughAll` or `Holes.AddThroughNext` on the first model, or
+/// their `Ex` form with the physical thread `true` last when the thread is to be modelled: the
+/// new hole.
 fn add_feature<A: Automation>(
     reader: &mut Reader<'_, A>,
     site: &Site<'_>,
@@ -317,7 +322,7 @@ fn add_feature<A: Automation>(
     let side = Value::Int(site.spec.side.constant());
     let mut args = match shape.extent {
         HoleExtent::Finite { depth, .. } => vec![profile, side, Value::Float(depth), data],
-        HoleExtent::ThroughAll => vec![profile, side, data],
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext => vec![profile, side, data],
     };
     let physical = shape.models_thread();
     if physical {
@@ -335,6 +340,8 @@ fn add_method(extent: HoleExtent, physical: bool) -> (&'static str, &'static str
         (HoleExtent::Finite { .. }, true) => ("AddFiniteEx", "Holes.AddFiniteEx"),
         (HoleExtent::ThroughAll, false) => ("AddThroughAll", "Holes.AddThroughAll"),
         (HoleExtent::ThroughAll, true) => ("AddThroughAllEx", "Holes.AddThroughAllEx"),
+        (HoleExtent::ThroughNext, false) => ("AddThroughNext", "Holes.AddThroughNext"),
+        (HoleExtent::ThroughNext, true) => ("AddThroughNextEx", "Holes.AddThroughNextEx"),
     }
 }
 

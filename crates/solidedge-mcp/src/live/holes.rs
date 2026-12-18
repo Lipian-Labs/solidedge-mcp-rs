@@ -30,12 +30,14 @@ pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
 
 /// Refusals of `se_hole`'s extent.
-const BOTH_EXTENTS: &str = "Give `depth` or `through_all: true`, not both.";
-/// See [`BOTH_EXTENTS`].
-const NO_EXTENT: &str = "Give the hole's depth as `depth`, or `through_all: true`.";
-/// See [`BOTH_EXTENTS`].
-const BOTTOM_NEEDS_DEPTH: &str = "`bottom_angle` is for a hole with a `depth`; a through-all \
-    hole has no bottom. Leave it out, or give `depth` instead of `through_all`.";
+const SEVERAL_EXTENTS: &str =
+    "Give only one of `depth`, `through_all: true` and `through_next: true`.";
+/// See [`SEVERAL_EXTENTS`].
+const NO_EXTENT: &str =
+    "Give the hole's depth as `depth`, or `through_all: true`, or `through_next: true`.";
+/// See [`SEVERAL_EXTENTS`].
+const BOTTOM_NEEDS_DEPTH: &str = "`bottom_angle` is for a hole with a `depth`; a through-all or \
+    through-next hole has no bottom. Leave it out, or give `depth` instead.";
 /// The words that ask for a tapped hole.
 const TAPPED_WORDS: [&str; 4] = ["tapped", "threaded", "thread", "tap"];
 /// What a counterbore lacks.
@@ -122,10 +124,13 @@ pub struct HoleArgs {
     pub cut_diameter: Option<CutDiameterArg>,
     /// With `physical_thread: true`: the clearance of the modelled thread, a length above zero.
     pub thread_clearance: Option<f64>,
-    /// The hole's depth from the plane, above zero; give this or `through_all`.
+    /// The hole's depth from the plane, above zero; give exactly one of this, `through_all`
+    /// and `through_next`.
     pub depth: Option<f64>,
     /// true: through the whole body.
     pub through_all: Option<bool>,
+    /// true: from the plane to the next face of the body.
+    pub through_next: Option<bool>,
     /// For a hole with a `depth`: the full angle of a V bottom in degrees, above 0 and below
     /// 180 (118 is a common drill point); the depth is then measured to where the cone
     /// starts (see `depth_to`). 0 or left out: a flat bottom.
@@ -289,16 +294,21 @@ fn hole_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     }
 }
 
-/// How far the hole goes: exactly one of `depth` and `through_all`.
+/// How far the hole goes: exactly one of `depth`, `through_all` and `through_next`.
 fn hole_extent(args: &HoleArgs, units: Units) -> Result<HoleExtent, String> {
     // A bottom angle of zero is a flat bottom, as when it is left out.
     let bottom_angle_deg = args.bottom_angle.filter(|angle| *angle != 0.0);
-    match (args.depth, args.through_all == Some(true)) {
-        (Some(_), true) => Err(BOTH_EXTENTS.to_owned()),
-        (None, false) => Err(NO_EXTENT.to_owned()),
-        (None, true) if bottom_angle_deg.is_some() => Err(BOTTOM_NEEDS_DEPTH.to_owned()),
-        (None, true) => Ok(HoleExtent::ThroughAll),
-        (Some(depth), false) => {
+    let through_all = args.through_all == Some(true);
+    let through_next = args.through_next == Some(true);
+    match (args.depth, through_all, through_next) {
+        (Some(_), true, _) | (Some(_), _, true) | (None, true, true) => {
+            Err(SEVERAL_EXTENTS.to_owned())
+        }
+        (None, false, false) => Err(NO_EXTENT.to_owned()),
+        (None, ..) if bottom_angle_deg.is_some() => Err(BOTTOM_NEEDS_DEPTH.to_owned()),
+        (None, true, false) => Ok(HoleExtent::ThroughAll),
+        (None, false, true) => Ok(HoleExtent::ThroughNext),
+        (Some(depth), false, false) => {
             let depth = length(depth, units, "depth")?;
             Ok(HoleExtent::Finite { depth, bottom_angle_deg })
         }
