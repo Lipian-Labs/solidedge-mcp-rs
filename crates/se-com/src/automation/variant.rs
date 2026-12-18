@@ -84,7 +84,7 @@ impl OwnedVariant {
     }
 
     /// A variant of type `vt` whose payload `fill` writes.
-    fn with(vt: VARENUM, fill: impl FnOnce(&mut VARIANT_0_0_0)) -> Self {
+    pub(crate) fn with(vt: VARENUM, fill: impl FnOnce(&mut VARIANT_0_0_0)) -> Self {
         let mut v = VARIANT::default();
         let inner = header_mut(&mut v);
         inner.vt = vt;
@@ -146,7 +146,7 @@ impl Budget {
         Ok(())
     }
 
-    fn elements(&mut self, count: usize) -> Result<(), AutomationError> {
+    pub(crate) fn elements(&mut self, count: usize) -> Result<(), AutomationError> {
         self.elements = self.elements.saturating_add(count);
         if self.elements > MAX_ARRAY_ELEMENTS {
             return Err(too_large(
