@@ -141,6 +141,7 @@ mod tests {
     use super::*;
     use crate::backend::DialogInfo;
     use crate::backend::view::PNG_SIGNATURE;
+    use crate::scratch::Scratch;
 
     /// A window's view that logs its calls and, on `SaveAsImage`, writes `writes` to the path.
     #[derive(Default)]
@@ -201,11 +202,12 @@ mod tests {
         }
     }
 
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("solidedge-mcp-com-view-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A fresh folder of one test (not created yet), inside a scratch folder whose guard
+    /// removes whatever a failed test leaves.
+    fn folder(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(&format!("com-view-test-{name}"));
+        let dir = scratch.path().join("pictures");
+        (scratch, dir)
     }
 
     fn run(fake: &FakeView, named: NamedView, dir: &Path) -> Result<ViewImage, BackendError> {
@@ -224,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_view_is_set_fitted_saved_read_back_and_the_file_deleted() {
-        let dir = folder("ok");
+        let (_scratch, dir) = folder("ok");
         let fake = FakeView { writes: Some(png()), ..FakeView::default() };
         let image = run(&fake, NamedView::Trimetric, &dir).unwrap();
         assert_eq!(image, ViewImage { png: png(), width: 1280, height: 960 });
@@ -242,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_refused_view_fails_before_anything_is_saved() {
-        let dir = folder("refused-view");
+        let (_scratch, dir) = folder("refused-view");
         let fake = FakeView { refuses: Some("ApplyNamedView"), ..FakeView::default() };
         let e = run(&fake, NamedView::Top, &dir).unwrap_err().to_string();
         assert!(e.contains("View.ApplyNamedView failed"), "{e}");
@@ -252,7 +254,7 @@ mod tests {
 
     #[test]
     fn a_refused_save_hides_the_path_and_deletes_the_folder() {
-        let dir = folder("refused-save");
+        let (_scratch, dir) = folder("refused-save");
         let fake = FakeView { refuses: Some("SaveAsImage"), ..FakeView::default() };
         let e = run(&fake, NamedView::Iso, &dir).unwrap_err().to_string();
         assert!(e.contains("View.SaveAsImage failed"), "{e}");
@@ -266,7 +268,7 @@ mod tests {
         for (writes, expected) in
             [(None, "saved no picture file"), (Some(b"GIF89a".to_vec()), "not a PNG file")]
         {
-            let dir = folder("bad-file");
+            let (_scratch, dir) = folder("bad-file");
             let fake = FakeView { writes, ..FakeView::default() };
             let e = run(&fake, NamedView::Front, &dir).unwrap_err().to_string();
             assert!(e.contains(expected), "{e}");

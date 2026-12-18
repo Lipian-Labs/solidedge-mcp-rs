@@ -312,14 +312,14 @@ pub fn last_component(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
     use std::fs;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("solidedge-mcp-paths-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fresh folder of one test (created) and its path; the guard removes it when dropped.
+    fn scratch(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(&format!("paths-{name}"));
+        let dir = scratch.path().to_path_buf();
+        (scratch, dir)
     }
 
     #[test]
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn program_dir_accepts_root_or_program() {
-        let root = scratch("program");
+        let (_scratch, root) = scratch("program");
         let program = root.join("Program");
         fs::create_dir_all(&program).unwrap();
         assert_eq!(program_dir(&root).unwrap(), program);
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn install_root_from_root_or_program() {
-        let root = scratch("install-root");
+        let (_scratch, root) = scratch("install-root");
         let program = root.join("Program");
         fs::create_dir_all(&program).unwrap();
         assert_eq!(install_root(&root), root);
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn sdk_lookup_order_and_explicit_missing() {
-        let dir = scratch("sdk-lookup");
+        let (_scratch, dir) = scratch("sdk-lookup");
         let data = dir.join("data");
         let install = dir.join("install");
         let explicit = dir.join("explicit");

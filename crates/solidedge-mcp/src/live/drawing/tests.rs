@@ -8,6 +8,7 @@ use super::*;
 use crate::backend::drawing::{Placement, ViewKind};
 use crate::backend::modeling::DocId;
 use crate::backend::view::ViewImage;
+use crate::scratch::Scratch;
 
 fn reg() -> Registered {
     Registered { documents: vec![DocId(1), DocId(2)], sketches: Vec::new() }
@@ -17,12 +18,11 @@ fn args(json: &str) -> DrawingArgs {
     serde_json::from_str(json).unwrap()
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
-        .join(format!("solidedge-mcp-live-drawing-test-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh folder of one test (created) and its path; the guard removes it when dropped.
+fn folder(name: &str) -> (Scratch, PathBuf) {
+    let scratch = Scratch::new(&format!("live-drawing-test-{name}"));
+    let dir = scratch.path().to_path_buf();
+    (scratch, dir)
 }
 
 fn placement(fits: bool, best: Option<f64>) -> Placement {
@@ -105,7 +105,7 @@ fn unknown_documents_bad_scales_and_bad_pdf_paths_are_refused() {
 
 #[test]
 fn an_existing_pdf_is_refused_and_a_new_one_taken() {
-    let dir = folder("pdf");
+    let (_scratch, dir) = folder("pdf");
     fs::write(dir.join("old.pdf"), b"kept").unwrap();
     let text = dir.to_str().unwrap().replace('\\', "\\\\");
     let old = format!(r#"{{"document": "doc-1", "pdf": "{text}\\old.pdf"}}"#);
@@ -116,7 +116,6 @@ fn an_existing_pdf_is_refused_and_a_new_one_taken() {
     assert_eq!(spec.pdf, Some(dir.join("new.pdf")));
     let blank = prepare_drawing(&args(r#"{"document": "doc-1", "pdf": " "}"#), &reg()).unwrap();
     assert_eq!(blank.pdf, None);
-    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

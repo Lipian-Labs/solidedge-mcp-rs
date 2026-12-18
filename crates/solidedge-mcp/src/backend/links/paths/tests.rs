@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::scratch::Scratch;
 
 /// A scripted file system: canonical forms by path (case-insensitive), files, folders, remote
 /// drive letters, read-only and locked files.
@@ -239,9 +240,8 @@ fn read_only_and_open_files_are_refused() {
 
 #[test]
 fn the_disk_checks_open_a_file_alone_without_changing_it() {
-    let dir = std::env::temp_dir().join(format!("se-mcp-links-paths-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let scratch = Scratch::new("links-paths");
+    let dir = scratch.path();
     let file = dir.join("Top.asm");
     std::fs::write(&file, b"not a model").unwrap();
     let before = std::fs::metadata(&file).unwrap().modified().unwrap();
@@ -254,5 +254,4 @@ fn the_disk_checks_open_a_file_alone_without_changing_it() {
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
     let canonical = DiskFiles.canonical(&file).unwrap();
     assert!(plain(&canonical).is_some_and(|p| !p.starts_with(r"\\?\")));
-    std::fs::remove_dir_all(&dir).unwrap();
 }

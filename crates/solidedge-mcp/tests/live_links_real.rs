@@ -34,9 +34,15 @@ use solidedge_mcp::live::links::{
 const FILE_ENV: &str = "SE_MCP_TEST_LINKS_FILE";
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// The scratch folder guard of the library's unit tests, included here because an integration
+/// test cannot see the library's test-only items.
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
 mod support {
+    use super::scratch::Scratch;
     use super::*;
 
     /// The named file, or `None` (said) when the variable is unset.
@@ -88,13 +94,15 @@ mod support {
         );
     }
 
-    /// A fresh, empty temporary folder with `A` and `B` in it.
-    pub(crate) fn scratch() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("se-mcp-links-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("A")).unwrap();
-        std::fs::create_dir_all(dir.join("B")).unwrap();
-        PathBuf::from(plain(&DiskFiles.canonical(&dir).unwrap()).unwrap())
+    /// A fresh temporary folder with `A` and `B` in it, and its canonical path; the guard
+    /// removes the folder when dropped.
+    pub(crate) fn scratch() -> (Scratch, PathBuf) {
+        let scratch = Scratch::new("links-real");
+        let dir = scratch.path();
+        std::fs::create_dir(dir.join("A")).unwrap();
+        std::fs::create_dir(dir.join("B")).unwrap();
+        let canonical = PathBuf::from(plain(&DiskFiles.canonical(dir).unwrap()).unwrap());
+        (scratch, canonical)
     }
 
     /// The direct links of `tree` whose file is on disk, once each, with their file.
@@ -140,7 +148,7 @@ fn copies_are_repointed_into_their_own_folder() {
     let (tree, _) = read(&file, None, 1);
     let linked = linked_files(&tree);
     let stamps: Vec<_> = linked.iter().map(|(_, f)| stamp(Path::new(f))).collect();
-    let dir = scratch();
+    let (_scratch, dir) = scratch();
     let copy = dir.join("A").join(last_part(&file));
     std::fs::copy(&file, &copy).unwrap();
     // Design Manager names a file next to the document first, else the stored path, so the
@@ -157,7 +165,6 @@ fn copies_are_repointed_into_their_own_folder() {
     println!("copied 1 file and {} linked files", linked.len());
     if changes.is_empty() {
         println!("the file has no linked files on disk; nothing to repoint");
-        std::fs::remove_dir_all(&dir).unwrap();
         return;
     }
     let copy_text = copy.to_str().unwrap().to_owned();
@@ -192,5 +199,4 @@ fn copies_are_repointed_into_their_own_folder() {
     for ((_, target), before) in linked.iter().zip(&stamps) {
         assert_eq!(&stamp(Path::new(target)), before, "a linked original is unchanged");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
 }

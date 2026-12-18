@@ -176,13 +176,14 @@ impl Drop for TempImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch::Scratch;
 
-    /// A fresh folder of one test under the system's temporary folder (not created yet).
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join(format!("solidedge-mcp-view-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    /// A fresh folder of one test (not created yet), inside a scratch folder whose guard
+    /// removes whatever a failed test leaves.
+    fn folder(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(&format!("view-test-{name}"));
+        let dir = scratch.path().join("pictures");
+        (scratch, dir)
     }
 
     fn png(len: usize) -> Vec<u8> {
@@ -208,7 +209,7 @@ mod tests {
 
     #[test]
     fn each_file_name_is_new_and_in_the_folder() {
-        let dir = folder("names");
+        let (_scratch, dir) = folder("names");
         let first = TempImage::in_folder(dir.clone()).unwrap();
         let second = TempImage::in_folder(dir.clone()).unwrap();
         assert_ne!(first.path(), second.path());
@@ -232,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_png_is_read_back_and_deleted_with_its_folder() {
-        let dir = folder("read");
+        let (_scratch, dir) = folder("read");
         let image = TempImage::in_folder(dir.clone()).unwrap();
         fs::write(image.path(), png(100)).unwrap();
         assert_eq!(image.read_png(100).unwrap(), png(100));
@@ -244,7 +245,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_a_large_file_and_another_format_are_refused_and_deleted() {
-        let dir = folder("refused");
+        let (_scratch, dir) = folder("refused");
         let missing = TempImage::in_folder(dir.clone()).unwrap();
         let e = missing.read_png(100).unwrap_err().to_string();
         assert!(e.contains("saved no picture file"), "{e}");
@@ -268,13 +269,12 @@ mod tests {
 
     #[test]
     fn a_file_the_guard_did_not_create_keeps_the_folder() {
-        let dir = folder("shared");
+        let (_scratch, dir) = folder("shared");
         let image = TempImage::in_folder(dir.clone()).unwrap();
         let other = dir.join("other.txt");
         fs::write(&other, b"kept").unwrap();
         fs::write(image.path(), png(20)).unwrap();
         drop(image);
         assert!(other.exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -30,9 +30,15 @@ use solidedge_mcp::backend::{
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{SdkSettings, ServerOptions, SolidEdgeServer};
 
+/// The scratch folder guard of the library's unit tests, included here because an integration
+/// test cannot see the library's test-only items.
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
 mod support {
+    use super::scratch::Scratch;
     use super::*;
 
     /// What the stand-in holds and saw.
@@ -237,13 +243,11 @@ mod support {
         backend.0.lock().unwrap().drawings.clone()
     }
 
-    /// A fresh scratch folder under the target directory.
-    pub(crate) fn scratch(name: &str) -> PathBuf {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("mcp-drawing-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A fresh scratch folder (created) and its path; the guard removes it when dropped.
+    pub(crate) fn scratch(name: &str) -> (Scratch, PathBuf) {
+        let scratch = Scratch::new(&format!("drawing-{name}"));
+        let dir = scratch.path().to_path_buf();
+        (scratch, dir)
     }
 
     pub(crate) async fn connect(
@@ -341,7 +345,7 @@ async fn a_dry_run_sends_nothing() {
 
 #[tokio::test]
 async fn bad_arguments_and_an_existing_pdf_are_refused_with_nothing_sent() {
-    let dir = scratch("refused");
+    let (_scratch, dir) = scratch("refused");
     let old = dir.join("old.pdf");
     fs::write(&old, b"kept").unwrap();
     let backend = seeded();
@@ -367,7 +371,7 @@ async fn bad_arguments_and_an_existing_pdf_are_refused_with_nothing_sent() {
 
 #[tokio::test]
 async fn a_drawing_returns_a_text_block_and_a_decodable_png() {
-    let dir = scratch("drawn");
+    let (_scratch, dir) = scratch("drawn");
     let backend = seeded();
     let client = connect(Mode::Full, Arc::clone(&backend)).await;
     let pdf = dir.join("block.pdf");
