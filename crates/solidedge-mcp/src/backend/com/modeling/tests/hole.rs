@@ -48,8 +48,8 @@ fn countersink() -> HoleKind {
     HoleKind::Countersink { diameter: OFFSET, angle_deg: 82.0 }
 }
 
-/// A part with a body whose hole data answers what `shape` asks, whose holes come out OK as
-/// `Hole_1` and lower the volume to [`AFTER`].
+/// A part with a body whose hole data answers what `shape` asks, whose holes (added plainly or
+/// with a physical thread) come out OK as `Hole_1` and lower the volume to [`AFTER`].
 pub(super) fn drilled(shape: &HoleShape) -> Fake {
     let mut f = model();
     f.val("models", "Count", Value::Int(1));
@@ -71,7 +71,7 @@ pub(super) fn drilled(shape: &HoleShape) -> Fake {
     }
     f.obj("profile", "Holes2d", "centres");
     f.obj("centres", "Add", "centre");
-    for member in ["AddFinite", "AddThroughAll"] {
+    for member in ["AddFinite", "AddThroughAll", "AddFiniteEx", "AddThroughAllEx"] {
         f.obj("holes", member, "hole");
         f.effect(("holes", member), ("body", "Volume"), Value::Float(AFTER));
     }

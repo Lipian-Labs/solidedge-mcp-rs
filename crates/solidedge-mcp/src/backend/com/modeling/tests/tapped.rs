@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Tapped holes against the scripted double: the hole data's thread put in order and read
 //! back before any profile or feature, and refused (the hole data deleted again) when Solid
-//! Edge gives another thread or none. The standard is invented.
+//! Edge gives another thread or none; a modelled thread added with the `Ex` calls and read
+//! back from the feature, which is deleted again when it was not modelled. The standard is
+//! invented.
 
 use se_com::automation::Value;
 
@@ -18,18 +20,26 @@ const SIZE: &str = "1/4-20 UNC";
 const NOMINAL: f64 = 0.00635;
 const TAP_DRILL: f64 = 0.005_105_4;
 const MINOR: f64 = 0.004_975_9;
-/// The puts every tapped hole starts with, in order.
-const FIRST_PUTS: [&str; 4] = [
+/// The puts every tapped hole starts with, in order: `Fit` before the size.
+const FIRST_PUTS: [&str; 5] = [
     "put data.Standard=Test Inch",
     "put data.SubType=Standard Thread",
     "put data.TreatmentType=37",
+    "put data.Fit=Exact",
     "put data.ThreadDataByDescription=1/4-20 UNC",
 ];
+/// The read-back of a modelled thread on the hole feature.
+const MODELLED_READ: &str = "get hole.CreatePhysicalThread";
 
 /// A right-hand thread of [`SIZE`] from the invented hole database "Test Inch".
 fn unc(depth: ThreadDepth) -> Thread {
     let (standard, size) = ("Test Inch".to_owned(), SIZE.to_owned());
-    Thread { standard, size, depth, left_handed: false }
+    Thread { standard, size, depth, left_handed: false, physical: false }
+}
+
+/// A tapped hole of [`SIZE`] of `extent` whose thread is to be modelled.
+fn modelled(extent: HoleExtent) -> HoleShape {
+    HoleShape::tapped(Thread { physical: true, ..unc(ThreadDepth::Full) }, extent)
 }
 
 fn through() -> HoleExtent {
@@ -102,9 +112,11 @@ fn the_thread_is_put_in_order_and_read_back_before_the_profile_and_the_hole() {
         assert!(added < read && read < profile && profile < hole, "{:?}", fake.log());
         assert_eq!(count(&fake, "get data.HoleDiameter"), 0, "{:?}", fake.log());
         assert_eq!(count(&fake, "call data.Delete"), 0, "{:?}", fake.log());
+        // A cosmetic thread keeps the plain call and is not asked whether it was modelled.
+        assert_eq!(count(&fake, MODELLED_READ), 0, "{:?}", fake.log());
         let (description, nominal) = (SIZE.to_owned(), Some(NOMINAL));
         let (tap_drill, minor) = (Some(TAP_DRILL), Some(MINOR));
-        let read = ThreadRead { description, nominal, tap_drill, minor };
+        let read = ThreadRead { description, nominal, tap_drill, minor, physical: false };
         assert_eq!(done.holes[0].thread, Some(read));
         assert_eq!(fake.live_names(), ["doc"]);
     }
@@ -171,4 +183,82 @@ fn tapped_centres_closer_than_the_nominal_diameter_are_refused_before_any_profil
     assert!(cause.contains("apart, so no hole was added at this centre"), "{cause}");
     assert_eq!(count(&fake, "call data.Delete"), 1, "{:?}", fake.log());
     assert_eq!(count(&fake, "call sets.Add"), 0, "{:?}", fake.log());
+}
+
+#[test]
+fn a_modelled_thread_is_added_with_the_ex_call_and_read_back_from_the_feature() {
+    for (extent, sent, plain) in [
+        (through(), "call holes.AddThroughAllEx(profile,2,data,true)", "call holes.AddThroughAll("),
+        (finite(), "call holes.AddFiniteEx(profile,2,0.0254,data,true)", "call holes.AddFinite("),
+    ] {
+        let mut fake = threaded(SIZE);
+        fake.val("hole", "CreatePhysicalThread", Value::Bool(true));
+        let done = one(&fake, modelled(extent)).unwrap();
+        let (fit, size) = (at(&fake, "put data.Fit=Exact"), at(&fake, FIRST_PUTS[4]));
+        let (added, read) = (at(&fake, sent), at(&fake, MODELLED_READ));
+        let named = at(&fake, "get hole.Name");
+        assert!(fit < size && size < added && added < read && read < named, "{:?}", fake.log());
+        assert_eq!(count(&fake, plain), 0, "{:?}", fake.log());
+        let thread = done.holes[0].thread.as_ref().unwrap();
+        assert!(thread.physical, "{thread:?}");
+        assert_eq!(done.holes[0].name.as_deref(), Some("Hole_1"));
+        assert_eq!(count(&fake, "call hole.Delete"), 0, "{:?}", fake.log());
+        assert_eq!(fake.live_names(), ["doc"]);
+    }
+}
+
+#[test]
+fn a_thread_that_was_not_modelled_deletes_the_hole_and_names_the_cause() {
+    for answer in [Some(Value::Bool(false)), Some(Value::Int(0)), None] {
+        let mut fake = threaded(SIZE);
+        if let Some(answer) = answer.clone() {
+            fake.val("hole", "CreatePhysicalThread", answer);
+        }
+        let cause = cause(one(&fake, modelled(through())));
+        for said in [
+            "the thread of size \"1/4-20 UNC\" from the hole database \"Test Inch\" of the hole \
+             at centre 1 of 1 (0.5 in, 0.5 in) could not be modelled",
+            "Solid Edge made the hole with a cosmetic thread and no error",
+            "so the feature and its profile were deleted again",
+            "that size has no pitch in the hole database, which Solid Edge reads when it starts",
+            "Without `physical_thread` the hole gets a cosmetic thread.",
+            "No hole of this call was added",
+        ] {
+            assert!(cause.contains(said), "{answer:?} {said}: {cause}");
+        }
+        let read = at(&fake, MODELLED_READ);
+        let (hole, set) = (at(&fake, "call hole.Delete"), at(&fake, "call set.Delete"));
+        assert!(read < hole && hole < set, "{:?}", fake.log());
+        assert_eq!(count(&fake, "get hole.Name"), 0, "{:?}", fake.log());
+        assert_eq!(count(&fake, "put profile.Visible"), 0, "{:?}", fake.log());
+        assert_eq!(count(&fake, "call view.Fit"), 1, "{:?}", fake.log());
+        assert_eq!(fake.live_names(), ["doc"]);
+    }
+}
+
+#[test]
+fn a_thread_not_modelled_at_a_later_centre_names_the_holes_that_stay() {
+    let mut fake = threaded(SIZE);
+    fake.val("hole", "CreatePhysicalThread", Value::Bool(true));
+    // Once the first hole's name was read, the next hole's thread is not modelled.
+    fake.effect(("hole", "Name"), ("hole", "CreatePhysicalThread"), Value::Bool(false));
+    let wanted = spec(&[OFF_AXES, (-OFF_AXES.0, OFF_AXES.1)], modelled(through()));
+    let cause = cause(place(&fake, &mut parted(&fake), &wanted));
+    let later = "of the hole at centre 2 of 2 (-0.5 in, 0.5 in) could not be modelled";
+    assert!(cause.contains(later), "{cause}");
+    let stay = "The first 1 centre(s) of this call got their holes, which stay: Hole_1";
+    assert!(cause.ends_with(stay), "{cause}");
+    assert_eq!(count(&fake, "call hole.Delete"), 1, "{:?}", fake.log());
+    assert_eq!(fake.live_names(), ["doc"]);
+}
+
+#[test]
+fn a_refused_ex_call_deletes_the_unfinished_profile_and_fails() {
+    let mut fake = threaded(SIZE);
+    fake.fail("holes", "AddFiniteEx", refused);
+    let cause = cause(one(&fake, modelled(finite())));
+    assert!(cause.starts_with("Holes.AddFiniteEx failed"), "{cause}");
+    assert!(cause.contains("the unfinished profile of this centre was deleted again"), "{cause}");
+    assert_eq!(count(&fake, MODELLED_READ), 0, "{:?}", fake.log());
+    assert_eq!(fake.live_names(), ["doc"]);
 }

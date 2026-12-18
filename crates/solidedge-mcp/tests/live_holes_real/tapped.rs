@@ -8,7 +8,11 @@
 //! document is that part (by name), and keeps its hole data collection through the generic
 //! calls to count it. It places a tapped hole through all, 1/4-20 UNC from the hole database
 //! "ANSI Inch", checks the nominal diameter read back and that the volume removed is a
-//! cylinder of the minor diameter read back. Then it asks for the size "9/9-99 XX", which no
+//! cylinder of the minor diameter read back. It places an M6 hole through all from the hole
+//! database "ANSI Metric" with its thread modelled, checks that the thread reads back as
+//! modelled and that it removed more than a cylinder of the minor diameter (measured: 459.48
+//! mm^3 against 379.77 for the cosmetic hole; this needs a pitch on the M6 row of that hole
+//! database). Then it asks for the size "9/9-99 XX", which no
 //! hole database has, and checks that it is refused and leaves the count of hole data as it
 //! was. Last it gives the kept handles back and closes the part without saving. Each COM call
 //! times out after 30 s; on any error the test stops at once without retrying (the part may
@@ -29,6 +33,9 @@ use super::*;
 const STANDARD: &str = "ANSI Inch";
 const SIZE: &str = "1/4-20 UNC";
 const NOMINAL_M: f64 = 0.00635;
+/// The hole database and the size of the hole whose thread is modelled.
+const METRIC_STANDARD: &str = "ANSI Metric";
+const METRIC_SIZE: &str = "M6";
 /// A size no hole database has.
 const UNKNOWN_SIZE: &str = "9/9-99 XX";
 /// The difference allowed between a diameter read back and the expected one (metres).
@@ -66,11 +73,18 @@ fn count(backend: &ComBackend, datas: &HandleText) -> i64 {
     }
 }
 
-/// A right-hand tapped hole of `size` from [`STANDARD`], through all, threaded its full depth.
-fn tapped(size: &str) -> HoleShape {
-    let (standard, size) = (STANDARD.to_owned(), size.to_owned());
-    let thread = Thread { standard, size, depth: ThreadDepth::Full, left_handed: false };
+/// A right-hand tapped hole of `size` from `standard`, through all, threaded its full depth,
+/// the thread modelled when `physical`.
+fn threaded((standard, size): (&str, &str), physical: bool) -> HoleShape {
+    let (standard, size) = (standard.to_owned(), size.to_owned());
+    let depth = ThreadDepth::Full;
+    let thread = Thread { standard, size, depth, left_handed: false, physical };
     HoleShape::tapped(thread, HoleExtent::ThroughAll)
+}
+
+/// A cosmetic tapped hole of `size` from [`STANDARD`]; see [`threaded`].
+fn tapped(size: &str) -> HoleShape {
+    threaded((STANDARD, size), false)
 }
 
 #[test]
@@ -101,6 +115,19 @@ fn a_tapped_hole_is_cut_at_its_minor_diameter_and_an_unknown_size_is_refused() {
     let minor = thread.minor.expect("the minor diameter");
     assert!(minor > 0.0 && minor < nominal, "{minor} m");
     check_hole("tapped hole", &done, spec.shape.cut_at(minor).volume_over(height));
+
+    // An M6 hole through all with its thread modelled: it removes more than the cylinder.
+    let spec = one_hole(doc, (10.0, -5.0), &threaded((METRIC_STANDARD, METRIC_SIZE), true));
+    let done = timed("hole (physical thread)", || backend.hole(&spec));
+    let thread = done.holes[0].thread.clone().expect("the thread read back");
+    println!("  {thread:?}, removed {:?} m^3", done.removed_by(0));
+    assert_eq!(thread.description, METRIC_SIZE);
+    assert!(thread.physical, "the thread was not modelled: {thread:?}");
+    assert_eq!(done.holes[0].status, Some(FeatureStatus::Ok));
+    let minor = thread.minor.expect("the minor diameter");
+    let cylinder = spec.shape.cut_at(minor).volume_over(height);
+    let removed = done.removed_by(0).expect("the volume removed");
+    assert!(removed > cylinder + HOLE_TOLERANCE_M3, "removed {removed} m^3, cylinder {cylinder}");
 
     // A size no hole database has: refused, and its hole data deleted again.
     let before = count(&backend, &datas);

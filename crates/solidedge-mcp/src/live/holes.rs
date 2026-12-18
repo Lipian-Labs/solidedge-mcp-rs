@@ -6,7 +6,9 @@
 //!
 //! A tapped hole takes no `diameter`: it comes from the thread `size` in the hole database the
 //! `standard` names, and only the real call can check that size (Solid Edge has no call that
-//! lists the sizes), so a dry run says it is checked when the hole is made.
+//! lists the sizes), so a dry run says it is checked when the hole is made. Its thread is
+//! cosmetic unless `physical_thread` asks for it to be modelled, which only the real call can
+//! confirm too.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -99,6 +101,10 @@ pub struct HoleArgs {
     pub thread_depth: Option<f64>,
     /// For a tapped hole: true for a left-hand thread (default false).
     pub left_handed: Option<bool>,
+    /// For a tapped hole: true to model the thread in the solid (a physical thread) instead of
+    /// a cosmetic one (default false). The size needs a pitch in the hole database; a thread
+    /// Solid Edge cannot model is refused and its hole deleted again.
+    pub physical_thread: Option<bool>,
     /// The hole's depth from the plane, above zero; give this or `through_all`.
     pub depth: Option<f64>,
     /// true: through the whole body.
@@ -110,7 +116,8 @@ pub struct HoleArgs {
     /// "right" (default) or "left": the side of the plane the holes go into, named as for
     /// se_extrude. A side that points away from the material removes nothing.
     pub side: Option<SideArg>,
-    /// Check only; send nothing. A tapped hole's size is checked when the hole is made.
+    /// Check only; send nothing. A tapped hole's size, and whether its thread can be modelled,
+    /// are checked when the hole is made.
     pub dry_run: Option<bool>,
 }
 
@@ -134,12 +141,13 @@ fn countersink_sizes(args: &HoleArgs) -> [HeadSize; 2] {
 }
 
 /// The arguments only a tapped hole takes.
-fn thread_sizes(args: &HoleArgs) -> [HeadSize; 4] {
+fn thread_sizes(args: &HoleArgs) -> [HeadSize; 5] {
     [
         ("standard", args.standard.is_some()),
         ("size", args.size.is_some()),
         ("thread_depth", args.thread_depth.is_some()),
         ("left_handed", args.left_handed.is_some()),
+        ("physical_thread", args.physical_thread.is_some()),
     ]
 }
 
@@ -193,7 +201,8 @@ fn thread_text(text: Option<&str>, missing: &str) -> Result<String, String> {
 }
 
 /// A tapped hole's thread: no counterbore or countersink and no diameter, a standard and a
-/// size, the thread's depth in metres (the full depth when not given) and its hand.
+/// size, the thread's depth in metres (the full depth when not given), its hand and whether it
+/// is modelled.
 fn tapped_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     let heads = given(&[counterbore_sizes(args), countersink_sizes(args)].concat());
     if !heads.is_empty() {
@@ -213,7 +222,8 @@ fn tapped_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
         None => ThreadDepth::Full,
     };
     let left_handed = args.left_handed.unwrap_or(false);
-    Ok(HoleKind::Tapped(Thread { standard, size, depth, left_handed }))
+    let physical = args.physical_thread.unwrap_or(false);
+    Ok(HoleKind::Tapped(Thread { standard, size, depth, left_handed, physical }))
 }
 
 /// The kind of hole `args` ask for, with its sizes in metres.

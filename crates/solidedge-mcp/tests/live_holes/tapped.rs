@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The tapped form of `se_hole` end to end, against the stand-in of `live_holes.rs`: the
 //! thread arrives trimmed with no diameter, a thread depth in metres, the answer gives the
-//! thread as read back, a dry run and refused arguments send nothing. The standard is invented.
+//! thread as read back (and says when it is modelled), a dry run and refused arguments send
+//! nothing. The standard is invented.
 
 use std::f64::consts::PI;
 
@@ -47,7 +48,8 @@ async fn a_tapped_through_hole_reports_its_thread_as_read_back() {
         assert!(text.contains(expected), "{expected}: {text}");
     }
     let (standard, size) = ("Test Inch".to_owned(), "1/4-20 UNC".to_owned());
-    let expected = Thread { standard, size, depth: ThreadDepth::Full, left_handed: false };
+    let depth = ThreadDepth::Full;
+    let expected = Thread { standard, size, depth, left_handed: false, physical: false };
     assert_eq!(sent_thread(&backend), expected);
     client.cancel().await.unwrap();
 }
@@ -105,10 +107,34 @@ async fn bad_tapped_arguments_are_refused_with_nothing_sent() {
             "A tapped hole cannot also be counterbored or countersunk yet",
         ),
         (json!({"through_all": true, "kind": "drilled"}), "or \"tapped\""),
+        (
+            json!({"through_all": true, "kind": "simple", "physical_thread": true}),
+            "`physical_thread` given for a simple hole, which does not take it",
+        ),
     ] {
         let text = answer(&client, tapped(extra), true).await;
         assert!(text.contains(expected), "{expected}: {text}");
     }
     assert!(sent(&backend).is_empty(), "{:?}", sent(&backend));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_physical_thread_arrives_asked_and_the_answer_says_it_is_modelled() {
+    let backend = seeded();
+    // A modelled thread removes more than the cylinder of its minor diameter.
+    backend.0.lock().unwrap().removes = Some(1.3 * PI * (MINOR / 2.0).powi(2) * 0.01);
+    let client = connect(Mode::Full, Arc::clone(&backend)).await;
+    let text = answer(&client, tapped(json!({"depth": 10, "physical_thread": true})), false).await;
+    for expected in [
+        "right-hand modelled thread to the full depth of the hole, 10 mm deep with a flat bottom",
+        "minor diameter 4.9759 mm, the thread modelled in the solid (a physical thread)",
+        "The modelled thread removes more than that, so only a removal below it is reported.",
+        "Look at the part with se_view.",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(!text.contains("only partly met material"), "{text}");
+    assert!(sent_thread(&backend).physical);
     client.cancel().await.unwrap();
 }
