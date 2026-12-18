@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Com::{
     DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
-    EXCEPINFO, IDispatch,
+    EXCEPINFO, IDispatch, ITypeInfo,
 };
 use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
 use windows::core::{BSTR, GUID, HRESULT, PCWSTR};
@@ -32,9 +32,9 @@ pub const MAX_INFO_UNITS: usize = 4096;
 /// `LOCALE_USER_DEFAULT`, the locale passed to `GetIDsOfNames` and `Invoke`, as Visual Basic and
 /// scripting clients do; servers use it to coerce strings and numbers.
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
-/// `MEMBERID_NIL`: asks `GetDocumentation` about the type itself.
-const MEMBERID_NIL: i32 = -1;
-/// What the errors of [`type_name`] name as the member.
+/// `MEMBERID_NIL`: asks `GetDocumentation` about the type (or library) itself.
+pub(crate) const MEMBERID_NIL: i32 = -1;
+/// What the errors of [`type_name`] and `identity::type_identity` name as the member.
 pub(crate) const TYPE_INFORMATION: &str = "type information";
 
 /// `HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)`: the server process is gone.
@@ -339,62 +339,87 @@ pub(crate) fn invoke(
     }
 }
 
-/// The name of the object's type from its type information; `None` when it offers none.
-pub(crate) fn type_name(disp: &IDispatch) -> Result<Option<String>, AutomationError> {
-    let fail = |e: windows::core::Error| {
-        if is_disconnect(e.code()) {
-            AutomationError::Disconnected {
-                member: TYPE_INFORMATION.to_owned(),
-                hresult: e.code().0,
-            }
-        } else if is_server_busy(e.code()) {
-            AutomationError::ServerBusy {
-                member: TYPE_INFORMATION.to_owned(),
-                waited: filter::waited(),
-                hresult: e.code().0,
-            }
-        } else {
-            AutomationError::Com {
-                hresult: e.code().0,
-                context: "reading type information".to_owned(),
-                source: e,
-            }
+/// The error for a failed type-information call: a disconnect or a busy refusal as for a member
+/// call (naming [`TYPE_INFORMATION`]), anything else [`AutomationError::Com`].
+pub(crate) fn type_info_error(e: windows::core::Error) -> AutomationError {
+    if is_disconnect(e.code()) {
+        AutomationError::Disconnected { member: TYPE_INFORMATION.to_owned(), hresult: e.code().0 }
+    } else if is_server_busy(e.code()) {
+        AutomationError::ServerBusy {
+            member: TYPE_INFORMATION.to_owned(),
+            waited: filter::waited(),
+            hresult: e.code().0,
         }
-    };
-    let absent =
-        |e: &windows::core::Error| e.code() == E_NOTIMPL || e.code() == TYPE_E_ELEMENTNOTFOUND;
+    } else {
+        AutomationError::Com {
+            hresult: e.code().0,
+            context: "reading type information".to_owned(),
+            source: e,
+        }
+    }
+}
+
+/// Whether a type-information call failed because there is none to give (`E_NOTIMPL`,
+/// `TYPE_E_ELEMENTNOTFOUND`), which is an answer and not an error.
+pub(crate) fn info_absent(e: &windows::core::Error) -> bool {
+    e.code() == E_NOTIMPL || e.code() == TYPE_E_ELEMENTNOTFOUND
+}
+
+/// The object's type information (`IDispatch::GetTypeInfo(0)`); `None` when it offers none.
+pub(crate) fn type_info(disp: &IDispatch) -> Result<Option<ITypeInfo>, AutomationError> {
     // SAFETY: `disp` is a live interface; the call only returns a count.
     let count = match unsafe { disp.GetTypeInfoCount() } {
         Ok(count) => count,
-        Err(e) if absent(&e) => return Ok(None),
-        Err(e) => return Err(fail(e)),
+        Err(e) if info_absent(&e) => return Ok(None),
+        Err(e) => return Err(type_info_error(e)),
     };
     if count == 0 {
         return Ok(None);
     }
     // SAFETY: index 0 exists (the count is not 0); the returned interface is owned.
-    let info = match unsafe { disp.GetTypeInfo(0, LOCALE_USER_DEFAULT) } {
-        Ok(info) => info,
-        Err(e) if absent(&e) => return Ok(None),
-        Err(e) => return Err(fail(e)),
-    };
-    let mut name = BSTR::new();
-    // SAFETY: `name` is a live local the call fills with a BSTR it then owns; the other outputs
-    // are not asked for.
-    unsafe {
-        info.GetDocumentation(MEMBERID_NIL, Some(&raw mut name), None, std::ptr::null_mut(), None)
+    match unsafe { disp.GetTypeInfo(0, LOCALE_USER_DEFAULT) } {
+        Ok(info) => Ok(Some(info)),
+        Err(e) if info_absent(&e) => Ok(None),
+        Err(e) => Err(type_info_error(e)),
     }
-    .map_err(fail)?;
-    let units: &[u16] = &name;
+}
+
+/// A name read from type information, refused as [`AutomationError::TooLarge`] past
+/// [`MAX_INFO_UNITS`]; `None` when it is empty. `what` names it in that error.
+pub(crate) fn info_text(
+    name: &BSTR,
+    what: &'static str,
+) -> Result<Option<String>, AutomationError> {
+    let units: &[u16] = name;
     if units.len() > MAX_INFO_UNITS {
         return Err(AutomationError::TooLarge {
-            what: "a type name, in UTF-16 units",
+            what,
             size: u64::try_from(units.len()).unwrap_or(u64::MAX),
             limit: u64::try_from(MAX_INFO_UNITS).unwrap_or(u64::MAX),
         });
     }
     let text = String::from_utf16_lossy(units);
     Ok((!text.is_empty()).then_some(text))
+}
+
+/// The name of the type `info` describes (`GetDocumentation(MEMBERID_NIL)`); `None` when empty.
+pub(crate) fn info_name(info: &ITypeInfo) -> Result<Option<String>, AutomationError> {
+    let mut name = BSTR::new();
+    // SAFETY: `name` is a live local the call fills with a BSTR it then owns; the other outputs
+    // are not asked for.
+    unsafe {
+        info.GetDocumentation(MEMBERID_NIL, Some(&raw mut name), None, std::ptr::null_mut(), None)
+    }
+    .map_err(type_info_error)?;
+    info_text(&name, "a type name, in UTF-16 units")
+}
+
+/// The name of the object's type from its type information; `None` when it offers none.
+pub(crate) fn type_name(disp: &IDispatch) -> Result<Option<String>, AutomationError> {
+    match type_info(disp)? {
+        Some(info) => info_name(&info),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]

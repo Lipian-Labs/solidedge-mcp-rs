@@ -384,13 +384,16 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         let mut expected: Vec<&str> = LOOKUP_AND_SDK.to_vec();
         expected.extend([
             "se_bom",
+            "se_call",
             "se_document",
             "se_documents",
             "se_drives",
             "se_features",
+            "se_get",
             "se_links",
             "se_occurrences",
             "se_properties",
+            "se_release",
             "se_selection",
             "se_status",
             "se_variables",
@@ -850,7 +853,7 @@ async fn a_slow_backend_call_does_not_stall_the_server() {
         .unwrap()
         .unwrap();
     // The server answers other requests meanwhile.
-    assert_eq!(client.list_all_tools().await.unwrap().len(), 17);
+    assert_eq!(client.list_all_tools().await.unwrap().len(), 20);
     let search = ok(&client, "se_api_search", json!({"query": "Widget"})).await;
     assert!(search.contains("has not been built yet"), "{search}");
     // Another live call waits for its turn (live calls run one at a time) ...
@@ -971,7 +974,7 @@ fn serve_warns_about_a_bad_timeout_and_lists_every_read_only_tool() {
     let output = child.wait_with_output().unwrap();
     let line = collected.lines().find(|l| l.contains("\"id\":2")).unwrap();
     let frame: Value = serde_json::from_str(line).unwrap();
-    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(frame["result"]["tools"].as_array().unwrap().len(), 20);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr

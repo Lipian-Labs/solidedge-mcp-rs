@@ -12,7 +12,8 @@
 //! [`ComBackend`] implements it over `se_com::automation::Session`: the session is created on
 //! the first call (never when the server starts, so the lookup tools work with no Solid Edge),
 //! lives as long as the server, and every object handle a call obtains is released before the
-//! call returns. Tests implement the trait with scripted answers.
+//! call returns, except the modeling registry's and the objects `se_get` and `se_call` keep
+//! ([`generic`]). Tests implement the trait with scripted answers.
 //!
 //! A field that Solid Edge does not answer (a missing member, an exception, a value of an
 //! unexpected type) is `None`, shown as "unknown"; only errors that concern the whole
@@ -32,6 +33,7 @@ pub mod drawing;
 pub mod drives;
 pub mod features;
 pub mod formula;
+pub mod generic;
 pub mod links;
 pub mod modeling;
 pub mod occurrences;
@@ -46,6 +48,9 @@ pub use drawing::{
 };
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
+};
+pub use generic::{
+    GenericOutcome, GenericRefusal, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest,
 };
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
@@ -747,6 +752,36 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// an error: it is in [`RepointDone::outcome`].
     fn links_repoint(&self, _spec: &RepointSpec) -> Result<RepointDone, BackendError> {
         Err(BackendError::Unsupported { what: "changing links between files".to_owned() })
+    }
+
+    /// `se_get` or `se_call`: resolve `request.target` (a handle only when a generic call kept
+    /// it), read its live type identity, run `check` on it, and only when that passes send the
+    /// get or call; objects in the answer are kept, at most [`generic::MAX_KEPT_HANDLES`] in
+    /// all. A refusal, before anything is sent or by Solid Edge for the member or its
+    /// arguments, is [`GenericOutcome::Refused`]. The default answers that this backend has no
+    /// generic calls.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] that concerns the connection; [`ErrorKind::Failed`] for an
+    /// exception Solid Edge raised in the member.
+    fn generic(
+        &self,
+        _request: &GenericRequest,
+        _check: MemberCheck<'_>,
+    ) -> Result<GenericOutcome, BackendError> {
+        Err(BackendError::Unsupported { what: "generic get and call".to_owned() })
+    }
+
+    /// `se_release`: give back handles the generic calls kept (all, or those named; one that
+    /// is not kept refuses the whole request). The default answers that this backend keeps no
+    /// handles.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] that concerns the connection.
+    fn generic_release(&self, _request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
+        Err(BackendError::Unsupported { what: "releasing kept handles".to_owned() })
     }
 }
 

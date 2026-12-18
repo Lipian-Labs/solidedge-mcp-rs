@@ -1779,3 +1779,9 @@ mod object_gone_proxy_tests;
 
 #[path = "abandoned_probe_tests.rs"]
 mod abandoned_probe_tests;
+
+// ---------------------------------------------------------------------------------------------
+// Type identity, in a file of its own beside this one
+
+#[path = "type_identity_tests.rs"]
+mod type_identity_tests;

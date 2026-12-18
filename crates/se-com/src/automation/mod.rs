@@ -33,8 +33,9 @@
 //! disconnect noticed while converting the result of a call on a handle follows the same rule
 //! but releases no handle: the object that went away was the result, and the target answered.
 //! Because a cut-off proxy sometimes answers a plain `E_NOINTERFACE` instead of a server-gone
-//! code, an `E_NOINTERFACE` from a member call or `type_name` on a handle is only a candidate:
-//! the worker probes the handle itself, and only a gone answer goes on to the root probe; a live
+//! code, an `E_NOINTERFACE` from a member call, `type_name` or `type_identity` on a handle is
+//! only a candidate: the worker probes the handle itself, and only a gone answer goes on to the
+//! root probe; a live
 //! or busy handle keeps its handle and the call fails with [`AutomationError::Com`]. An
 //! exception whose `scode` is a server-gone code (a live Solid Edge raises some as plain
 //! refusals) is a candidate too, on the root as on a handle: the called object is probed, and
@@ -59,6 +60,14 @@
 //! `DISPATCH_PROPERTYPUTREF` (measured on Solid Edge 2026), which is not offered. A put of an
 //! array holding objects is refused ([`AutomationError::ObjectPutRefused`]). The locale is
 //! `LOCALE_USER_DEFAULT`.
+//!
+//! # Type information
+//!
+//! [`Session::type_name`] reads the name of an object's type from `IDispatch::GetTypeInfo`;
+//! [`Session::type_identity`] reads that name and the name of the type library that holds the
+//! type ([`TypeIdentity`]), because one server can define a type of the same name in several
+//! libraries. Both answer `None` for an object that offers no type information, cap each name at
+//! [`MAX_INFO_UNITS`] UTF-16 units, and follow the gone-candidate rule below on a handle.
 //!
 //! # Values
 //!
@@ -161,6 +170,8 @@ mod connect;
 mod filter;
 mod gone;
 #[allow(unsafe_code)]
+mod identity;
+#[allow(unsafe_code)]
 mod invoke;
 #[allow(unsafe_code)]
 mod variant;
@@ -184,6 +195,7 @@ pub use connect::{
 pub use error::{Access, AutomationError, StartCause};
 pub use filter::{MAX_REPLY_MARGIN, RETRY_MAX_DELAY, RETRY_MIN_DELAY};
 pub use handles::DEFAULT_MAX_HANDLES;
+pub use identity::TypeIdentity;
 pub use invoke::{MAX_ARGUMENTS, MAX_INFO_UNITS, MAX_NAME_LEN};
 pub use value::{
     CivilDateTime, Currency, Decimal, Handle, HandleParseError, MISSING_SCODE, OleDate, Value,

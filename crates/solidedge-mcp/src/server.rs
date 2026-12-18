@@ -4,7 +4,9 @@
 //! mode only), and nine read-only live tools over a [`Backend`]: `se_status`, `se_documents`,
 //! `se_document`, `se_properties`, `se_variables`, `se_occurrences`, `se_bom`, `se_selection`
 //! and `se_features`. `se_links` (read-only) reads the links between files on disk through
-//! Design Manager; `se_links_repoint` changes them (`full` mode only).
+//! Design Manager; `se_links_repoint` changes them (`full` mode only). `se_get`, `se_call` and
+//! `se_release` reach any indexed member by name, checked against the index and the target's
+//! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
 //!
 //! # Permission mode
 //!
@@ -57,6 +59,7 @@ use se_index::db::{
     SearchFilters,
 };
 
+use crate::backend::generic::CallKind;
 use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
 use crate::live::{self, IndexState, ServerFacts};
 use crate::mode::Mode;
@@ -103,7 +106,11 @@ changes nothing.
 10. se_links shows the links between Solid Edge files on disk (file by absolute path, `folder` to \
 mark links that lead outside it), read through Design Manager without opening anything in Solid \
 Edge; it changes nothing. se_links_repoint (only with SE_MCP_MODE=full) points links at other \
-files; it is a dry run unless `apply` is true.";
+files; it is a dry run unless `apply` is true.
+11. se_get reads a property and se_call calls a method by name on \"application\", \
+\"active_document\" or an object handle they returned, after a check against this index; object \
+results are kept as handles (at most 64; se_release gives them back). se_call runs only Item \
+unless SE_MCP_MODE=full.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -520,34 +527,56 @@ impl SolidEdgeServer {
         }
     }
 
-    /// Open the index and run `f`; the missing-index message when there is none.
-    fn with_index(&self, f: impl FnOnce(&Index, bool) -> Answer, hint: &str) -> CallToolResult {
-        let index = match Index::open(&self.index) {
-            Ok(index) => index,
+    /// Open the index, or the result that says why it cannot be: the missing-index message
+    /// (a normal result naming the build command) or an error result.
+    fn open_index(&self) -> Result<Index, CallToolResult> {
+        match Index::open(&self.index) {
+            Ok(index) => Ok(index),
             Err(DbError::Missing { .. }) => {
-                return text_result(render::missing_index(&self.build_command), "");
+                Err(text_result(render::missing_index(&self.build_command), ""))
             }
-            Err(DbError::NotAnIndex { .. }) => {
-                return error_result(format!(
-                    "The index file is not an index built by this tool. Rebuild it with: {}",
-                    self.build_command
-                ));
-            }
+            Err(DbError::NotAnIndex { .. }) => Err(error_result(format!(
+                "The index file is not an index built by this tool. Rebuild it with: {}",
+                self.build_command
+            ))),
             Err(DbError::SchemaMismatch { found, expected, .. }) => {
                 let found = found.map_or_else(|| "unknown".to_owned(), |v| v.to_string());
-                return error_result(format!(
+                Err(error_result(format!(
                     "The index was built by another version (schema {found}; this server reads \
                      {expected}). Rebuild it with: {}",
                     self.build_command
-                ));
+                )))
             }
-            Err(err) => return error_result(format!("Reading the index failed: {err}")),
+            Err(err) => Err(error_result(format!("Reading the index failed: {err}"))),
+        }
+    }
+
+    /// Open the index and run `f`; the missing-index message when there is none.
+    fn with_index(&self, f: impl FnOnce(&Index, bool) -> Answer, hint: &str) -> CallToolResult {
+        let index = match self.open_index() {
+            Ok(index) => index,
+            Err(result) => return result,
         };
         let has_help = self.has_help(&index);
         match f(&index, has_help) {
             Ok(text) => text_result(text, hint),
             Err(message) => error_result(message),
         }
+    }
+
+    /// `se_get` or `se_call`: the arguments' form, then the index, then the backend, which
+    /// runs the index and mode check on the target's live type identity before it sends.
+    async fn invoke(&self, kind: CallKind, args: &live::generic::InvokeArgs) -> CallToolResult {
+        let request = match live::generic::request(kind, args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        let index = match self.open_index() {
+            Ok(index) => index,
+            Err(result) => return result,
+        };
+        let checker = live::generic::Checker::new(index, self.mode, &request);
+        live_result(self.run_live(move |b| live::generic::answer(b, &checker, &request)).await)
     }
 
     /// Whether the index opens, for `se_status`.
@@ -1809,6 +1838,67 @@ impl SolidEdgeServer {
         Parameters(args): Parameters<live::links::RepointArgs>,
     ) -> CallToolResult {
         live_result(self.run_live(move |b| live::links::repoint_answer(b, &args)).await)
+    }
+
+    /// Read one property of the running Solid Edge by name: `target` "application",
+    /// "active_document", or a handle se_get or se_call returned; `member` the property;
+    /// `args` for an indexed property. Checked first against the API index (by the target's
+    /// live type and library) and the argument types. An object result is kept and comes back
+    /// as a handle with its type; se_release gives it back. Works in every mode.
+    #[tool(annotations(
+        title = "Read a Solid Edge property by name",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_get(
+        &self,
+        Parameters(args): Parameters<live::generic::InvokeArgs>,
+    ) -> CallToolResult {
+        self.invoke(CallKind::Get, &args).await
+    }
+
+    /// Call one method of the running Solid Edge by name with positional `args`, on `target`
+    /// ("application", "active_document", or a handle se_get or se_call returned). Checked
+    /// first against the API index and the argument types. In readonly and engineer mode only
+    /// methods known to change nothing (the collection lookup Item); in full mode any indexed
+    /// method except those that open, save, close, quit, export or print (names starting
+    /// Open, Save, Close, Quit, Exit, Export, Print), change application settings
+    /// (SetGlobalParameter) or run code (starting Run or StartCommand, containing Macro).
+    /// Object results are kept as handles.
+    #[tool(annotations(
+        title = "Call a Solid Edge method by name",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_call(
+        &self,
+        Parameters(args): Parameters<live::generic::InvokeArgs>,
+    ) -> CallToolResult {
+        self.invoke(CallKind::Call, &args).await
+    }
+
+    /// Give back object handles se_get and se_call kept: `handles` (1 to 64) or `all: true`.
+    /// At most 64 are kept at once. Changes nothing in Solid Edge.
+    #[tool(annotations(
+        title = "Give back Solid Edge object handles",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_release(
+        &self,
+        Parameters(args): Parameters<live::generic::ReleaseArgs>,
+    ) -> CallToolResult {
+        let request = match live::generic::args::release(&args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        live_result(self.run_live(move |b| live::generic::release_answer(b, &request)).await)
     }
 }
 

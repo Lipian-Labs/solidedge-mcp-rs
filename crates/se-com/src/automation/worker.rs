@@ -412,7 +412,7 @@ impl Worker {
     /// Notes a disconnect in `result` before passing it on: a full disconnect when the request
     /// was on the root, otherwise the rule of [`Worker::object_gone`], releasing `gone` when the
     /// root still answers.
-    fn watch<T>(
+    pub(crate) fn watch<T>(
         &mut self,
         target: Target,
         gone: Option<Handle>,

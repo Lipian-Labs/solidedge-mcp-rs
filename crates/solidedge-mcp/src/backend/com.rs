@@ -21,7 +21,10 @@
 //! releases whatever is still recorded, so an early return or an error releases too. A release
 //! that fails because the worker is still busy with a timed-out call cannot be done then; such
 //! handles are kept and released at the start of the next call. Released or stale handles (after
-//! a disconnect the worker has dropped them all) count as released.
+//! a disconnect the worker has dropped them all) count as released. The only handles kept past
+//! a call on purpose are the modeling registry's and the objects `se_get` and `se_call`
+//! returned (the `generic` submodule); the reader is told to stop recording them, so neither
+//! its release on drop nor the leftover retry ever touches them.
 //!
 //! # Which document is active
 //!
@@ -53,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use se_com::automation::{
     ActiveObject, AutomationError, DialogState, Handle, SOLID_EDGE_PROG_ID, Session,
-    SessionOptions, Target, Value,
+    SessionOptions, Target, TypeIdentity, Value,
 };
 
 use super::{
@@ -87,6 +90,11 @@ pub(super) trait Automation {
     fn release(&self, handle: Handle) -> Result<(), AutomationError>;
     /// The dialog probe; must not wait for a running call.
     fn dialog(&self) -> DialogInfo;
+    /// The type name and library of `target` (the generic tools only). The readers' test
+    /// doubles offer no type information, so they keep this answer.
+    fn type_identity(&self, _target: Target) -> Result<Option<TypeIdentity>, AutomationError> {
+        Ok(None)
+    }
 }
 
 impl Automation for Session {
@@ -108,6 +116,10 @@ impl Automation for Session {
 
     fn dialog(&self) -> DialogInfo {
         dialog_info(self.dialog_state())
+    }
+
+    fn type_identity(&self, target: Target) -> Result<Option<TypeIdentity>, AutomationError> {
+        Session::type_identity(self, target)
     }
 }
 
@@ -159,6 +171,8 @@ pub struct ComBackend {
     registered: Mutex<Registered>,
     /// The plane and loops of each registered sketch, copied as `registered` is.
     sections: Mutex<Vec<SectionSketch>>,
+    /// The handles `se_get` and `se_call` keep; taken only while `calls` is held.
+    kept: Mutex<generic::Kept>,
 }
 
 impl ComBackend {
@@ -181,6 +195,7 @@ impl ComBackend {
             registry: Mutex::default(),
             registered: Mutex::default(),
             sections: Mutex::default(),
+            kept: Mutex::default(),
         }
     }
 
@@ -250,6 +265,7 @@ impl ComBackend {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             modeling::forget_all(&session, &mut registry, leftover);
             self.publish(&registry);
+            self.forget_kept();
         }
         result
     }
@@ -267,7 +283,15 @@ impl ComBackend {
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         let result = modeling::run(&session, leftover, item, &mut registry, act);
         self.publish(&registry);
+        if matches!(result, Err(BackendError::Disconnected { .. })) {
+            self.forget_kept();
+        }
         result
+    }
+
+    /// The handles `se_get` and `se_call` keep, now stale: the connection was lost.
+    fn forget_kept(&self) {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner).take_all();
     }
 
     /// Let [`Backend::modeling_registry`] answer what `registry` holds now.
@@ -443,6 +467,24 @@ impl Backend for ComBackend {
 
     fn links_repoint(&self, spec: &RepointSpec) -> Result<RepointDone, BackendError> {
         links::repoint(self.timeout, spec)
+    }
+
+    fn generic(
+        &self,
+        request: &GenericRequest,
+        check: MemberCheck<'_>,
+    ) -> Result<GenericOutcome, BackendError> {
+        self.run(|reader| {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            generic::call(reader, &mut kept, generic::Ask { request, check })
+        })
+    }
+
+    fn generic_release(&self, request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
+        self.run(|reader| {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            Ok(generic::release(reader, &mut kept, request))
+        })
     }
 }
 
@@ -981,6 +1023,7 @@ mod document;
 mod drawing;
 mod drives;
 mod features;
+mod generic;
 mod links;
 mod modeling;
 mod occurrences;
@@ -990,6 +1033,7 @@ mod variables;
 mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
+use super::generic::{GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest};
 use super::modeling::hole::{HoleDone, HoleSpec};
 use super::modeling::suppress::{SuppressDone, SuppressSpec};
 use super::modeling::sweep::{SectionSketch, SweepDone, SweepSpec};
