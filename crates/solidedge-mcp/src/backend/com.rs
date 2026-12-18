@@ -400,6 +400,10 @@ impl Backend for ComBackend {
         self.run_model(|reader, registry| modeling::cut_revolve(reader, registry, spec))
     }
 
+    fn hole(&self, spec: &HoleSpec) -> Result<HoleDone, BackendError> {
+        self.run_model(|reader, registry| modeling::hole(reader, registry, spec))
+    }
+
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
         self.run_model(|reader, registry| view::show(reader, registry, spec))
     }
@@ -970,6 +974,7 @@ mod variables;
 mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
+use super::modeling::hole::{HoleDone, HoleSpec};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

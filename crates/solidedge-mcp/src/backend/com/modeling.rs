@@ -41,6 +41,7 @@
 //! - Re-read: the feature list members `se_features` reads, and `Model.Body` -> `Body.Volume`
 //!   (cubic metres) and `Body.Shells` -> `Shells.Count` (read-only properties).
 //! - Cutouts: the members listed in `cutout`.
+//! - Holes (`se_hole`): the members listed in `hole`.
 //!
 //! # Layout
 //!
@@ -57,6 +58,7 @@ use crate::backend::modeling::{DocId, MAX_DOCUMENTS, NewPart, PART_PROG_ID};
 
 pub(super) use cutout::{cut_extrude, cut_revolve};
 pub(super) use feature::{extrude, revolve};
+pub(super) use hole::hole;
 pub(super) use registry::{Registry, forget_all};
 pub(super) use sketch::sketch;
 pub(super) use variable::variable_set;
@@ -206,6 +208,7 @@ mod added;
 mod constrain;
 mod cutout;
 mod feature;
+mod hole;
 mod naming;
 mod registry;
 mod sketch;

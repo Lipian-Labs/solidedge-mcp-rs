@@ -475,6 +475,7 @@ pub mod cutouts;
 pub mod drawing;
 pub mod drives;
 pub mod features;
+pub mod holes;
 pub mod links;
 pub mod modeling;
 pub mod occurrences;
