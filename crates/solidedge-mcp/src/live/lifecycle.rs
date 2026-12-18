@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use super::modeling::dry_run_text;
 use super::{MAX_NAME_CHARS, MAX_PATH_CHARS, safe_text};
+use crate::alerts::AlertsArg;
 use crate::backend::DocumentKind;
 use crate::backend::lifecycle::{
     CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved, check_open_path,
@@ -33,6 +34,10 @@ pub struct OpenArgs {
     /// this session opened it).
     #[schemars(length(max = 1024))]
     pub path: String,
+    /// "off" turns Solid Edge's question dialogs off for this call only, so opening a
+    /// sub-assembly does not ask whether to open its parent; they are turned back on when the
+    /// call ends, whatever happens. "on" (the default) leaves them on.
+    pub alerts: Option<AlertsArg>,
 }
 
 /// Input of `se_save`.

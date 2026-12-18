@@ -65,7 +65,7 @@ fn a_missing_file_is_refused_with_its_path() {
     let scratch = Scratch::new("live-lifecycle-open");
     let path = format!("{}\\missing.par", scratch.path().to_str().unwrap());
     assert_eq!(
-        prepare_open(&OpenArgs { path: path.clone() }).unwrap_err(),
+        prepare_open(&OpenArgs { path: path.clone(), alerts: None }).unwrap_err(),
         format!(
             "`path` does not exist (Solid Edge would show a dialog for a missing file); check \
              the name and the folder. (`path` was \"{path}\"; nothing was sent.)"

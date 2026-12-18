@@ -11,6 +11,8 @@
 //! `se_set` writes one property the same way (`full` mode only).
 //! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
 //! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
+//! Every tool that is not read-only runs inside the alerts guard ([`crate::alerts`]) and the
+//! audit log ([`crate::audit`]); `se_open` and `se_call` take `alerts: "off"`.
 //!
 //! # Permission mode
 //!
@@ -64,6 +66,7 @@ use se_index::db::{
     SearchFilters,
 };
 
+use crate::alerts::{self, AlertsState};
 use crate::audit::{self, AuditSetting};
 use crate::backend::generic::CallKind;
 use crate::backend::{self, Backend, BackendError, ComBackend, DialogInfo, ListOptions};
@@ -130,7 +133,11 @@ DXF or DWG, by the file's extension and the document's kind; pictures come from 
 after a check against this index: the value must have the property's declared type (Solid Edge \
 would convert it otherwise). It reads the property before and after and says whether the value \
 took; dry_run: true writes nothing. It never writes properties of the application object, nor \
-Dirty, ReadOnly or DisplayAlerts.";
+Dirty, ReadOnly or DisplayAlerts. \
+14. Solid Edge's question dialogs (alerts) stay on. se_open and se_call take alerts: \"off\" \
+to turn them off for that one call (opening a sub-assembly then does not ask whether to open its \
+parent); they are turned back on when it ends. Every write call checks them at its start and end \
+and turns them back on if they were left off, and says so; se_status shows them.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -478,6 +485,7 @@ pub struct SolidEdgeServer {
     sdk: Arc<SdkSettings>,
     help_cache: Arc<Mutex<Option<(Stamp, bool)>>>,
     audit_folder: Option<PathBuf>,
+    alerts: Option<Arc<AlertsState>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -550,6 +558,8 @@ impl SolidEdgeServer {
             tool_router.remove_route(LINKS_REPOINT_TOOL);
             tool_router.remove_route(SET_TOOL);
         }
+        // The alerts guard goes inside the audit wrapper: start line, alerts, tool, end line.
+        let alerts_state = alerts::guard_writes(&mut tool_router, &backend);
         audit::audit_writes(&mut tool_router, &options.audit, options.mode);
         let audit_folder = options.audit.folder().map(Path::to_path_buf);
         Self {
@@ -561,6 +571,7 @@ impl SolidEdgeServer {
             sdk: Arc::new(options.sdk),
             help_cache: Arc::default(),
             audit_folder,
+            alerts: alerts_state,
             tool_router,
         }
     }
@@ -615,6 +626,14 @@ impl SolidEdgeServer {
         };
         let checker = live::generic::Checker::new(index, self.mode, &request);
         live_result(self.run_live(move |b| live::generic::answer(b, &checker, &request)).await)
+    }
+
+    /// The `Alerts:` line of `se_status`, `None` when no tool is guarded. Read only when the
+    /// status read answered (`attached`), so it never attaches.
+    async fn alerts_line(&self, attached: bool) -> Option<String> {
+        let state = self.alerts.as_ref()?;
+        let read = if attached { self.run_live(|b| b.alerts()).await.0 } else { Ok(None) };
+        Some(alerts::status_line(&read, state.is_owed()))
     }
 
     /// Whether the index opens, for `se_status`.
@@ -1029,8 +1048,9 @@ impl SolidEdgeServer {
 
     /// Whether Solid Edge is running and attached: application name and version, whether its
     /// window is visible, the active document (name and type) and how many documents are open;
-    /// also this server's permission mode and whether the API index is built. Never starts
-    /// Solid Edge and changes nothing in it.
+    /// also this server's permission mode, whether the API index is built, the audit log and
+    /// whether Solid Edge's question dialogs (alerts) are on. Never starts Solid Edge and
+    /// changes nothing in it.
     #[tool(annotations(
         title = "Show the Solid Edge connection status",
         read_only_hint = true,
@@ -1041,11 +1061,13 @@ impl SolidEdgeServer {
     pub async fn se_status(&self, Parameters(_args): Parameters<StatusArgs>) -> CallToolResult {
         let index = self.index_state();
         let (result, dialog) = self.run_live(|backend| backend.status()).await;
+        let alerts = self.alerts_line(result.is_ok()).await;
         let facts = ServerFacts {
             mode: self.mode,
             index,
             build_command: &self.build_command,
             audit: self.audit_folder.as_deref(),
+            alerts: alerts.as_deref(),
         };
         match live::status(&result, dialog.as_ref(), &facts) {
             Ok(text) => text_result(text, ""),
@@ -1887,7 +1909,10 @@ impl SolidEdgeServer {
     /// se_save, se_close and the tools that take a document id: `path`, the absolute path of
     /// an existing .par, .psm, .asm, .dft or .pwd file on a drive letter. A file already open
     /// in Solid Edge is refused, unless this session opened it (then its id is answered).
-    /// Reports the id, kind, read-only flag and full path. `engineer` and `full` mode only.
+    /// Reports the id, kind, read-only flag and full path. `alerts: "off"` turns Solid Edge's
+    /// question dialogs off for this call only (opening a sub-assembly then does not ask
+    /// whether to open its parent); they are on again when it ends. `engineer` and `full` mode
+    /// only.
     #[tool(annotations(
         title = "Open a Solid Edge document",
         read_only_hint = false,
@@ -2030,7 +2055,8 @@ impl SolidEdgeServer {
     /// (SetGlobalParameter) or run code (starting Run or StartCommand, containing Macro).
     /// For an output parameter give {"out": true} (an in out one also takes a start value);
     /// outputs come back by parameter name after the result. An array of objects takes
-    /// [{"handle": "obj-..."}, ...]. Object results are kept as handles.
+    /// [{"handle": "obj-..."}, ...]. Object results are kept as handles. `alerts: "off"` turns
+    /// Solid Edge's question dialogs off for this call only; they are on again when it ends.
     #[tool(annotations(
         title = "Call a Solid Edge method by name",
         read_only_hint = false,
@@ -2040,9 +2066,9 @@ impl SolidEdgeServer {
     ))]
     pub async fn se_call(
         &self,
-        Parameters(args): Parameters<live::generic::InvokeArgs>,
+        Parameters(args): Parameters<live::generic::CallArgs>,
     ) -> CallToolResult {
-        self.invoke(CallKind::Call, &args).await
+        self.invoke(CallKind::Call, &args.into()).await
     }
 
     /// Write one property of the running Solid Edge by name: `target` "application",
@@ -2231,7 +2257,9 @@ impl ServerHandler for SolidEdgeServer {
     }
 }
 
-/// Run the MCP server on stdin/stdout until the client disconnects.
+/// Run the MCP server on stdin/stdout until the client disconnects. On a clean end, turns Solid
+/// Edge's question dialogs back on when they are off (best effort, at most one call timeout,
+/// [`crate::alerts`]).
 ///
 /// # Errors
 ///
@@ -2241,15 +2269,24 @@ pub fn serve_stdio(options: ServerOptions, backend: Arc<dyn Backend>) -> Result<
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the async runtime: {e}"))?;
-    runtime.block_on(async move {
-        let server = SolidEdgeServer::with_backend(options, backend);
+    let limit = backend.call_timeout();
+    let served: Result<(), String> = runtime.block_on(async move {
+        let server = SolidEdgeServer::with_backend(options, Arc::clone(&backend));
+        let guarded = server.alerts.is_some();
         let running = server
             .serve(rmcp::transport::stdio())
             .await
             .map_err(|e| format!("the MCP session did not start: {e}"))?;
         running.waiting().await.map_err(|e| format!("the MCP session failed: {e}"))?;
+        if guarded {
+            alerts::restore_on_exit(backend).await;
+        }
         Ok(())
-    })
+    });
+    // Work still on the blocking pool (a cancelled call's COM work, a restore that timed out)
+    // holds shutdown for at most one more call timeout.
+    runtime.shutdown_timeout(limit);
+    served
 }
 
 #[cfg(test)]

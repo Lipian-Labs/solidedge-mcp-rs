@@ -125,6 +125,10 @@ mod support {
             self.0.lock().unwrap().timeout.unwrap_or(Duration::from_secs(10))
         }
 
+        fn alerts(&self) -> Result<Option<bool>, BackendError> {
+            Ok(Some(true))
+        }
+
         // se_properties and se_variables are tested end to end in `live_properties.rs`; here
         // they only need to exist.
         fn property_sets(
@@ -453,6 +457,7 @@ async fn status_documents_and_document_answer() {
          Permission mode: readonly\n\
          API index: not built yet; build it with: solidedge-mcp index build\n\
          Audit log: off\n\
+         Alerts: on\n\
          Next: se_documents lists the open documents; se_document shows one (the active one by \
          default) with its full path.\n"
     );
@@ -504,7 +509,8 @@ async fn not_running_is_a_status_and_an_error_for_the_document_tools() {
          Start Solid Edge, then call se_status again; this server never starts it.\n\
          Permission mode: engineer\n\
          API index: not built yet; build it with: solidedge-mcp index build\n\
-         Audit log: off\n"
+         Audit log: off\n\
+         Alerts: unknown (not attached to Solid Edge)\n"
     );
     let expected = "Solid Edge is not running (no running Solid Edge to attach to). Start Solid \
                     Edge, then try again; this server never starts it.";

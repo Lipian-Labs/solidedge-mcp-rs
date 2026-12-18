@@ -4,6 +4,7 @@
 //! The binary is thin ([`cli::run`]); the modules are public so the integration tests can drive
 //! them directly.
 //!
+//! - [`alerts`]: Solid Edge's question dialogs, off for one call only and always turned back on.
 //! - [`audit`]: the audit log of every call of a tool that is not read-only.
 //! - [`backend`]: the interface to Solid Edge the live tools use, and its COM implementation.
 //! - [`cli`]: the command line (`index build`, `index stats`, `sdk status`, `sdk install`,
@@ -24,6 +25,7 @@
 #[cfg(not(windows))]
 compile_error!("solidedge-mcp supports Windows only, like Solid Edge");
 
+pub mod alerts;
 pub mod audit;
 pub mod backend;
 pub mod cli;

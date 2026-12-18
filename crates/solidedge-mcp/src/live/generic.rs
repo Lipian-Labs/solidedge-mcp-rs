@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use super::properties::iso_date;
 use super::{MAX_NAME_CHARS, safe_text};
+use crate::alerts::AlertsArg;
 use crate::backend::generic::{
     CallKind, GenericAnswer, GenericOutcome, GenericOutput, GenericRequest, GenericValue,
     KeptObject, MAX_KEPT_HANDLES, ReleaseOutcome, ReleaseRequest,
@@ -51,6 +52,35 @@ pub struct InvokeArgs {
     /// with a pointer (double*, BSTR*) takes a plain value. For an output parameter (se_call
     /// only) {"out": true}; for an in-out one {"out": true} or a start value.
     pub args: Option<Vec<serde_json::Value>>,
+}
+
+/// Input of `se_call`: the fields of [`InvokeArgs`] and `alerts` (`se_get` reads only, so it
+/// does not take it).
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct CallArgs {
+    /// What to call on: "application", "active_document", or a handle such as "obj-1-1-2-1"
+    /// that se_get or se_call returned.
+    #[schemars(length(max = 64))]
+    pub target: String,
+    /// The method name, e.g. "Item" (ASCII letters, digits and _).
+    #[schemars(length(max = 128))]
+    pub member: String,
+    /// Positional arguments (default none, at most 32): booleans, integers, numbers, strings,
+    /// {"handle": "obj-..."} for an object, {"missing": true} to leave an optional argument
+    /// out, null for no object, or an array of booleans, numbers or strings. For an output
+    /// parameter {"out": true}; for an in-out one {"out": true} or a start value.
+    pub args: Option<Vec<serde_json::Value>>,
+    /// "off" turns Solid Edge's question dialogs off for this call only; they are turned back
+    /// on when the call ends, whatever happens. "on" (the default) leaves them on.
+    pub alerts: Option<AlertsArg>,
+}
+
+impl From<CallArgs> for InvokeArgs {
+    fn from(call: CallArgs) -> Self {
+        // `alerts` is the guard's (`crate::alerts`), which read it before the tool ran.
+        let CallArgs { target, member, args, alerts: _ } = call;
+        Self { target, member, args }
+    }
 }
 
 /// Input of `se_release`.
