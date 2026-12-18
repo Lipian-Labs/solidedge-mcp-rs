@@ -23,9 +23,19 @@
 //!
 //! The rule is checked against the member name as the API index resolved it, not the text the
 //! client typed. Names are compared ignoring ASCII case, as automation does.
+//!
+//! # `se_set`
+//!
+//! `se_set` is offered in `full` mode only (the server removes it otherwise). In every mode it
+//! never writes ([`check_set`]) a property of the application object itself (a target whose
+//! live type is [`APPLICATION_TYPE`]: alerts, visibility, interactivity, screen updating and
+//! the other application settings stay as the user set them), nor the names of
+//! [`SET_DENIED_NAMES`] on any object (`Dirty` and `ReadOnly` guard `se_save` and `se_close`;
+//! alerts are left to the user).
 
-use super::CallKind;
-use super::refusal::{GenericRefusal, Rule};
+use super::refusal::{GenericRefusal, MemberRef, Rule};
+use super::set::{SetDenial, SetRefusal};
+use super::{CallKind, ObjectType};
 use crate::mode::Mode;
 
 /// The methods `se_call` runs in `readonly` and `engineer` mode: known to change nothing.
@@ -57,6 +67,12 @@ pub const DENIED_CONTAINS: [&str; 1] = ["Macro"];
 /// Whole names `se_call` never runs: changing an application setting.
 pub const DENIED_NAMES: [&str; 1] = ["SetGlobalParameter"];
 
+/// The live type name of the application object, whose properties `se_set` never writes.
+pub const APPLICATION_TYPE: &str = "Application";
+
+/// Property names `se_set` never writes, on any object.
+pub const SET_DENIED_NAMES: [&str; 3] = ["Dirty", "ReadOnly", "DisplayAlerts"];
+
 /// Whether `name` starts with `prefix`, ignoring ASCII case.
 fn starts_with(name: &str, prefix: &str) -> bool {
     name.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix))
@@ -85,16 +101,84 @@ pub fn check(mode: Mode, kind: CallKind, member: &str) -> Result<(), GenericRefu
     let refuse = |rule| Err(GenericRefusal::NotAllowed { member: member.to_owned(), mode, rule });
     let allowed = READ_ONLY_METHODS.iter().any(|name| name.eq_ignore_ascii_case(member));
     match kind {
-        CallKind::Get => Ok(()),
+        // `se_set`'s rule needs the target's type: `check_set`.
+        CallKind::Get | CallKind::Set => Ok(()),
         CallKind::Call if denied(member) => refuse(Rule::DenyList),
         CallKind::Call if mode == Mode::Full || allowed => Ok(()),
         CallKind::Call => refuse(Rule::ReadOnlyList),
     }
 }
 
+/// Why `se_set` never writes `member` (the name as the index resolved it) on an object of live
+/// type `object`, in any mode; `None` when the rule lets it through.
+#[must_use]
+pub fn set_denied(object: &ObjectType, member: &str) -> Option<SetDenial> {
+    if object.name.eq_ignore_ascii_case(APPLICATION_TYPE) {
+        return Some(SetDenial::Application);
+    }
+    SET_DENIED_NAMES.iter().any(|name| name.eq_ignore_ascii_case(member)).then_some(SetDenial::Name)
+}
+
+/// Whether the deny rule of `se_set` lets it write `member` on an object of live type `object`.
+///
+/// # Errors
+///
+/// [`SetRefusal::Denied`] naming the part of the rule that refused it.
+pub fn check_set(object: &ObjectType, member: &str) -> Result<(), GenericRefusal> {
+    match set_denied(object, member) {
+        Some(why) => {
+            let at = MemberRef { object: object.clone(), member: member.to_owned() };
+            Err(SetRefusal::Denied { at, why }.into())
+        }
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn object(name: &str) -> ObjectType {
+        ObjectType { name: name.to_owned(), library: "DemoLib".to_owned() }
+    }
+
+    #[test]
+    fn se_set_never_writes_the_application_or_the_denied_names() {
+        let (app, doc) = (object("Application"), object("WidgetDocument"));
+        let cases = [
+            (&app, "Visible", Some(SetDenial::Application)),
+            (&app, "DisplayAlerts", Some(SetDenial::Application)),
+            (&object("application"), "Caption", Some(SetDenial::Application)),
+            (&doc, "Dirty", Some(SetDenial::Name)),
+            (&doc, "readonly", Some(SetDenial::Name)),
+            (&doc, "DisplayAlerts", Some(SetDenial::Name)),
+            (&doc, "Name", None),
+            (&doc, "DirtyCount", None),
+            (&object("ApplicationEvents"), "Visible", None),
+        ];
+        for (object, member, expected) in cases {
+            assert_eq!(set_denied(object, member), expected, "{} {member}", object.name);
+        }
+        assert_eq!(check_set(&doc, "Ratio"), Ok(()));
+    }
+
+    #[test]
+    fn se_set_refusals_say_what_is_never_written_and_why() {
+        let text = check_set(&object("Application"), "Visible").unwrap_err().to_string();
+        assert_eq!(
+            text,
+            "se_set never writes Visible of Application (library DemoLib): the application's \
+             settings (alerts, visibility, interactivity, screen updating and the rest) stay as \
+             the user set them, in every mode. Nothing was sent."
+        );
+        let text = check_set(&object("WidgetDocument"), "Dirty").unwrap_err().to_string();
+        assert_eq!(
+            text,
+            "se_set never writes Dirty of WidgetDocument (library DemoLib): Dirty, ReadOnly and \
+             DisplayAlerts are never written on any object, in any mode (se_save and se_close \
+             rely on the first two, and alerts are left to the user). Nothing was sent."
+        );
+    }
 
     #[test]
     fn the_deny_rule_matches_lifecycle_and_code_running_names() {

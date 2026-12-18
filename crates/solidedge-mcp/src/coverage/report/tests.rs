@@ -4,6 +4,7 @@
 use se_index::db::WalkSkipped;
 
 use super::*;
+use crate::coverage::set::{SetReason, SetVerdict};
 use crate::coverage::tally::{ModeCounts, Provenance};
 
 /// Counts `verdict` `times` times for `library`.
@@ -39,6 +40,16 @@ fn small_tally() -> Tally {
         add(&mut tally, "BetaLib", counted);
     }
     tally.writable_properties = 7;
+    let refused = SetVerdict::Refused;
+    for (verdict, times) in [
+        (SetVerdict::Writes, 3),
+        (refused(SetReason::Parameters), 1),
+        (refused(SetReason::Type), 1),
+        (refused(SetReason::Application), 1),
+        (refused(SetReason::DeniedName), 1),
+    ] {
+        (0..times).for_each(|_| tally.add_set(verdict));
+    }
     tally.call_modes = ModeCounts { readonly: 2, engineer: 2, full: 300 };
     tally.skipped =
         WalkSkipped { plain_interfaces: 3, plain_members: 1234, help_only_elsewhere: 2 };
@@ -67,7 +78,7 @@ Each member of a dispatchable type in the API index, and what `se_get` and `se_c
 | Refused: denied by name in every mode | 5 | 0.3% |
 | All members | 1,630 | 100.0% |
 
-Properties that can be written: 7. No tool writes properties; the readable ones count as reachable by `se_get` above.
+Properties that can be written: 7. `se_set` (full mode) writes 3; it refuses 1 that take parameters, 1 of a type it cannot pass, 1 on the application object and 1 by name in every mode. The readable ones count as reachable by `se_get` above.
 
 ## Methods `se_call` runs, by mode
 
@@ -120,6 +131,25 @@ fn members_needing_too_many_arguments_get_a_row_only_when_there_are_some() {
     let denied = "| Refused: denied by name in every mode |";
     // In the order the check looks: after the parameter types, before the deny rule.
     assert!(text.find(row) < text.find(denied) && text.contains(row), "{text}");
+}
+
+#[test]
+fn other_set_refusals_are_named_only_when_there_are_some() {
+    let mut tally = small_tally();
+    assert!(!render(&tally).contains(SET_OTHER));
+    tally.add_set(SetVerdict::Refused(SetReason::Other));
+    let text = render(&tally);
+    let tail = "1 on the application object, 1 by name in every mode and 1 for other reasons. The";
+    assert!(text.contains(tail), "{text}");
+}
+
+#[test]
+fn lists_join_with_commas_and_a_last_and() {
+    let parts = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    assert_eq!(listed(&parts(&[])), "");
+    assert_eq!(listed(&parts(&["one"])), "one");
+    assert_eq!(listed(&parts(&["one", "two"])), "one and two");
+    assert_eq!(listed(&parts(&["one", "two", "three"])), "one, two and three");
 }
 
 #[test]

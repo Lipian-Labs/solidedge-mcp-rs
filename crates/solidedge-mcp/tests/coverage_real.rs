@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Runs the coverage report on the real index of this machine (`SE_MCP_INDEX`, else the
-//! per-user default) and checks that its totals add up and that it holds counts only. Ignored
+//! per-user default) and checks that its totals add up (`se_set`'s verdicts on the writable
+//! properties too) and that it holds counts only. Ignored
 //! by default: the index is built from Siemens-owned type libraries and is never part of the
 //! repository. Nothing of the report is printed.
 //!
@@ -11,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use se_index::db::Index;
-use solidedge_mcp::coverage::{self, Counts, ParamReason, Verdict};
+use solidedge_mcp::coverage::{self, Counts, ParamReason, SetReason, SetVerdict, Verdict};
 use solidedge_mcp::paths::{self, ProcessEnv};
 
 /// Every word the report's own text uses: titles, column heads, row labels and sentences.
@@ -24,7 +25,8 @@ const REPORT_WORDS: &str = "
     Parameter parameter passed Properties properties property Reachable reachable readable
     readonly Reason Record records reference refusals Refused restricted runs se Share signature
     signatures Solid solidedge that The the tool tools Totals type types unknown variable
-    Verdict version what with write writes written more than pass
+    Verdict version what with write writes written more than pass set refuses take parameters
+    on application object for reasons
 ";
 
 /// The runs of letters in `line`.
@@ -62,6 +64,21 @@ fn the_report_on_the_real_index_adds_up_and_holds_counts_only() {
     assert_eq!(per_library, tally.totals.total());
     tally.libraries.values().for_each(assert_adds_up);
     assert!(tally.call_modes.full <= tally.totals.get(Verdict::Call));
+    assert_eq!(tally.set.total(), tally.writable_properties, "every writable property is judged");
+    let reasons = [
+        SetReason::Parameters,
+        SetReason::Type,
+        SetReason::Application,
+        SetReason::DeniedName,
+        SetReason::Other,
+    ];
+    let refused: u64 = reasons.iter().map(|r| tally.set.get(SetVerdict::Refused(*r))).sum();
+    assert_eq!(refused.checked_add(tally.set.get(SetVerdict::Writes)), Some(tally.set.total()));
+    println!(
+        "se_set writes {} of {} writable properties",
+        tally.set.get(SetVerdict::Writes),
+        tally.writable_properties
+    );
 
     let mut allowed: BTreeSet<&str> = REPORT_WORDS.split_whitespace().collect();
     let p = &tally.provenance;

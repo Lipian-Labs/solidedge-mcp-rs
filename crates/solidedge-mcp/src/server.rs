@@ -8,6 +8,7 @@
 //! `se_release` reach any indexed member by name, checked against the index and the target's
 //! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
 //! `se_items` lists a collection in one call, checked the same way.
+//! `se_set` writes one property the same way (`full` mode only).
 //! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
 //! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
 //!
@@ -124,7 +125,12 @@ se_items lists a collection (a type with Count and Item) in one call: each item'
 such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
 or full). A file already open in Solid Edge that this session did not open is not taken over. \
 se_export writes a copy of such a document to a new file as STEP, Parasolid, IGES, STL, JT, PDF, \
-DXF or DWG, by the file's extension and the document's kind; pictures come from se_view.";
+DXF or DWG, by the file's extension and the document's kind; pictures come from se_view.
+13. se_set (only with SE_MCP_MODE=full) writes one property by name on the same targets as se_get, \
+after a check against this index: the value must have the property's declared type (Solid Edge \
+would convert it otherwise). It reads the property before and after and says whether the value \
+took; dry_run: true writes nothing. It never writes properties of the application object, nor \
+Dirty, ReadOnly or DisplayAlerts.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -155,6 +161,9 @@ pub const DOCUMENT_TOOLS: [&str; 4] = ["se_open", "se_save", "se_close", "se_exp
 /// The tool that changes links between files on disk, removed from the router unless the mode
 /// is `full`.
 pub const LINKS_REPOINT_TOOL: &str = "se_links_repoint";
+
+/// The tool that writes a property by name, removed from the router unless the mode is `full`.
+pub const SET_TOOL: &str = "se_set";
 
 /// `se_documents` documents per call: default and maximum; `se_document` searches up to the
 /// maximum.
@@ -539,6 +548,7 @@ impl SolidEdgeServer {
                 tool_router.remove_route(name);
             }
             tool_router.remove_route(LINKS_REPOINT_TOOL);
+            tool_router.remove_route(SET_TOOL);
         }
         audit::audit_writes(&mut tool_router, &options.audit, options.mode);
         let audit_folder = options.audit.folder().map(Path::to_path_buf);
@@ -2033,6 +2043,39 @@ impl SolidEdgeServer {
         Parameters(args): Parameters<live::generic::InvokeArgs>,
     ) -> CallToolResult {
         self.invoke(CallKind::Call, &args).await
+    }
+
+    /// Write one property of the running Solid Edge by name: `target` "application",
+    /// "active_document", or a handle se_get or se_call returned; `member` the property; `value`
+    /// the new value. Checked first against the API index: the property must have a put
+    /// accessor and no parameters, and the value the property's declared type (a string only
+    /// for text, a boolean only for a boolean, an integer or number for a number, a handle or
+    /// null for an object), since Solid Edge converts a value of another type instead of
+    /// refusing it. Reads the property before and after and says whether the value took; a
+    /// value that reads back different is an error. Never writes properties of the application
+    /// object, nor Dirty, ReadOnly or DisplayAlerts. `dry_run: true` checks and reads only.
+    /// Full mode only.
+    #[tool(annotations(
+        title = "Write a Solid Edge property by name",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_set(
+        &self,
+        Parameters(args): Parameters<live::generic::set::SetArgs>,
+    ) -> CallToolResult {
+        let request = match live::generic::set::request(&args) {
+            Ok(request) => request,
+            Err(text) => return error_result(text),
+        };
+        let index = match self.open_index() {
+            Ok(index) => index,
+            Err(result) => return result,
+        };
+        let checker = live::generic::Checker::for_set(index, self.mode, &request);
+        live_result(self.run_live(move |b| live::generic::set::answer(b, &checker, &request)).await)
     }
 
     /// Give back object handles se_get and se_call kept: `handles` (1 to 64) or `all: true`.

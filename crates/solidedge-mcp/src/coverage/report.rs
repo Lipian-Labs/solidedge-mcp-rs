@@ -2,6 +2,7 @@
 //! [`render`]: a [`Tally`] as Markdown. Every word comes from this file except the library
 //! names and the index's version and build date; no type or member name is ever written.
 
+use super::set::{SetReason, SetVerdict};
 use super::tally::{Counts, MODES, Tally};
 use super::verdict::{ParamReason, Refusal, Verdict};
 
@@ -57,6 +58,17 @@ const PARAMETER_ROWS: [(&str, ParamReason); 4] = [
     ("Date, currency or decimal", ParamReason::DateLike),
     ("Other", ParamReason::Other),
 ];
+
+/// The refusals of `se_set` in its line, in the order the tool looks: the words after the
+/// count, and the reason. The other refusals follow only when there are some.
+const SET_REASONS: [(&str, SetReason); 4] = [
+    ("that take parameters", SetReason::Parameters),
+    ("of a type it cannot pass", SetReason::Type),
+    ("on the application object", SetReason::Application),
+    ("by name in every mode", SetReason::DeniedName),
+];
+/// The words after the count of `se_set`'s other refusals.
+const SET_OTHER: &str = "for other reasons";
 
 /// `n` with a comma between groups of three digits.
 #[must_use]
@@ -126,12 +138,38 @@ fn totals(tally: &Tally) -> Vec<String> {
     let mut out = vec!["## Totals".to_owned(), String::new()];
     out.extend(table(&["Verdict", "Members", "Share"], &rows));
     out.push(String::new());
-    out.push(format!(
-        "Properties that can be written: {}. No tool writes properties; the readable ones count \
-         as reachable by `se_get` above.",
-        thousands(tally.writable_properties)
-    ));
+    out.push(set_line(tally));
     out
+}
+
+/// `parts` joined as a list: commas, and "and" before the last.
+fn listed(parts: &[String]) -> String {
+    match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// The line on writable properties: how many `se_set` writes, and why it refuses the rest.
+fn set_line(tally: &Tally) -> String {
+    let set = &tally.set;
+    let count = |reason| set.get(SetVerdict::Refused(reason));
+    let mut parts: Vec<String> = SET_REASONS
+        .iter()
+        .map(|(words, reason)| format!("{} {words}", thousands(count(*reason))))
+        .collect();
+    let other = count(SetReason::Other);
+    if other > 0 {
+        parts.push(format!("{} {SET_OTHER}", thousands(other)));
+    }
+    format!(
+        "Properties that can be written: {}. `se_set` (full mode) writes {}; it refuses {}. The \
+         readable ones count as reachable by `se_get` above.",
+        thousands(tally.writable_properties),
+        thousands(set.get(SetVerdict::Writes)),
+        listed(&parts)
+    )
 }
 
 /// The table of methods `se_call` runs in each mode.

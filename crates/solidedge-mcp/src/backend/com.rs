@@ -513,6 +513,17 @@ impl Backend for ComBackend {
         })
     }
 
+    fn generic_set(
+        &self,
+        request: &SetRequest,
+        check: SetCheck<'_>,
+    ) -> Result<SetOutcome, BackendError> {
+        self.run(|reader| {
+            let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+            generic::set(reader, &mut kept, generic::SetAsk { request, check })
+        })
+    }
+
     fn generic_release(&self, request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
         self.run(|reader| {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1106,7 +1117,10 @@ use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::export::{ExportSpec, Exported};
 use super::generic::items::{ItemsCheck, ItemsOutcome, ItemsSpec};
-use super::generic::{GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest};
+use super::generic::{
+    GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest, SetCheck,
+    SetOutcome, SetRequest,
+};
 use super::lifecycle::{CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 use super::modeling::hole::{HoleDone, HoleSpec};
 use super::modeling::suppress::{SuppressDone, SuppressSpec};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The plain data of the generic tools `se_get`, `se_call` and `se_release` (issue #37), with
-//! the checks that need no Solid Edge.
+//! The plain data of the generic tools `se_get`, `se_call` and `se_release` (issue #37), and
+//! `se_set` ([`set`], issue #91), with the checks that need no Solid Edge.
 //!
 //! # The flow
 //!
@@ -44,11 +44,15 @@ pub mod byref;
 pub mod items;
 pub mod policy;
 pub mod refusal;
+pub mod set;
 pub mod signature;
 
 pub use arrays::InputArray;
 pub use byref::{CallPlan, OutputParam};
 pub use refusal::{GenericRefusal, HandlePlace, LiveReason};
+pub use set::{
+    Reading, SetAnswer, SetCheck, SetDenial, SetOutcome, SetPlan, SetRefusal, SetRequest,
+};
 
 /// The most object handles the generic tools keep at once.
 pub const MAX_KEPT_HANDLES: usize = 64;
@@ -179,6 +183,8 @@ pub enum CallKind {
     Get,
     /// A method call (`se_call`).
     Call,
+    /// A property put (`se_set`).
+    Set,
 }
 
 impl CallKind {
@@ -188,6 +194,7 @@ impl CallKind {
         match self {
             Self::Get => "se_get",
             Self::Call => "se_call",
+            Self::Set => "se_set",
         }
     }
 }

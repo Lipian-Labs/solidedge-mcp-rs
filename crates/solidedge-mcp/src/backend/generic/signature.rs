@@ -6,12 +6,12 @@
 //!
 //! The member must have a signature (not help-only), must not be restricted, must be what the
 //! tool needs (`se_get`: a property that can be read, `get` or `field` accessor; `se_call`: a
-//! method), must not take a variable number of arguments, and for `se_get` must have no
-//! by-reference parameter (`out` or `in out`). Then the argument count (at least the required
-//! parameters, at most all of them), `{"missing": true}` only for optional parameters, and each
-//! argument's type, coarsely ([`classify`]). An `out` or `in out` parameter of `se_call` is
-//! checked by [`byref`](super::byref), which also says how to send it; `{"out": true}` for any
-//! other parameter is refused.
+//! method; `se_set`: a property with a `put` accessor), must not take a variable number of
+//! arguments, and for `se_get` must have no by-reference parameter (`out` or `in out`). Then the
+//! argument count (at least the required parameters, at most all of them), `{"missing": true}`
+//! only for optional parameters, and each argument's type, coarsely ([`classify`]). An `out` or
+//! `in out` parameter of `se_call` is checked by [`byref`](super::byref), which also says how to
+//! send it; `{"out": true}` for any other parameter is refused.
 //!
 //! # Inputs written with a pointer, and arrays of objects
 //!
@@ -160,7 +160,7 @@ impl ParamClass {
 
     /// Whether `arg` fits; a left-out argument is checked before. An empty array fits an
     /// array of objects too: it holds nothing that says otherwise.
-    fn fits(self, arg: &GenericArg) -> bool {
+    pub(super) fn fits(self, arg: &GenericArg) -> bool {
         match (self, arg) {
             (Self::ObjectArray, GenericArg::Array(items)) => items.is_empty(),
             _ => matches!(
@@ -317,11 +317,15 @@ pub struct SignatureCall<'a> {
     pub named: &'a NamedKinds,
 }
 
-/// What the member is, when it is not what `kind` needs.
+/// What the member is, when it is not what `kind` needs. `se_set` needs a property with a
+/// `put` accessor (the index has no `putref` one, and a put by reference is refused), so for it
+/// a property without one is a read-only property.
 fn wrong_kind(detail: &MemberDetail, kind: CallKind) -> Option<FoundKind> {
     let readable = detail.accessors.iter().any(|a| a == "get" || a == "field");
+    let writable = detail.accessors.iter().any(|a| a == "put");
     let found = match detail.kind {
         MemberKind::Method => FoundKind::Method,
+        MemberKind::Property if kind == CallKind::Set && !writable => FoundKind::ReadOnlyProperty,
         MemberKind::Property if readable => FoundKind::Property,
         MemberKind::Property => FoundKind::WriteOnlyProperty,
         MemberKind::Event => FoundKind::Event,
@@ -329,7 +333,9 @@ fn wrong_kind(detail: &MemberDetail, kind: CallKind) -> Option<FoundKind> {
     };
     let fits = matches!(
         (kind, found),
-        (CallKind::Get, FoundKind::Property) | (CallKind::Call, FoundKind::Method)
+        (CallKind::Get, FoundKind::Property)
+            | (CallKind::Call, FoundKind::Method)
+            | (CallKind::Set, FoundKind::Property | FoundKind::WriteOnlyProperty)
     );
     (!fits).then_some(found)
 }
@@ -340,8 +346,11 @@ pub(super) fn param_ref(position: usize, param: &ParamInfo) -> ParamRef {
 }
 
 /// The member's own rules: a signature, not restricted, the right kind, a fixed parameter list,
-/// and for a get no output parameter.
-fn check_member(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<(), GenericRefusal> {
+/// and for a get no output parameter. `se_set` runs them too ([`super::set::check`]).
+pub(super) fn check_member(
+    detail: &MemberDetail,
+    call: &SignatureCall<'_>,
+) -> Result<(), GenericRefusal> {
     let at = || call.at.clone();
     if detail.help_only {
         return Err(GenericRefusal::HelpOnly(at()));

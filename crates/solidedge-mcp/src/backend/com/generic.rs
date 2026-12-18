@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The COM side of `se_get`, `se_call` and `se_release` (issue #37); `se_items` (issue #90),
-//! which reuses the target resolution and the send of this module, is in [`items`].
+//! The COM side of `se_get`, `se_call` and `se_release` (issue #37); `se_items` (issue #90) is in
+//! [`items`] and `se_set` (issue #91) in [`set`]; both share these steps.
 //!
 //! # A call
 //!
@@ -44,11 +44,13 @@ use sending::Sending;
 
 pub(super) use kept::Kept;
 use kept::Lookup;
+pub(super) use set::{SetAsk, set};
 
 mod convert;
 pub(super) mod items;
 mod kept;
 mod sending;
+mod set;
 
 /// Why a call stopped: a refusal (an answer) or a failure (an error).
 enum Stop {
@@ -240,6 +242,13 @@ fn session_answer<A: Automation>(
         (CallKind::Call, Sending::Plain(args)) => {
             reader.auto.call(target, member, args).map(|value| (value, Vec::new()))
         }
+        // `se_set` sends its one value as a property put.
+        (CallKind::Set, Sending::Plain(args)) => match args.as_slice() {
+            [value] => {
+                reader.auto.put(target, member, value.clone()).map(|()| (Value::Empty, Vec::new()))
+            }
+            _ => Err(AutomationError::TooManyArguments { given: args.len(), limit: 1 }),
+        },
         // `Sending::new` gives by-reference arguments to calls only.
         (_, Sending::ByRef(args)) => reader
             .auto

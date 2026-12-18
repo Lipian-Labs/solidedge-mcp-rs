@@ -249,8 +249,8 @@ fn the_member_itself_is_checked_first() {
             CallKind::Get,
             &write_only,
             Err(format!(
-                "{spin} is a property that can only be written, and no tool here writes \
-                 properties."
+                "{spin} is a property that can only be written: se_get cannot read it, se_set \
+                 (full mode) writes it."
             )),
         ),
         (

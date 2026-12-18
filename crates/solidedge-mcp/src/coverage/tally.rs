@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use se_index::db::{META_BUILT_AT, META_SOLID_EDGE_VERSION, MemberDetail, WalkSkipped};
 
+use super::set::{SetCounts, SetVerdict};
 use super::verdict::{ParamReason, Refusal, Verdict, is_writable_property, mode_allows};
 use crate::mode::Mode;
 
@@ -120,8 +121,10 @@ pub struct Tally {
     pub totals: Counts,
     /// Verdicts per library, by library name.
     pub libraries: BTreeMap<String, Counts>,
-    /// Properties that can be written; no tool writes properties.
+    /// Properties that can be written.
     pub writable_properties: u64,
+    /// What `se_set` does with the properties that can be written.
+    pub set: SetCounts,
     /// Methods `se_call` reaches, per mode.
     pub call_modes: ModeCounts,
     /// What the walk of the index counted but did not judge.
@@ -147,6 +150,11 @@ impl Tally {
                 self.call_modes.add(mode);
             }
         }
+    }
+
+    /// Counts a writable property `se_set` judged `verdict`.
+    pub fn add_set(&mut self, verdict: SetVerdict) {
+        self.set.add(verdict);
     }
 }
 

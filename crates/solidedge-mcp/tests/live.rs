@@ -408,7 +408,7 @@ async fn the_live_tools_are_listed_in_every_mode_and_are_read_only() {
         }
         if mode == Mode::Full {
             expected.extend(MODELING_TOOLS);
-            expected.push("se_links_repoint");
+            expected.extend(["se_links_repoint", "se_set"]);
         }
         expected.sort_unstable();
         assert_eq!(names, expected, "{mode:?}");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `se_get`, `se_call` and `se_release`: their arguments ([`args`]), the check run on the
-//! target's live type identity ([`check`]), and the text of their answers.
+//! target's live type identity ([`check`]), and the text of their answers; `se_set` is in
+//! [`set`].
 //!
 //! A value is shown with its kind ("integer 5", "text \"...\"", "object obj-1-1-2-1, type
 //! Documents (library ...)"); an object is kept, and the answer says how to use and give back
@@ -22,6 +23,7 @@ use crate::backend::{Backend, BackendError};
 
 pub mod args;
 pub mod check;
+pub mod set;
 
 pub use check::Checker;
 
