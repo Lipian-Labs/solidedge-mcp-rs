@@ -296,10 +296,10 @@ impl Report<'_> {
         let Some(made) = self.done.holes.get(index) else {
             return true;
         };
-        let name = made.name.as_deref().map_or_else(
-            || "(no name)".to_owned(),
-            |n| format!("\"{}\"", safe_text(n, 100)),
-        );
+        let name = made
+            .name
+            .as_deref()
+            .map_or_else(|| "(no name)".to_owned(), |n| format!("\"{}\"", safe_text(n, 100)));
         let (status, status_ok) = match made.status {
             Some(FeatureStatus::Ok) => ("OK".to_owned(), true),
             Some(other) => (format!("{other:?}").to_lowercase(), false),
@@ -336,7 +336,9 @@ impl Report<'_> {
             return false;
         }
         let _ = writeln!(out, "   Volume removed: {}.", volume_words(removed));
-        if let Some(calculated) = self.spec.shape.volume() && falls_short(removed, calculated) {
+        if let Some(calculated) = self.spec.shape.volume()
+            && falls_short(removed, calculated)
+        {
             out.push_str(
                 "   That is less than the calculated volume: the hole only partly met material \
                  (it ran out of the part, or crossed an opening).\n",

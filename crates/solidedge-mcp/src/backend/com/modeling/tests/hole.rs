@@ -9,7 +9,9 @@ use super::fake::{Fake, disconnected, refused, timeout};
 use super::{DIAMETER, DOC, IN, OFFSET, STATUS_OK, changed, model, position, step};
 use crate::backend::com::modeling::{Registry, hole, part_new};
 use crate::backend::features::FeatureStatus;
-use crate::backend::modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleShape, HoleSpec, Located};
+use crate::backend::modeling::hole::{
+    HoleDone, HoleExtent, HoleKind, HoleShape, HoleSpec, Located,
+};
 use crate::backend::modeling::{Point, Side, Units};
 use crate::backend::{BackendError, ErrorKind};
 
