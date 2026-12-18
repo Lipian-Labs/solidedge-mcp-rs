@@ -53,6 +53,7 @@ pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,
 };
+pub use modeling::sweep::{PathInput, PathJoint, SectionSketch, SweepDone, SweepSpec};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
     NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
@@ -660,6 +661,27 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// [`SuppressDone::outcome`].
     fn feature_suppress(&self, _spec: &SuppressSpec) -> Result<SuppressDone, BackendError> {
         Err(BackendError::Unsupported { what: "suppressing features".to_owned() })
+    }
+
+    /// The plane and the number of loops of each sketch `se_sketch` ended in this session,
+    /// for `se_sweep`'s check of its section. Answers at once, without Solid Edge, as
+    /// [`Backend::modeling_registry`] does. The default knows none.
+    fn section_sketches(&self) -> Vec<SectionSketch> {
+        Vec::new()
+    }
+
+    /// Sweep a registered section sketch along the open path of `spec`, which is drawn as a
+    /// new profile with its joints tied, then re-read the feature list and the body. A sweep
+    /// that makes no body (Solid Edge adds it with a failed status) is deleted again with the
+    /// path's profile and ends the call with an error. The default answers that this backend
+    /// cannot sweep.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::Failed`] also for a path Solid Edge does not take
+    /// and for a sweep that made no body.
+    fn sweep(&self, _spec: &SweepSpec) -> Result<SweepDone, BackendError> {
+        Err(BackendError::Unsupported { what: "sweeping".to_owned() })
     }
 
     /// Show a registered document from the named view of `spec`, fit the model in its window,

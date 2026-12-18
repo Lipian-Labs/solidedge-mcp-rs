@@ -199,7 +199,7 @@ pub fn prepare_hole(args: &HoleArgs, registered: &Registered) -> Result<HoleSpec
 }
 
 /// A volume in cubic metres and cubic inches.
-fn volume_words(cubic_metres: f64) -> String {
+pub(super) fn volume_words(cubic_metres: f64) -> String {
     format!("{cubic_metres:.6e} m^3 ({:.6} in^3)", cubic_metres * CUBIC_INCHES_PER_M3)
 }
 

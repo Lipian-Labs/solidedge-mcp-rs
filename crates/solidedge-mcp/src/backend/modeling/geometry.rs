@@ -32,59 +32,13 @@ pub(super) fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, Vec<us
             elements.len()
         ));
     }
-    for (at, element) in elements.iter().enumerate() {
-        let what = format!("element {} ({})", at.saturating_add(1), element.word());
-        match *element {
-            Element::Line { start, end } => {
-                check_point(start, &what)?;
-                check_point(end, &what)?;
-                if start.distance_to(end) <= TOLERANCE_M {
-                    return Err(format!("{what} has no length."));
-                }
-            }
-            Element::Arc { centre, start, end } => {
-                for p in [centre, start, end] {
-                    check_point(p, &what)?;
-                }
-                let (r1, r2) = (centre.distance_to(start), centre.distance_to(end));
-                if r1 <= TOLERANCE_M || r2 <= TOLERANCE_M {
-                    return Err(format!("{what} has a zero radius."));
-                }
-                if (r1 - r2).abs() > TOLERANCE_M {
-                    return Err(format!(
-                        "{what}: start and end are not on one radius ({r1} m and {r2} m from \
-                         the centre)."
-                    ));
-                }
-                if start.distance_to(end) <= TOLERANCE_M {
-                    return Err(format!("{what} starts where it ends; use a circle."));
-                }
-            }
-            Element::Circle { centre, radius } => {
-                check_point(centre, &what)?;
-                check_number(radius, &what)?;
-                if radius <= TOLERANCE_M {
-                    return Err(format!("{what} needs a radius above zero."));
-                }
-            }
-        }
-    }
+    check_sizes(elements)?;
     // Every open end must meet exactly one other open end.
-    let ends: Vec<(usize, Point, i64)> = elements
-        .iter()
-        .enumerate()
-        .filter_map(|(at, e)| e.ends().map(|ends| ends.map(|(p, k)| (at, p, k))))
-        .flatten()
-        .collect();
+    let ends = open_ends(elements);
     let mut joints = Vec::new();
     let mut parent: Vec<usize> = (0..elements.len()).collect();
     for (i, &(at, p, key)) in ends.iter().enumerate() {
-        let meeting: Vec<&(usize, Point, i64)> = ends
-            .iter()
-            .enumerate()
-            .filter(|(j, other)| *j != i && other.1.distance_to(p) <= TOLERANCE_M)
-            .map(|(_, other)| other)
-            .collect();
+        let meeting = meeting_ends(&ends, i);
         let element = elements.get(at).map_or("element", Element::word);
         match meeting.as_slice() {
             [] => {
@@ -136,7 +90,76 @@ pub(super) fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, Vec<us
     Ok((joints, loop_of))
 }
 
-fn find(parent: &mut [usize], mut e: usize) -> usize {
+/// Check every element's numbers and size: finite and in range, a line with a length, an arc
+/// on one radius that does not end where it starts, a circle with a radius.
+pub(super) fn check_sizes(elements: &[Element]) -> Result<(), String> {
+    for (at, element) in elements.iter().enumerate() {
+        let what = format!("element {} ({})", at.saturating_add(1), element.word());
+        match *element {
+            Element::Line { start, end } => {
+                check_point(start, &what)?;
+                check_point(end, &what)?;
+                if start.distance_to(end) <= TOLERANCE_M {
+                    return Err(format!("{what} has no length."));
+                }
+            }
+            Element::Arc { centre, start, end } => {
+                for p in [centre, start, end] {
+                    check_point(p, &what)?;
+                }
+                let (r1, r2) = (centre.distance_to(start), centre.distance_to(end));
+                if r1 <= TOLERANCE_M || r2 <= TOLERANCE_M {
+                    return Err(format!("{what} has a zero radius."));
+                }
+                if (r1 - r2).abs() > TOLERANCE_M {
+                    return Err(format!(
+                        "{what}: start and end are not on one radius ({r1} m and {r2} m from \
+                         the centre)."
+                    ));
+                }
+                if start.distance_to(end) <= TOLERANCE_M {
+                    return Err(format!("{what} starts where it ends; use a circle."));
+                }
+            }
+            Element::Circle { centre, radius } => {
+                check_point(centre, &what)?;
+                check_number(radius, &what)?;
+                if radius <= TOLERANCE_M {
+                    return Err(format!("{what} needs a radius above zero."));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One open end of a line or arc: its element, its point and its key-point number.
+pub(super) type End = (usize, Point, i64);
+
+/// The open ends of the lines and arcs, two per element in order; a circle has none.
+pub(super) fn open_ends(elements: &[Element]) -> Vec<End> {
+    elements
+        .iter()
+        .enumerate()
+        .filter_map(|(at, e)| e.ends().map(|ends| ends.map(|(p, k)| (at, p, k))))
+        .flatten()
+        .collect()
+}
+
+/// The other ends that lie on end `i` of `ends`, within [`TOLERANCE_M`].
+pub(super) fn meeting_ends(ends: &[End], i: usize) -> Vec<&End> {
+    let Some(&(_, p, _)) = ends.get(i) else {
+        return Vec::new();
+    };
+    ends.iter()
+        .enumerate()
+        .filter(|(j, other)| *j != i && other.1.distance_to(p) <= TOLERANCE_M)
+        .map(|(_, other)| other)
+        .collect()
+}
+
+/// The root of `e`'s set.
+pub(super) fn find(parent: &mut [usize], mut e: usize) -> usize {
     while let Some(&p) = parent.get(e) {
         if p == e {
             break;
@@ -146,7 +169,8 @@ fn find(parent: &mut [usize], mut e: usize) -> usize {
     e
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
+/// Join the sets of `a` and `b`.
+pub(super) fn union(parent: &mut [usize], a: usize, b: usize) {
     let (ra, rb) = (find(parent, a), find(parent, b));
     if let Some(slot) = parent.get_mut(ra) {
         *slot = rb;

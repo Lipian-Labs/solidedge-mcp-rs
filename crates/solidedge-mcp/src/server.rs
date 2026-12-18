@@ -112,7 +112,7 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 11] = [
+pub const MODELING_TOOLS: [&str; 12] = [
     "se_part_new",
     "se_sketch",
     "se_extrude",
@@ -120,6 +120,7 @@ pub const MODELING_TOOLS: [&str; 11] = [
     "se_cut_extrude",
     "se_cut_revolve",
     "se_hole",
+    "se_sweep",
     "se_view",
     "se_variable_set",
     "se_feature_suppress",
@@ -1569,6 +1570,49 @@ impl SolidEdgeServer {
             .run_live(move |b| {
                 let done = b.hole(&spec)?;
                 Ok(live::holes::hole_text(&spec, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Sweep one closed section along an open path, for wire and bar shapes: `section` is a
+    /// sketch se_sketch ended with exactly one closed loop, and `path` gives a base reference
+    /// `plane` (1 to 3) and `elements`, lines and arcs as for se_sketch (no circles), in
+    /// `units`, forming one open chain in that plane. The tool draws the path itself and ties
+    /// its ends. The section must be square to the path where the path starts or ends, so
+    /// that end must run along an axis of the path's plane, and the section should be drawn
+    /// around the point where the path starts: for a path on plane 1 along x the section is
+    /// on plane 2, along y on plane 3; on plane 2 along x on plane 3, along y on plane 1; on
+    /// plane 3 along x on plane 2, along y on plane 1. A corner that is not tangent is
+    /// allowed and mitred. Makes the part's first body or is united with the body there.
+    /// Reports the feature's name, the path's length, the corners, the body volume before
+    /// and after and the gain, and the shells. A sweep that makes no body is deleted again
+    /// and is an error result. The path is not driven by named dimensions yet. `dry_run:
+    /// true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Sweep a sketch along a path in a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_sweep(
+        &self,
+        Parameters(args): Parameters<live::sweep::SweepArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let sections = self.backend.section_sketches();
+        let spec = match live::sweep::prepare_sweep(&args, &registered, &sections) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::sweep::sweep_dry_run(&spec), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.sweep(&spec)?;
+                Ok(live::sweep::sweep_text(&spec, &done))
             })
             .await;
         live_result(answer)

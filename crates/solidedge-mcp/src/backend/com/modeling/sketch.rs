@@ -14,7 +14,7 @@ use crate::backend::modeling::{Element, MAX_SKETCHES, SketchDone, SketchSpec};
 
 /// The collections of a profile, taken when first needed.
 #[derive(Default)]
-struct Collections {
+pub(super) struct Collections {
     lines: Option<Handle>,
     arcs: Option<Handle>,
     circles: Option<Handle>,
@@ -34,6 +34,85 @@ impl Collections {
         *slot = Some(h);
         Ok(h)
     }
+
+    /// Draw `element` in `profile`: the new line, arc or circle.
+    pub(super) fn draw<A: Automation>(
+        &mut self,
+        reader: &mut Reader<'_, A>,
+        profile: Handle,
+        element: &Element,
+    ) -> Result<Handle, BackendError> {
+        let (slot, collection, member, numbers) = match *element {
+            Element::Line { start, end } => {
+                (&mut self.lines, "Lines2d", "AddBy2Points", vec![start.x, start.y, end.x, end.y])
+            }
+            Element::Arc { centre, start, end } => (
+                &mut self.arcs,
+                "Arcs2d",
+                "AddByCenterStartEnd",
+                vec![centre.x, centre.y, start.x, start.y, end.x, end.y],
+            ),
+            Element::Circle { centre, radius } => (
+                &mut self.circles,
+                "Circles2d",
+                "AddByCenterRadius",
+                vec![centre.x, centre.y, radius],
+            ),
+        };
+        let target = Collections::get(slot, reader, profile, collection)?;
+        let args: Vec<Value> = numbers.into_iter().map(Value::Float).collect();
+        call_object(reader, target, member, &args, &format!("{collection}.{member}"))
+    }
+
+    /// Release the collections taken.
+    pub(super) fn release<A: Automation>(self, reader: &mut Reader<'_, A>) {
+        for h in [self.lines, self.arcs, self.circles].into_iter().flatten() {
+            reader.release(h);
+        }
+    }
+}
+
+/// A new profile on a base reference plane, with what was opened to make it.
+pub(super) struct Opened {
+    /// `PartDocument.RefPlanes`; the caller releases it.
+    pub(super) planes: Handle,
+    /// How many reference planes the document has.
+    pub(super) available: i64,
+    /// The plane's name.
+    pub(super) plane_name: Option<String>,
+    /// The new profile set.
+    pub(super) set: Handle,
+    /// Its profile, on the plane.
+    pub(super) profile: Handle,
+}
+
+/// Add a profile set to `doc` with one profile on base reference plane `plane` (1-based).
+pub(super) fn open_profile<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    doc: Handle,
+    plane: u8,
+) -> Result<Opened, BackendError> {
+    let planes = get_object(reader, doc, "RefPlanes", "PartDocument.RefPlanes")?;
+    let available = integer(
+        &reader.act(Act::Get, planes.into(), "Count", &[], "RefPlanes.Count")?,
+        "RefPlanes.Count",
+    )?;
+    let index = i64::from(plane);
+    if index > available {
+        return Err(BackendError::NotFound {
+            what: format!("reference plane {index} (the document has {available})"),
+        });
+    }
+    let on = call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?;
+    let plane_name = reader.string(on.into(), "Name", "RefPlane.Name")?;
+    let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
+    let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
+    reader.release(sets);
+    let profiles = get_object(reader, set, "Profiles", "ProfileSet.Profiles")?;
+    let profile = call_object(reader, profiles, "Add", &[Value::Object(on)], "Profiles.Add")?;
+    reader.release(profiles);
+    reader.release(on);
+    Ok(Opened { planes, available, plane_name, set, profile })
 }
 
 /// Create the sketch `spec` describes in its registered document.
@@ -48,75 +127,14 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
             cause: format!("this session already holds {MAX_SKETCHES} sketches"),
         });
     }
-    let planes = get_object(reader, doc, "RefPlanes", "PartDocument.RefPlanes")?;
-    let available = integer(
-        &reader.act(Act::Get, planes.into(), "Count", &[], "RefPlanes.Count")?,
-        "RefPlanes.Count",
-    )?;
+    let Opened { planes, available, plane_name, set, profile } =
+        open_profile(reader, doc, spec.plane)?;
     let index = i64::from(spec.plane);
-    if index > available {
-        return Err(BackendError::NotFound {
-            what: format!("reference plane {index} (the document has {available})"),
-        });
-    }
-    let plane = call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?;
-    let plane_name = reader.string(plane.into(), "Name", "RefPlane.Name")?;
-    let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
-    let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
-    reader.release(sets);
-    let profiles = get_object(reader, set, "Profiles", "ProfileSet.Profiles")?;
-    let profile = call_object(reader, profiles, "Add", &[Value::Object(plane)], "Profiles.Add")?;
-    reader.release(profiles);
-    reader.release(plane);
 
     let mut c = Collections::default();
     let mut drawn = Vec::with_capacity(spec.elements.len());
     for element in &spec.elements {
-        let handle = match *element {
-            Element::Line { start, end } => {
-                let lines = Collections::get(&mut c.lines, reader, profile, "Lines2d")?;
-                call_object(
-                    reader,
-                    lines,
-                    "AddBy2Points",
-                    &[
-                        Value::Float(start.x),
-                        Value::Float(start.y),
-                        Value::Float(end.x),
-                        Value::Float(end.y),
-                    ],
-                    "Lines2d.AddBy2Points",
-                )?
-            }
-            Element::Arc { centre, start, end } => {
-                let arcs = Collections::get(&mut c.arcs, reader, profile, "Arcs2d")?;
-                call_object(
-                    reader,
-                    arcs,
-                    "AddByCenterStartEnd",
-                    &[
-                        Value::Float(centre.x),
-                        Value::Float(centre.y),
-                        Value::Float(start.x),
-                        Value::Float(start.y),
-                        Value::Float(end.x),
-                        Value::Float(end.y),
-                    ],
-                    "Arcs2d.AddByCenterStartEnd",
-                )?
-            }
-            Element::Circle { centre, radius } => {
-                let circles = Collections::get(&mut c.circles, reader, profile, "Circles2d")?;
-                call_object(
-                    reader,
-                    circles,
-                    "AddByCenterRadius",
-                    &[Value::Float(centre.x), Value::Float(centre.y), Value::Float(radius)],
-                    "Circles2d.AddByCenterRadius",
-                )?
-            }
-        };
-        drawn.push(handle);
+        drawn.push(c.draw(reader, profile, element)?);
     }
     let axis_line = match spec.axis {
         Some((a, b)) => {
@@ -175,7 +193,9 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
         if let Some(h) = axis {
             reader.keep(h);
         }
-        Some(registry.add_sketch(spec.document, profile, axis))
+        let id = registry.add_sketch(spec.document, profile, axis);
+        registry.note_section(id, spec.plane, spec.loops);
+        Some(id)
     } else {
         None
     };

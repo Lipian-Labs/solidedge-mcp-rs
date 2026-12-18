@@ -6,6 +6,7 @@ use se_com::automation::{AutomationError, Handle};
 
 use crate::backend::BackendError;
 use crate::backend::com::Automation;
+use crate::backend::modeling::sweep::SectionSketch;
 use crate::backend::modeling::{DocId, Registered, SketchId};
 
 /// One registered sketch.
@@ -26,6 +27,8 @@ pub(in crate::backend::com) struct Registry {
     sketches: Vec<SketchEntry>,
     /// How many drafts `se_drawing` added; no handle of them is kept.
     drafts: usize,
+    /// The plane and loops of each registered sketch, for `se_sweep`'s section check.
+    sections: Vec<SectionSketch>,
 }
 
 impl Registry {
@@ -35,6 +38,16 @@ impl Registry {
             documents: self.docs.iter().map(|(id, _)| *id).collect(),
             sketches: self.sketches.iter().map(|s| (s.id, s.doc, s.axis.is_some())).collect(),
         }
+    }
+
+    /// The plane and loops of each registered sketch.
+    pub(in crate::backend::com) fn sections(&self) -> Vec<SectionSketch> {
+        self.sections.clone()
+    }
+
+    /// Record the plane and loops of sketch `id`, registered just before.
+    pub(super) fn note_section(&mut self, id: SketchId, plane: u8, loops: usize) {
+        self.sections.push(SectionSketch { id, plane, loops });
     }
 
     /// How many documents it holds.
@@ -130,5 +143,6 @@ pub(in crate::backend::com) fn forget_all<A: Automation>(
     }
     registry.docs.clear();
     registry.sketches.clear();
+    registry.sections.clear();
     registry.drafts = 0;
 }

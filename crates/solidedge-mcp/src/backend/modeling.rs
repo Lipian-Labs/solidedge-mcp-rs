@@ -476,6 +476,7 @@ mod cutout;
 mod geometry;
 pub mod hole;
 pub mod suppress;
+pub mod sweep;
 
 #[cfg(test)]
 mod tests;
