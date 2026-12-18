@@ -17,7 +17,7 @@ use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Value, json};
 use solidedge_mcp::backend::constraints::{ConstraintReport, DIM_DRIVING, DimensionDone};
-use solidedge_mcp::backend::modeling::{FEATURE_ADDED, FEATURE_MAY_BE_ADDED, VolumeAccuracy};
+use solidedge_mcp::backend::modeling::{FEATURE_ADDED, FEATURE_MAY_BE_ADDED};
 use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,

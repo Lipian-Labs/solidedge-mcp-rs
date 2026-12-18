@@ -31,7 +31,9 @@ use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::constraints::DIM_DRIVING;
-use solidedge_mcp::backend::generic::{CallKind, CallPlan, GenericTarget, GenericValue, ObjectType};
+use solidedge_mcp::backend::generic::{
+    CallKind, CallPlan, GenericTarget, GenericValue, ObjectType,
+};
 use solidedge_mcp::backend::modeling::{VolumeAccuracy, angle, length};
 use solidedge_mcp::backend::{
     Backend, BackendError, CloseSpec, ComBackend, CutRevolveSpec, DocId, Element, ErrorKind,
