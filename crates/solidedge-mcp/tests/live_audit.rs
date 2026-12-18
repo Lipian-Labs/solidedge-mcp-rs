@@ -223,6 +223,7 @@ async fn read_tools_write_nothing() {
         ("se_api_search", json!({"query": "widget"})),
         ("se_release", json!({"all": true})),
         ("se_items", json!({"target": "application"})),
+        ("se_data_files", json!({"check": "materials"})),
     ] {
         let _ = call_tool(&client, tool, args).await;
     }

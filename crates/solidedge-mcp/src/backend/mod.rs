@@ -28,6 +28,7 @@ use std::time::Duration;
 pub use com::ComBackend;
 
 pub mod constraints;
+pub mod data_files;
 mod document_ref;
 pub mod drawing;
 pub mod drives;
@@ -878,6 +879,23 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// Any [`BackendError`] that concerns the connection.
     fn generic_release(&self, _request: &ReleaseRequest) -> Result<ReleaseOutcome, BackendError> {
         Err(BackendError::Unsupported { what: "releasing kept handles".to_owned() })
+    }
+
+    /// `se_data_files`: the configured locations of `request` (`GetGlobalParameter`, only the
+    /// constants of [`data_files::LOCATIONS`]) and, when asked, the material libraries with
+    /// their materials and densities, read through the material table. Reads only; a refusal of
+    /// one read is in the answer, not an error. The default answers that this backend cannot
+    /// read them.
+    ///
+    /// # Errors
+    ///
+    /// Any [`BackendError`] that concerns the whole connection; [`ErrorKind::NotRunning`] when
+    /// Solid Edge is not running.
+    fn data_files(
+        &self,
+        _request: &data_files::DataFilesRequest,
+    ) -> Result<data_files::DataFilesRead, BackendError> {
+        Err(BackendError::Unsupported { what: "reading the data file settings".to_owned() })
     }
 
     /// Whether Solid Edge asks its questions (`Application.DisplayAlerts`), read without

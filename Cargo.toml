@@ -19,6 +19,9 @@ publish = false
 ureq = { version = "3.1.2", default-features = false, features = ["native-tls"] }
 # The SHA-256 of the downloaded package (`solidedge-mcp update install`), MIT OR Apache-2.0.
 sha2 = "0.10.9"
+# Reads the hole database workbooks (`.xlsx`) for `se_data_files` (issue #103, decision 25), MIT.
+# Pure Rust and read-only; used in one file only (`backend/data_files/xlsx.rs`).
+calamine = "0.40"
 
 [workspace.lints.rust]
 # Denied, not forbidden, so `se-com` can opt its COM modules in (see its lib.rs). `se-index` and
