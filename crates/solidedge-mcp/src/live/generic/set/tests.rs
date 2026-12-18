@@ -81,12 +81,14 @@ fn a_value_that_did_not_take_is_an_error() {
     let text = answer_text(&asked(sent), &answer(zero.clone(), Some(zero)));
     assert_eq!(
         text,
-        Err("Gear.Ratio (library DemoLib) on object obj-1-1-1-1: not set. Solid Edge accepted the \
+        Err(
+            "Gear.Ratio (library DemoLib) on object obj-1-1-1-1: not set. Solid Edge accepted the \
              call but the property reads back as integer 0.\n\
              - before: integer 0\n\
              - sent: integer 99\n\
              - now: integer 0\n"
-            .to_owned())
+                .to_owned()
+        )
     );
 }
 

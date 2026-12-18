@@ -343,7 +343,7 @@ async fn the_deny_rule_refuses_the_application_and_the_denied_names() {
     let visible = json!({"target": "application", "member": "Visible", "value": false});
     assert_eq!(
         refused(visible).await,
-        "se_set never writes Visible of Application (library DemoLib): the application's \
+        "se_set never writes Visible of the application: the application's \
          settings (alerts, visibility, interactivity, screen updating and the rest) stay as the \
          user set them, in every mode. Nothing was sent."
     );

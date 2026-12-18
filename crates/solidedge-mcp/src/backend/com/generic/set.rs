@@ -23,8 +23,7 @@ use se_com::automation::{Target, Value};
 use super::super::{Automation, Reader, degrades, fatal};
 use super::sending::Sending;
 use super::{
-    Asked, Kept, Resolved, Stop, convert, identity, kept_handle, object_type, resolve, scalar,
-    send,
+    Asked, Kept, Resolved, Stop, convert, identity, kept_handle, object_type, resolve, scalar, send,
 };
 use crate::backend::BackendError;
 use crate::backend::generic::refusal::MemberRef;

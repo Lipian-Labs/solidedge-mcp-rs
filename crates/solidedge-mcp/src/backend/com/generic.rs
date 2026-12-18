@@ -244,10 +244,9 @@ fn session_answer<A: Automation>(
         }
         // `se_set` sends its one value as a property put.
         (CallKind::Set, Sending::Plain(args)) => match args.as_slice() {
-            [value] => reader
-                .auto
-                .put(target, member, value.clone())
-                .map(|()| (Value::Empty, Vec::new())),
+            [value] => {
+                reader.auto.put(target, member, value.clone()).map(|()| (Value::Empty, Vec::new()))
+            }
             _ => Err(AutomationError::TooManyArguments { given: args.len(), limit: 1 }),
         },
         // `Sending::new` gives by-reference arguments to calls only.

@@ -22,7 +22,8 @@ use super::args;
 use super::{Checker, MAX_TEXT_CHARS, value_text};
 use crate::backend::generic::set::took;
 use crate::backend::generic::{
-    GenericArg, GenericValue, Reading, Scalar, SetAnswer, SetOutcome, SetRequest,
+    GenericArg, GenericTarget, GenericValue, Reading, Scalar, SetAnswer, SetOutcome, SetRefusal,
+    SetRequest,
 };
 use crate::backend::{Backend, BackendError};
 use crate::live::{MAX_NAME_CHARS, safe_text};
@@ -159,6 +160,10 @@ pub fn answer(
     checker: &Checker,
     request: &SetRequest,
 ) -> Result<Result<String, String>, BackendError> {
+    if request.target == GenericTarget::Application {
+        let member = request.member.clone();
+        return Ok(Err(SetRefusal::ApplicationTarget { member }.to_string()));
+    }
     let outcome = backend.generic_set(request, &|object| checker.check_set(object))?;
     Ok(match outcome {
         SetOutcome::Done(answer) => answer_text(request, &answer),

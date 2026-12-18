@@ -50,7 +50,9 @@ pub mod signature;
 pub use arrays::InputArray;
 pub use byref::{CallPlan, OutputParam};
 pub use refusal::{GenericRefusal, HandlePlace, LiveReason};
-pub use set::{Reading, SetAnswer, SetCheck, SetDenial, SetOutcome, SetPlan, SetRefusal, SetRequest};
+pub use set::{
+    Reading, SetAnswer, SetCheck, SetDenial, SetOutcome, SetPlan, SetRefusal, SetRequest,
+};
 
 /// The most object handles the generic tools keep at once.
 pub const MAX_KEPT_HANDLES: usize = 64;

@@ -27,7 +27,9 @@ use se_index::db::MemberDetail;
 
 use super::refusal::MemberRef;
 use super::signature::{self, MAX_ALIAS_DEPTH, NamedKinds, ParamClass, SignatureCall, classify};
-use super::{CallKind, GenericArg, GenericRefusal, GenericTarget, GenericValue, ObjectType, Scalar};
+use super::{
+    CallKind, GenericArg, GenericRefusal, GenericTarget, GenericValue, ObjectType, Scalar,
+};
 
 /// Two numbers are the same value when they differ by at most this share of the larger one.
 pub const RELATIVE_TOLERANCE: f64 = 1e-9;
@@ -141,6 +143,12 @@ pub enum SetRefusal {
         /// What was given, in words.
         given: &'static str,
     },
+    /// The target is the application itself, refused before its type is read (so the rule does
+    /// not rest on the name its type information gives).
+    ApplicationTarget {
+        /// The property name as given.
+        member: String,
+    },
     /// The deny rule refuses the property in every mode.
     Denied {
         /// The property, by the name the index resolved.
@@ -162,6 +170,9 @@ impl fmt::Display for SetRefusal {
                 f,
                 "{at} is declared {type_text} and takes {expected}; {given} was given. {COERCES}"
             ),
+            Self::ApplicationTarget { member } => {
+                write!(f, "se_set never writes {member} of the application: {DENIED_APPLICATION}")
+            }
             Self::Denied { at, why } => {
                 let (member, object) = (&at.member, &at.object);
                 let reason = match why {
