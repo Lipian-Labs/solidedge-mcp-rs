@@ -173,8 +173,9 @@ fn holds(value: &Value, handle: Handle) -> bool {
 /// The kept handle an error names as gone (stale, or its object went away), when there is one.
 fn gone_handle(error: &AutomationError, resolved: Resolved, args: &[Value]) -> Option<Handle> {
     match error {
-        AutomationError::StaleHandle { handle } => Some(*handle)
-            .filter(|h| resolved.kept == Some(*h) || args.iter().any(|a| holds(a, *h))),
+        AutomationError::StaleHandle { handle } => {
+            Some(*handle).filter(|h| resolved.kept == Some(*h) || args.iter().any(|a| holds(a, *h)))
+        }
         AutomationError::ObjectGone { .. } => resolved.kept,
         _ => None,
     }

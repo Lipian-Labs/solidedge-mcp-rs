@@ -263,10 +263,8 @@ fn passed_as_is(
         ByRefElement::Object => matches!(value, Value::Object(_) | Value::Nothing),
         // Inside an array a variant cannot be an array itself; on its own it can.
         ByRefElement::Variant => {
-            let array = matches!(
-                value,
-                Value::Array(_) | Value::ObjectArray(_) | Value::TypedArray { .. }
-            );
+            let array =
+                matches!(value, Value::Array(_) | Value::ObjectArray(_) | Value::TypedArray { .. });
             !kind.array || !array
         }
         _ => false,

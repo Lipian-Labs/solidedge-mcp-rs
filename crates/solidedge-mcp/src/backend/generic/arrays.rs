@@ -15,7 +15,9 @@ use se_index::db::ParamInfo;
 
 use super::byref::{array_element, scalar_fits};
 use super::refusal::GenericRefusal;
-use super::signature::{MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref};
+use super::signature::{
+    MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall, declared, param_ref,
+};
 use super::{GenericArg, Scalar};
 
 /// An input array of plain values, sent as a typed array.

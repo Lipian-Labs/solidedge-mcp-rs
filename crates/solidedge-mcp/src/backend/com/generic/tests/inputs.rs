@@ -108,10 +108,8 @@ fn an_in_out_array_of_objects_starts_with_the_objects_given() {
 fn an_array_of_plain_values_the_plan_names_reaches_the_session_typed() {
     let (fake, mut kept) = two_kept();
     let element = ByRefElement::F64;
-    let planned = CallPlan {
-        typed_arrays: vec![InputArray { position: 0, element }],
-        ..CallPlan::default()
-    };
+    let planned =
+        CallPlan { typed_arrays: vec![InputArray { position: 0, element }], ..CallPlan::default() };
     let numbers = GenericArg::Array(vec![Scalar::Int(1), Scalar::Number(2.5)]);
     for args in [vec![numbers.clone()], vec![GenericArg::Array(Vec::new())]] {
         let outcome = item(&fake, &mut kept, (args, &planned));

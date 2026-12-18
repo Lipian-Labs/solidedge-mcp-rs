@@ -103,10 +103,7 @@ fn fitting_arguments_pass_and_the_plan_names_the_arrays_of_objects() {
     let entry = spin();
     let cases: [(Vec<GenericArg>, Vec<usize>); 3] = [
         (vec![objects(&[1, 2]), objects(&[3]), number(0.5), int(1)], vec![0, 1]),
-        (
-            vec![GenericArg::Array(Vec::new()), objects(&[3]), int(2), int(0), text("a")],
-            vec![0, 1],
-        ),
+        (vec![GenericArg::Array(Vec::new()), objects(&[3]), int(2), int(0), text("a")], vec![0, 1]),
         (
             vec![
                 objects(&[1]),
