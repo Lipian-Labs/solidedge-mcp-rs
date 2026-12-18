@@ -83,7 +83,8 @@ fn not_modelled(spec: &HoleSpec, place: &str, cleaned: &str) -> String {
         HoleKind::Simple
         | HoleKind::Counterbore { .. }
         | HoleKind::Countersink { .. }
-        | HoleKind::Counterdrill { .. } => "the thread".to_owned(),
+        | HoleKind::Counterdrill { .. }
+        | HoleKind::Tapered(_) => "the thread".to_owned(),
     };
     format!(
         "{thread} of the hole at {place} could not be modelled: Solid Edge made the hole with a \

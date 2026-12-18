@@ -7,8 +7,8 @@
 //! Measured on Solid Edge 2026 in a scratch part. Lengths are metres, hole angles degrees.
 //!
 //! - `PartDocument.HoleDataCollection` (property) and its `Add`: see `data`; a tapped hole's
-//!   thread: see `thread`; chamfers and the other options of the hole data: see `options`;
-//!   tolerances and a fit class's read-back: see `tolerance`.
+//!   thread: see `thread`; a tapered hole's taper: see `taper`; chamfers and the other options
+//!   of the hole data: see `options`; tolerances and a fit class's read-back: see `tolerance`.
 //! - `PartDocument.ProfileSets.Add()` -> `ProfileSet.Profiles.Add(plane)` as for a sketch,
 //!   then `Profile.Holes2d` (property) -> `Holes2d.Add(x, y)` (method, the centre) and
 //!   `Profile.End(1)`, which answers 0 for a valid profile. One centre per profile: with
@@ -406,5 +406,6 @@ mod data;
 mod errors;
 mod locate;
 mod options;
+mod taper;
 mod thread;
 mod tolerance;

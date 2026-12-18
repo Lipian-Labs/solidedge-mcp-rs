@@ -10,6 +10,7 @@ use crate::backend::modeling::{DocId, VolumeAccuracy};
 
 mod next;
 mod options;
+mod tapered;
 mod tapped;
 mod tolerances;
 
@@ -30,6 +31,8 @@ pub(super) fn args() -> HoleArgs {
         at: vec![centre(10.0, 5.0)],
         kind: None,
         diameter: Some(6.0),
+        taper: None,
+        diameter_at: None,
         counterbore_diameter: None,
         counterbore_depth: None,
         countersink_diameter: None,

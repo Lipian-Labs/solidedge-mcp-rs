@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_hole`, from `backend/com/modeling/hole.rs` and its `data`, `options`,
-//! `tolerance`, `thread` and `locate` modules (the members named in their `what` labels and
-//! calls) and the arguments of `live/holes.rs` (`HoleArgs`).
+//! `tolerance`, `thread`, `taper` and `locate` modules (the members named in their `what`
+//! labels and calls) and the arguments of `live/holes.rs` (`HoleArgs`).
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
@@ -21,6 +21,11 @@
 //! hole's diameter, whose two limits are read back. A depth takes no fit class. The class
 //! members of the counterbore and countersink diameters were not measured and the
 //! `ThreadTaperDepth` group is not offered, so both stay unlisted.
+//!
+//! A tapered hole is a regular hole with the treatment 38: `taper` drives `TaperMethod` and
+//! `Taper`, and `diameter_at` drives `TaperDimType`. `TaperRValue` and `TaperLValue` give the
+//! same taper as a ratio, so they are not applicable. The members of a tapered thread (pipe
+//! and tapered threads) are not offered and stay unlisted.
 
 use super::Mark::{NotApplicable, Offered, Used};
 use super::{BOOKKEEPING, COLLECTION, ToolManifest, TypeManifest};
@@ -46,6 +51,8 @@ const TREE_EDIT: &str = "a feature tree edit; not a hole option";
 const EDITING: &str = "for editing a made hole; the tool places new ones";
 /// The reason given for the hole data members that only read what a setter put.
 const READ_SIDE: &str = "the read side of a setter";
+/// The reason given for the two values of a taper given as R over L.
+const TAPER_AS_RATIO: &str = "the same taper as a ratio, which `taper` gives";
 /// The reason given for the fit class members of a depth.
 const FIT_FOR_DIAMETER: &str = "a fit class is for a diameter";
 /// The reason given for the members a centre has as any 2D element does.
@@ -89,6 +96,11 @@ const HOLE_DATA: TypeManifest = TypeManifest {
         ("Fit", Used),
         ("SubType", Used),
         ("TreatmentType", Used),
+        ("TaperMethod", Offered("taper")),
+        ("Taper", Offered("taper")),
+        ("TaperDimType", Offered("diameter_at")),
+        ("TaperLValue", NotApplicable(TAPER_AS_RATIO)),
+        ("TaperRValue", NotApplicable(TAPER_AS_RATIO)),
         ("ThreadDataByDescription", Offered("size")),
         ("ThreadDiameterOption", Offered("cut_diameter")),
         ("SetPhysicalThreadClearance", Offered("thread_clearance")),

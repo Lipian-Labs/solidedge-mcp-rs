@@ -25,6 +25,7 @@ mod cutout;
 pub(in crate::backend::com) mod fake;
 mod hole;
 mod hole_options;
+mod hole_taper;
 mod hole_tolerances;
 mod part;
 mod registry;

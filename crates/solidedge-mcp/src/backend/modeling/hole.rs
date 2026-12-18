@@ -17,7 +17,8 @@
 //! thread's minor diameter ([`HoleShape::cut_at`]). A modelled thread
 //! ([`HoleShape::models_thread`]) removes more than that cylinder.
 //!
-//! A counterdrilled hole is in [`counterdrill`]. What a hole takes beside its kind and extent
+//! A counterdrilled hole is in [`counterdrill`] and a tapered one, a regular hole with a taper
+//! treatment whose wall leans, in [`taper`]. What a hole takes beside its kind and extent
 //! (chamfers, what a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut
 //! at, a modelled thread's clearance) is in [`options`], and the tolerances on its sizes in
 //! [`tolerance`].
@@ -30,6 +31,7 @@ use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
 pub use self::counterdrill::COUNTERDRILL_ANGLE_DEFAULT_DEG;
 pub use self::done::{HoleDone, HoleMade, Located, falls_short};
 pub use self::options::{Chamfer, ChamferAt, CutDiameter, DepthTo, HoleOptions};
+pub use self::taper::{DiameterAt, Taper, TaperBy};
 pub use self::thread::{Thread, ThreadDepth, ThreadRead};
 pub use self::tolerance::{
     ClassName, Deviations, Fit, FitRead, Tolerance, ToleranceGroup, ToleranceOf, Tolerances,
@@ -37,8 +39,8 @@ pub use self::tolerance::{
 
 /// The most centres one call takes.
 pub const MAX_HOLES: usize = 16;
-/// The hole type number `HoleDataCollection.Add` gets for a simple hole, and for a tapped
-/// one (a regular hole with a thread treatment).
+/// The hole type number `HoleDataCollection.Add` gets for a simple hole, and for a tapped or
+/// tapered one (a regular hole with a thread or taper treatment).
 pub const HOLE_TYPE_SIMPLE: i64 = 33;
 /// The hole type number of a counterbored hole.
 pub const HOLE_TYPE_COUNTERBORE: i64 = 34;
@@ -91,6 +93,8 @@ pub enum HoleKind {
         /// The cone's full angle, in degrees.
         angle_deg: f64,
     },
+    /// A cone frustum: the wall leans by the taper.
+    Tapered(Taper),
 }
 
 impl HoleKind {
@@ -98,14 +102,14 @@ impl HoleKind {
     #[must_use]
     pub fn type_number(&self) -> i64 {
         match self {
-            Self::Simple | Self::Tapped(_) => HOLE_TYPE_SIMPLE,
+            Self::Simple | Self::Tapped(_) | Self::Tapered(_) => HOLE_TYPE_SIMPLE,
             Self::Counterbore { .. } => HOLE_TYPE_COUNTERBORE,
             Self::Countersink { .. } => HOLE_TYPE_COUNTERSINK,
             Self::Counterdrill { .. } => HOLE_TYPE_COUNTERDRILL,
         }
     }
 
-    /// `simple`, `counterbore`, `countersink`, `counterdrill` or `tapped`.
+    /// `simple`, `counterbore`, `countersink`, `counterdrill`, `tapped` or `tapered`.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -114,6 +118,7 @@ impl HoleKind {
             Self::Countersink { .. } => "countersink",
             Self::Tapped(_) => "tapped",
             Self::Counterdrill { .. } => "counterdrill",
+            Self::Tapered(_) => "tapered",
         }
     }
 }
@@ -187,7 +192,7 @@ impl HoleShape {
     }
 
     /// The largest diameter of the hole: the counterbore's, countersink's or counterdrill's,
-    /// or its own (0 for a tapped hole until its thread is read).
+    /// a tapered hole's wide end, or its own (0 for a tapped hole until its thread is read).
     #[must_use]
     pub fn widest(&self) -> f64 {
         match self.kind {
@@ -195,6 +200,9 @@ impl HoleShape {
             HoleKind::Counterbore { diameter, .. }
             | HoleKind::Countersink { diameter, .. }
             | HoleKind::Counterdrill { diameter, .. } => diameter.max(self.diameter),
+            HoleKind::Tapered(taper) => {
+                self.taper_other_end(taper).map_or(self.diameter, |end| end.max(self.diameter))
+            }
         }
     }
 
@@ -234,6 +242,7 @@ impl HoleShape {
             HoleKind::Counterdrill { diameter, depth, angle_deg } => {
                 self.check_counterdrill((diameter, depth, angle_deg), finite, units)
             }
+            HoleKind::Tapered(taper) => self.check_taper(taper, units),
         }
     }
 
@@ -265,7 +274,7 @@ impl HoleShape {
     fn head_volume(&self) -> f64 {
         let r = self.diameter / 2.0;
         match self.kind {
-            HoleKind::Simple | HoleKind::Tapped(_) => 0.0,
+            HoleKind::Simple | HoleKind::Tapped(_) | HoleKind::Tapered(_) => 0.0,
             HoleKind::Counterbore { diameter, depth } => {
                 let wide = diameter / 2.0;
                 PI * (wide * wide - r * r) * depth
@@ -289,9 +298,12 @@ impl HoleShape {
     /// The volume a hole of this shape removes from solid material when its cylinder is
     /// `length` long from the plane, in cubic metres: the cylinder, plus the counterbore's
     /// ring, the countersink's cone frustum or the counterdrill's ring and cone, plus a V
-    /// bottom's cone.
+    /// bottom's cone. A tapered hole removes its cone frustum in place of the cylinder.
     #[must_use]
     pub fn volume_over(&self, length: f64) -> f64 {
+        if let HoleKind::Tapered(taper) = self.kind {
+            return taper.volume(self.diameter, length) + self.bottom_volume();
+        }
         let r = self.diameter / 2.0;
         PI * r * r * length + self.head_volume() + self.bottom_volume()
     }
@@ -455,6 +467,7 @@ impl HoleSpec {
 pub mod counterdrill;
 mod done;
 pub mod options;
+pub mod taper;
 #[cfg(test)]
 mod tests;
 pub mod thread;

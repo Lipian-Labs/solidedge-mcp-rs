@@ -106,7 +106,7 @@ async fn bad_tapped_arguments_are_refused_with_nothing_sent() {
             json!({"through_all": true, "counterbore_diameter": 10, "counterbore_depth": 3}),
             "A tapped hole cannot also be counterbored or countersunk yet",
         ),
-        (json!({"through_all": true, "kind": "drilled"}), "or \"tapped\""),
+        (json!({"through_all": true, "kind": "drilled"}), "\"tapped\" or \"tapered\""),
         (
             json!({"through_all": true, "kind": "simple", "physical_thread": true}),
             "`physical_thread` given for a simple hole, which does not take it",
