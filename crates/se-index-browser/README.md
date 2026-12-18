@@ -4,7 +4,13 @@ A development-only desktop window for looking at the Solid Edge API index the MC
 
 ## Run it
 
-From this folder:
+From anywhere in the repository:
+
+```powershell
+cargo xtask browser --index <file>
+```
+
+Or from this folder:
 
 ```powershell
 cargo run -- --index <file>
