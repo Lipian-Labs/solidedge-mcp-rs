@@ -326,7 +326,7 @@ async fn the_mode_decides_which_methods_se_call_runs() {
         refused(Mode::Full, "se_call", save).await,
         "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, save, close, export \
              or print documents, end Solid Edge, change application settings, or run macros \
-             or commands."
+             or commands. Use se_open, se_save and se_close for documents."
     );
     let backend = Arc::new(StandIn::default());
     let client = connect("full", Mode::Full, Arc::clone(&backend), true).await;

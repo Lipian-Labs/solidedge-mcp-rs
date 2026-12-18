@@ -285,7 +285,7 @@ fn not_allowed(member: &str, mode: Mode, rule: Rule) -> String {
         Rule::DenyList => format!(
             "se_call never runs {member}, and no mode allows it ({} mode now). It does not open, save, close, export \
              or print documents, end Solid Edge, change application settings, or run macros \
-             or commands.",
+             or commands. Use se_open, se_save and se_close for documents.",
             mode.as_str()
         ),
     }
