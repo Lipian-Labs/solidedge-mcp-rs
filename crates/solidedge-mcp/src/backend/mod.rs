@@ -32,6 +32,7 @@ mod document_ref;
 pub mod drawing;
 pub mod drives;
 pub mod features;
+pub mod file_path;
 pub mod formula;
 pub mod generic;
 pub mod links;
