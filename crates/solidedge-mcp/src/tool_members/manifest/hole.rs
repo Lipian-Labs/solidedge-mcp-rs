@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_hole`, from `backend/com/modeling/hole.rs` and its `data`, `options`,
-//! `thread` and `locate` modules (the members named in their `what` labels and calls) and the
-//! arguments of `live/holes.rs` (`HoleArgs`).
+//! `tolerance`, `thread` and `locate` modules (the members named in their `what` labels and
+//! calls) and the arguments of `live/holes.rs` (`HoleArgs`).
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
@@ -15,6 +15,12 @@
 //! made feature and the centre offer as any feature or 2D element does (topology, display,
 //! suppression, the feature tree, editing). The real options the tool does not offer yet stay
 //! unlisted, so they count as missing.
+//!
+//! The hole data has a group of eight tolerance members per size. `tolerances` drives the
+//! applied, type and two unit tolerance members of six groups, and the class names of the
+//! hole's diameter, whose two limits are read back. A depth takes no fit class. The class
+//! members of the counterbore and countersink diameters were not measured and the
+//! `ThreadTaperDepth` group is not offered, so both stay unlisted.
 
 use super::Mark::{NotApplicable, Offered, Used};
 use super::{BOOKKEEPING, COLLECTION, ToolManifest, TypeManifest};
@@ -40,6 +46,8 @@ const TREE_EDIT: &str = "a feature tree edit; not a hole option";
 const EDITING: &str = "for editing a made hole; the tool places new ones";
 /// The reason given for the hole data members that only read what a setter put.
 const READ_SIDE: &str = "the read side of a setter";
+/// The reason given for the fit class members of a depth.
+const FIT_FOR_DIAMETER: &str = "a fit class is for a diameter";
 /// The reason given for the members a centre has as any 2D element does.
 const ELEMENT_2D: &str =
     "a generic 2D element member; the tool places the centre once and locates it by dimensions";
@@ -91,6 +99,46 @@ const HOLE_DATA: TypeManifest = TypeManifest {
         ("ThreadNominalDiameter", Used),
         ("ThreadTapDrillDiameter", Used),
         ("ThreadMinorDiameter", Used),
+        ("IsHoleDiameterToleranceApplied", Offered("tolerances")),
+        ("HoleDiameterToleranceType", Offered("tolerances")),
+        ("HoleDiameterUnitToleranceUpper", Offered("tolerances")),
+        ("HoleDiameterUnitToleranceLower", Offered("tolerances")),
+        ("IsHoleDepthToleranceApplied", Offered("tolerances")),
+        ("HoleDepthToleranceType", Offered("tolerances")),
+        ("HoleDepthUnitToleranceUpper", Offered("tolerances")),
+        ("HoleDepthUnitToleranceLower", Offered("tolerances")),
+        ("IsCounterBoreDiameterToleranceApplied", Offered("tolerances")),
+        ("CounterBoreDiameterToleranceType", Offered("tolerances")),
+        ("CounterBoreDiameterUnitToleranceUpper", Offered("tolerances")),
+        ("CounterBoreDiameterUnitToleranceLower", Offered("tolerances")),
+        ("IsCounterBoreDepthToleranceApplied", Offered("tolerances")),
+        ("CounterBoreDepthToleranceType", Offered("tolerances")),
+        ("CounterBoreDepthUnitToleranceUpper", Offered("tolerances")),
+        ("CounterBoreDepthUnitToleranceLower", Offered("tolerances")),
+        ("IsCounterSinkDiameterToleranceApplied", Offered("tolerances")),
+        ("CounterSinkDiameterToleranceType", Offered("tolerances")),
+        ("CounterSinkDiameterUnitToleranceUpper", Offered("tolerances")),
+        ("CounterSinkDiameterUnitToleranceLower", Offered("tolerances")),
+        ("IsHeadClearanceToleranceApplied", Offered("tolerances")),
+        ("HeadClearanceToleranceType", Offered("tolerances")),
+        ("HeadClearanceUnitToleranceUpper", Offered("tolerances")),
+        ("HeadClearanceUnitToleranceLower", Offered("tolerances")),
+        ("HoleDiameterToleranceHoleClassName", Offered("tolerances")),
+        ("HoleDiameterToleranceShaftClassName", Offered("tolerances")),
+        ("HoleDiameterToleranceHoleClassUpper", Used),
+        ("HoleDiameterToleranceHoleClassLower", Used),
+        ("HoleDepthToleranceHoleClassName", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HoleDepthToleranceHoleClassUpper", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HoleDepthToleranceHoleClassLower", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HoleDepthToleranceShaftClassName", NotApplicable(FIT_FOR_DIAMETER)),
+        ("CounterBoreDepthToleranceHoleClassName", NotApplicable(FIT_FOR_DIAMETER)),
+        ("CounterBoreDepthToleranceHoleClassUpper", NotApplicable(FIT_FOR_DIAMETER)),
+        ("CounterBoreDepthToleranceHoleClassLower", NotApplicable(FIT_FOR_DIAMETER)),
+        ("CounterBoreDepthToleranceShaftClassName", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HeadClearanceToleranceHoleClassName", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HeadClearanceToleranceHoleClassUpper", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HeadClearanceToleranceHoleClassLower", NotApplicable(FIT_FOR_DIAMETER)),
+        ("HeadClearanceToleranceShaftClassName", NotApplicable(FIT_FOR_DIAMETER)),
         ("Delete", Used),
         ("Application", NotApplicable(BOOKKEEPING)),
         ("Parent", NotApplicable(BOOKKEEPING)),

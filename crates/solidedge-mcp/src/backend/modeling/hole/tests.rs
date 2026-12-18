@@ -9,6 +9,7 @@ use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::VolumeAccuracy;
 
 mod options;
+mod tolerance;
 
 /// Millimetres as metres.
 fn mm(value: f64) -> f64 {
@@ -248,6 +249,7 @@ fn made(volume_after: Option<f64>) -> HoleMade {
         depth: None,
         volume_after,
         thread: None,
+        fit: None,
     }
 }
 

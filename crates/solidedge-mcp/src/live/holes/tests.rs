@@ -11,6 +11,7 @@ use crate::backend::modeling::{DocId, VolumeAccuracy};
 mod next;
 mod options;
 mod tapped;
+mod tolerances;
 
 pub(super) fn reg() -> Registered {
     Registered { documents: vec![DocId(1)], ..Registered::default() }
@@ -48,6 +49,7 @@ pub(super) fn args() -> HoleArgs {
         start_chamfer: None,
         end_chamfer: None,
         neck_chamfer: None,
+        tolerances: None,
         side: None,
         dry_run: None,
     }
@@ -85,6 +87,7 @@ fn made(x: Located, y: Located, volume_after: f64) -> HoleMade {
         depth: None,
         volume_after: Some(volume_after),
         thread: None,
+        fit: None,
     }
 }
 

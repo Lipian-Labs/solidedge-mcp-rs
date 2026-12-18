@@ -7,7 +7,8 @@
 //! Measured on Solid Edge 2026 in a scratch part. Lengths are metres, hole angles degrees.
 //!
 //! - `PartDocument.HoleDataCollection` (property) and its `Add`: see `data`; a tapped hole's
-//!   thread: see `thread`; chamfers and the other options of the hole data: see `options`.
+//!   thread: see `thread`; chamfers and the other options of the hole data: see `options`;
+//!   tolerances and a fit class's read-back: see `tolerance`.
 //! - `PartDocument.ProfileSets.Add()` -> `ProfileSet.Profiles.Add(plane)` as for a sketch,
 //!   then `Profile.Holes2d` (property) -> `Holes2d.Add(x, y)` (method, the centre) and
 //!   `Profile.End(1)`, which answers 0 for a valid profile. One centre per profile: with
@@ -202,15 +203,15 @@ fn open_site<'a, A: Automation>(
     Ok(Site { spec, models, holes, datas, sets, planes, plane, available, plane_name })
 }
 
-/// One centre: its own hole data, checked (a tapped hole's thread read back), then its own
-/// profile set and feature. A refusal before the hole exists deletes the unfinished profile
-/// set again.
+/// One centre: its own hole data, checked (a tapped hole's thread and a fit class read
+/// back), then its own profile set and feature. A refusal before the hole exists deletes the
+/// unfinished profile set again.
 fn place<A: Automation>(
     reader: &mut Reader<'_, A>,
     site: &Site<'_>,
     centre: Point,
 ) -> Result<Placed, BackendError> {
-    let (data, thread) = hole_data(reader, site.datas, site.spec)?;
+    let (data, read) = hole_data(reader, site.datas, site.spec)?;
     let set = call_object(reader, site.sets, "Add", &[], "ProfileSets.Add")?;
     let mut placed = match on_profile(reader, site, (set, data, centre)) {
         Ok(placed) => placed,
@@ -219,7 +220,8 @@ fn place<A: Automation>(
     if let Placed::Made(made, ..) = &mut placed {
         // A hole whose thread was to be modelled and was not is never made (see `undone_why`).
         let physical = site.spec.shape.models_thread();
-        made.thread = thread.map(|read| ThreadRead { physical, ..read });
+        made.thread = read.thread.map(|thread| ThreadRead { physical, ..thread });
+        made.fit = read.fit;
     }
     reader.release(set);
     reader.release(data);
@@ -256,7 +258,9 @@ fn on_profile<A: Automation>(
     reader.release(profile);
     let after = body_facts(reader, site.models)?;
     let volume_after = after.volume.volume;
-    let made = HoleMade { centre, name, status, x, y, depth, volume_after, thread: None };
+    // What the hole data read back (a thread, a fit class's limits) is added by `place`.
+    let (thread, fit) = (None, None);
+    let made = HoleMade { centre, name, status, x, y, depth, volume_after, thread, fit };
     Ok(Placed::Made(Box::new(made), after.shells, after.volume.accuracy))
 }
 
@@ -403,3 +407,4 @@ mod errors;
 mod locate;
 mod options;
 mod thread;
+mod tolerance;

@@ -25,7 +25,7 @@ fn chamfer(setback: f64, angle: Option<f64>) -> Option<ChamferArg> {
 }
 
 /// A 6 mm counterdrilled hole 15 mm deep, 11 mm wide for 3 mm.
-fn counterdrilled() -> HoleArgs {
+pub(super) fn counterdrilled() -> HoleArgs {
     HoleArgs {
         kind: Some("counterdrill".into()),
         counterbore_diameter: Some(11.0),
@@ -41,7 +41,7 @@ fn pointed() -> HoleArgs {
 }
 
 /// A tapped 1/4-20 UNC hole 10 mm deep.
-fn tapped() -> HoleArgs {
+pub(super) fn tapped() -> HoleArgs {
     HoleArgs {
         kind: Some("tapped".into()),
         diameter: None,
@@ -64,7 +64,7 @@ fn thread_read(physical: bool) -> ThreadRead {
 }
 
 /// One hole that removed `removed` cubic metres, its thread read back as `thread`.
-fn removing(removed: f64, thread: Option<ThreadRead>) -> HoleDone {
+pub(super) fn removing(removed: f64, thread: Option<ThreadRead>) -> HoleDone {
     let mut placed = done(2.0e-5 - removed);
     placed.holes[0].thread = thread;
     placed

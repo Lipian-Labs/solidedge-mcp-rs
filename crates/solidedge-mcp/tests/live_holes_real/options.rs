@@ -21,7 +21,7 @@ use solidedge_mcp::backend::{
 use super::*;
 
 /// Cubic metres per cubic millimetre.
-const M3_PER_MM3: f64 = 1e-9;
+pub(super) const M3_PER_MM3: f64 = 1e-9;
 /// The hole database and the size of the tapped cases.
 const STANDARD: &str = "ANSI Metric";
 const SIZE: &str = "M6";
@@ -31,7 +31,7 @@ const SIZE: &str = "M6";
 type Case = (&'static str, (f64, f64), HoleShape, HoleOptions, f64);
 
 /// A 6 mm simple hole of `extent`.
-fn simple(extent: HoleExtent) -> HoleShape {
+pub(super) fn simple(extent: HoleExtent) -> HoleShape {
     HoleShape { diameter: metres(6.0), kind: HoleKind::Simple, extent }
 }
 
@@ -41,13 +41,13 @@ fn pointed() -> HoleExtent {
 }
 
 /// A 6 mm hole of `kind` 15 mm deep.
-fn headed(kind: HoleKind) -> HoleShape {
+pub(super) fn headed(kind: HoleKind) -> HoleShape {
     let extent = HoleExtent::Finite { depth: metres(15.0), bottom_angle_deg: None };
     HoleShape { diameter: metres(6.0), kind, extent }
 }
 
 /// A recess 11 mm wide and 5 mm deep.
-fn counterbore() -> HoleKind {
+pub(super) fn counterbore() -> HoleKind {
     HoleKind::Counterbore { diameter: metres(11.0), depth: metres(5.0) }
 }
 
@@ -70,7 +70,7 @@ fn chamfer(angle_deg: f64) -> Option<Chamfer> {
     Some(Chamfer { setback: metres(1.0), angle_deg })
 }
 
-fn none() -> HoleOptions {
+pub(super) fn none() -> HoleOptions {
     HoleOptions::default()
 }
 
@@ -124,21 +124,38 @@ fn check_modelled(label: &str, done: &HoleDone, expected: f64) {
     assert!((removed - expected).abs() <= MODELLED_TOLERANCE_M3, "{label}: removed {removed}");
 }
 
+/// A new part with the test block in it; `None`, with a line that says so, when Solid Edge
+/// is not running.
+pub(super) fn new_block(backend: &ComBackend) -> Option<DocId> {
+    let part = match backend.part_new() {
+        Ok(part) => part,
+        Err(e) if e.kind() == ErrorKind::NotRunning => {
+            println!("part_new: Solid Edge not running; nothing is created");
+            return None;
+        }
+        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    };
+    block(backend, part.id);
+    Some(part.id)
+}
+
+/// Close `doc` without saving, and check that no handle is left.
+pub(super) fn close_discarding(backend: &ComBackend, doc: DocId) {
+    let discard = CloseSpec { document: doc, discard: true };
+    let closed = timed("close (discard)", || backend.document_close(&discard));
+    let closed = closed.unwrap_or_else(|refusal| panic!("close (discard) was refused: {refusal}"));
+    assert!(closed.count_dropped(), "{closed:?}");
+    assert_eq!(backend.live_handles().unwrap(), Some(0));
+}
+
 /// Place every case in a new part with the test block, check what each removed, and close
 /// the part without saving.
 fn place_all(cases: &[Case]) {
     let _turn = crate::one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
-    let part = match backend.part_new() {
-        Ok(part) => part,
-        Err(e) if e.kind() == ErrorKind::NotRunning => {
-            println!("part_new: Solid Edge not running; nothing is created");
-            return;
-        }
-        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    let Some(doc) = new_block(&backend) else {
+        return;
     };
-    let doc = part.id;
-    block(&backend, doc);
     for (label, at, shape, options, removes) in cases {
         let mut spec = one_hole(doc, *at, shape);
         spec.options = *options;
@@ -152,11 +169,7 @@ fn place_all(cases: &[Case]) {
             check_hole(label, &done, removes * M3_PER_MM3);
         }
     }
-    let discard = CloseSpec { document: doc, discard: true };
-    let closed = timed("close (discard)", || backend.document_close(&discard));
-    let closed = closed.unwrap_or_else(|refusal| panic!("close (discard) was refused: {refusal}"));
-    assert!(closed.count_dropped(), "{closed:?}");
-    assert_eq!(backend.live_handles().unwrap(), Some(0));
+    close_discarding(&backend, doc);
 }
 
 #[test]

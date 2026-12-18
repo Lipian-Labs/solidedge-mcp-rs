@@ -21,8 +21,9 @@
 //! `CountersinkDiameter`, `CountersinkAngle`, `HeadClearance` and `BottomAngle` (properties),
 //! each only when it was asked for. Such hole data is never deleted.
 //!
-//! What `Add` cannot take (chamfers, what the depth is measured to) is put before the check:
-//! see `options`.
+//! What `Add` cannot take (chamfers, what the depth is measured to, tolerances) is put before
+//! the check: see `options` and `tolerance`. A fit class Solid Edge does not know is refused
+//! there and its hole data deleted again.
 //!
 //! A tapped hole is `Add(33, diameter)` too, then its thread is set and read back instead (see
 //! `thread`); its hole data is deleted again when the thread is refused.
@@ -33,11 +34,14 @@ use se_com::automation::{Handle, Target, Value};
 
 use super::options::put_options;
 use super::thread::tap;
+use super::tolerance::read_fit;
 use crate::backend::BackendError;
 use crate::backend::com::modeling::call_object;
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::modeling::hole::thread::TAPPED_ADD_DIAMETER_M;
-use crate::backend::modeling::hole::{HoleExtent, HoleKind, HoleShape, HoleSpec, ThreadRead};
+use crate::backend::modeling::hole::{
+    FitRead, HoleExtent, HoleKind, HoleShape, HoleSpec, ThreadRead,
+};
 
 /// How far a length read back may be from the one asked, in metres.
 const LENGTH_TOLERANCE_M: f64 = 1e-9;
@@ -47,14 +51,23 @@ const ANGLE_TOLERANCE_DEG: f64 = 1e-6;
 /// One number to read back: the member, what was asked, and the tolerance.
 type Asked = (&'static str, f64, f64);
 
+/// What new hole data read back beside its sizes.
+#[derive(Debug)]
+pub(super) struct DataRead {
+    /// A tapped hole's thread.
+    pub(super) thread: Option<ThreadRead>,
+    /// The limits of a fit class on the hole's diameter.
+    pub(super) fit: Option<FitRead>,
+}
+
 /// Add the hole data of `spec`'s shape, set its V bottom and its options, and check what
 /// Solid Edge made of it; for a tapped hole, set its thread (and its options with it) and
-/// answer what was read back.
+/// answer what was read back; for a fit class, the limits read back.
 pub(super) fn hole_data<A: Automation>(
     reader: &mut Reader<'_, A>,
     datas: Handle,
     spec: &HoleSpec,
-) -> Result<(Handle, Option<ThreadRead>), BackendError> {
+) -> Result<(Handle, DataRead), BackendError> {
     let shape = &spec.shape;
     let data = call_object(reader, datas, "Add", &add_args(shape), "HoleDataCollection.Add")?;
     if let HoleExtent::Finite { bottom_angle_deg: Some(angle), .. } = shape.extent {
@@ -62,12 +75,13 @@ pub(super) fn hole_data<A: Automation>(
         reader.act(Act::Put, data.into(), "BottomAngle", &angle, "HoleData.BottomAngle (put)")?;
     }
     if let HoleKind::Tapped(thread) = &shape.kind {
-        let read = tap(reader, data, (spec, thread))?;
-        return Ok((data, Some(read)));
+        let thread = Some(tap(reader, data, (spec, thread))?);
+        return Ok((data, DataRead { thread, fit: None }));
     }
     put_options(reader, data, spec).map_err(unused)?;
+    let fit = read_fit(reader, data, spec)?;
     verify(reader, data, shape)?;
-    Ok((data, None))
+    Ok((data, DataRead { thread: None, fit }))
 }
 
 /// Adds to a refused option that no hole was added and that its hole data stays; errors

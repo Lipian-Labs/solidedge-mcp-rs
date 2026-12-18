@@ -10,7 +10,7 @@ use super::*;
 
 /// A tapped 1/4-20 UNC hole in doc-1 on plane 1 in millimetres at (10, 5), with `extra` on
 /// top.
-fn tapped(extra: Value) -> Value {
+pub(super) fn tapped(extra: Value) -> Value {
     let mut args = hole(json!({"kind": "tapped", "diameter": null, "standard": "Test Inch",
                                "size": "1/4-20 UNC"}));
     args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -18,7 +18,7 @@ fn tapped(extra: Value) -> Value {
 }
 
 /// A 6 mm counterbored hole 10 mm deep, 10 mm wide for 3 mm, with `extra` on top.
-fn counterbored(extra: Value) -> Value {
+pub(super) fn counterbored(extra: Value) -> Value {
     let mut args = hole(json!({"depth": 10, "kind": "counterbore", "counterbore_diameter": 10,
                                "counterbore_depth": 3}));
     args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());

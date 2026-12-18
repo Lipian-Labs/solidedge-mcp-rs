@@ -13,7 +13,7 @@ fn mm3(value: f64) -> f64 {
     value * 1e-9
 }
 
-fn counterdrill(diameter: f64, depth: f64, angle_deg: f64) -> HoleKind {
+pub(super) fn counterdrill(diameter: f64, depth: f64, angle_deg: f64) -> HoleKind {
     HoleKind::Counterdrill { diameter: mm(diameter), depth: mm(depth), angle_deg }
 }
 
@@ -27,17 +27,17 @@ fn chamfer(angle_deg: f64) -> Option<Chamfer> {
     Some(Chamfer { setback: mm(1.0), angle_deg })
 }
 
-fn none() -> HoleOptions {
+pub(super) fn none() -> HoleOptions {
     HoleOptions::default()
 }
 
 /// A tapped hole through all, its thread modelled when `physical`.
-fn tapped(physical: bool) -> HoleShape {
+pub(super) fn tapped(physical: bool) -> HoleShape {
     HoleShape::tapped(Thread { physical, ..unc(ThreadDepth::Full) }, HoleExtent::ThroughAll)
 }
 
 /// One hole of `shape` with `options`, checked.
-fn checked(shape: HoleShape, options: HoleOptions) -> Result<HoleSpec, String> {
+pub(super) fn checked(shape: HoleShape, options: HoleOptions) -> Result<HoleSpec, String> {
     HoleSpec { options, ..spec(vec![at(0.0, 0.0)], shape) }.checked()
 }
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! What a hole takes beside its kind and extent: chamfers at its start, end and neck, what
 //! the depth of a V-bottomed hole is measured to, the diameter a tapped hole is cut at, and
-//! the clearance of a modelled thread; with the checks that need no Solid Edge.
+//! the clearance of a modelled thread; with the checks that need no Solid Edge. The tolerances
+//! on its sizes are in [`super::tolerance`].
 //!
 //! Measured on Solid Edge 2026, on a 6 mm hole through 20 mm (565.487 mm^3 plain) unless said:
 //!
@@ -16,6 +17,7 @@
 //!   for the tap drill diameter (5.00001 mm, 392.701) or the nominal one (6 mm, 565.487).
 //! - A modelled M6 thread removes 459.06 mm^3, and 474.712 with a clearance of 0.1 mm.
 
+use super::tolerance::Tolerances;
 use super::{HoleExtent, HoleKind, HoleShape, ThreadRead, check_size, in_units};
 use crate::backend::modeling::{TOLERANCE_M, Units};
 
@@ -231,6 +233,8 @@ pub struct HoleOptions {
     pub cut_diameter: Option<CutDiameter>,
     /// The clearance of a modelled thread, in metres.
     pub thread_clearance: Option<f64>,
+    /// The tolerances on the hole's sizes: stored on the hole, they change nothing in the solid.
+    pub tolerances: Tolerances,
 }
 
 /// The height of a V bottom's cone of `angle_deg` on a hole of `diameter`.
@@ -298,7 +302,8 @@ impl HoleOptions {
             chamfer.check(at, units)?;
         }
         self.check_depth_to(shape, units)?;
-        self.check_thread(shape, units)
+        self.check_thread(shape, units)?;
+        self.tolerances.check(shape, units)
     }
 
     /// `depth_to` needs a depth and a V bottom, and a depth measured to the tip must be more

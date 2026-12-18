@@ -23,7 +23,8 @@
 //!   a default depth once the treatment is set, so it is always put;
 //! - `IsThreadLeftHanded` (bool);
 //! - the hole's options (see `options`), after the size: the diameter the hole is cut at must
-//!   be put after `ThreadDataByDescription`.
+//!   be put after `ThreadDataByDescription`. A depth tolerance is put with them (see
+//!   `tolerance`).
 //!
 //! Solid Edge raises no error for an unknown standard or size (see the plain data's `thread`),
 //! so the description and diameters are read back and checked. Refused, the hole data is
@@ -106,7 +107,7 @@ fn read_back<A: Automation>(
 
 /// Delete refused hole data again and add to `cause` what became of it. Errors about the
 /// connection pass unchanged and nothing more is sent.
-fn drop_data<A: Automation>(
+pub(super) fn drop_data<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
     cause: String,
