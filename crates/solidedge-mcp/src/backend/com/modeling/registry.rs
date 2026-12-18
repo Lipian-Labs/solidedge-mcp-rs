@@ -64,7 +64,7 @@ impl Registry {
     }
 
     /// How many documents it holds.
-    pub(super) fn document_count(&self) -> usize {
+    pub(in crate::backend::com) fn document_count(&self) -> usize {
         self.docs.len()
     }
 

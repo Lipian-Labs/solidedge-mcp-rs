@@ -35,6 +35,7 @@ pub mod features;
 pub mod file_path;
 pub mod formula;
 pub mod generic;
+pub mod lifecycle;
 pub mod links;
 pub mod modeling;
 pub mod occurrences;
@@ -53,6 +54,7 @@ pub use features::{
 pub use generic::{
     GenericOutcome, GenericRefusal, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest,
 };
+pub use lifecycle::{CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
 pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
 pub use modeling::suppress::{
@@ -62,7 +64,7 @@ pub use modeling::suppress::{
 pub use modeling::sweep::{PathInput, PathJoint, SectionSketch, SweepDone, SweepSpec};
 pub use modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
-    NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
+    Needs, NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units,
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
@@ -772,6 +774,43 @@ pub trait Backend: Send + Sync + fmt::Debug {
         _check: MemberCheck<'_>,
     ) -> Result<GenericOutcome, BackendError> {
         Err(BackendError::Unsupported { what: "generic get and call".to_owned() })
+    }
+
+    /// `se_open`: open the file of `spec` in Solid Edge and register the document, after
+    /// reading every open document's path; a file this session registered already answers its
+    /// id, one open otherwise is refused. Afterwards the document's full path and the document
+    /// count are checked; a document that fails them is not registered. The default answers
+    /// that this backend cannot open documents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::part_new`]. A refusal is not an error: it is the [`Outcome`]'s.
+    fn document_open(&self, _spec: &OpenSpec) -> Result<Outcome<Opened>, BackendError> {
+        Err(BackendError::Unsupported { what: "opening documents".to_owned() })
+    }
+
+    /// `se_save`: save a registered document to its own file, or as the new file of `spec`
+    /// (checked again right before), then re-read `Dirty` and `FullName` and look at the file.
+    /// The default answers that this backend cannot save documents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also for a document closed in Solid
+    /// Edge, which is then dropped from the registry. A refusal is the [`Outcome`]'s.
+    fn document_save(&self, _spec: &SaveSpec) -> Result<Outcome<Saved>, BackendError> {
+        Err(BackendError::Unsupported { what: "saving documents".to_owned() })
+    }
+
+    /// `se_close`: close a registered document without saving (`Close(False)`), only when it
+    /// has no unsaved changes or `spec.discard`, drop it and its sketches from the registry and
+    /// read the document count before and after. The default answers that this backend cannot
+    /// close documents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::document_save`].
+    fn document_close(&self, _spec: &CloseSpec) -> Result<Outcome<Closed>, BackendError> {
+        Err(BackendError::Unsupported { what: "closing documents".to_owned() })
     }
 
     /// `se_release`: give back handles the generic calls kept (all, or those named; one that

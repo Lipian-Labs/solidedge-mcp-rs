@@ -482,6 +482,7 @@ pub mod drives;
 pub mod features;
 pub mod generic;
 pub mod holes;
+pub mod lifecycle;
 pub mod links;
 pub mod modeling;
 pub mod occurrences;

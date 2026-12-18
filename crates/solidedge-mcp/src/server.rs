@@ -7,12 +7,15 @@
 //! Design Manager; `se_links_repoint` changes them (`full` mode only). `se_get`, `se_call` and
 //! `se_release` reach any indexed member by name, checked against the index and the target's
 //! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
+//! `se_open`, `se_save` and `se_close` open, save and close documents the session holds
+//! (`engineer` and `full` mode only).
 //!
 //! # Permission mode
 //!
-//! In `readonly` mode (the default, [`crate::mode`]) `se_sdk_install` is removed from the tool
-//! router, so it is neither listed nor callable (a call is "tool not found"). rmcp 3.15's
-//! `ToolRouter::remove_route` does this; `disable_route` would too, but keeps a marker.
+//! In `readonly` mode (the default, [`crate::mode`]) `se_sdk_install` and the document tools
+//! are removed from the tool router, so they are neither listed nor callable (a call is "tool
+//! not found"). rmcp 3.15's `ToolRouter::remove_route` does this; `disable_route` would too,
+//! but keeps a marker.
 //!
 //! # Blocking work
 //!
@@ -111,7 +114,10 @@ files; it is a dry run unless `apply` is true.
 11. se_get reads a property and se_call calls a method by name on \"application\", \
 \"active_document\" or an object handle they returned, after a check against this index; object \
 results are kept as handles (at most 64; se_release gives them back). se_call runs only Item \
-unless SE_MCP_MODE=full.";
+unless SE_MCP_MODE=full.
+12. se_open opens a Solid Edge file by absolute path and returns an id (doc-1, ...); se_save saves \
+such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
+or full). A file already open in Solid Edge that this session did not open is not taken over.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -134,6 +140,9 @@ pub const MODELING_TOOLS: [&str; 12] = [
     "se_feature_suppress",
     "se_drawing",
 ];
+
+/// The tools that open, save and close documents, removed from the router in `readonly` mode.
+pub const DOCUMENT_TOOLS: [&str; 3] = ["se_open", "se_save", "se_close"];
 
 /// The tool that changes links between files on disk, removed from the router unless the mode
 /// is `full`.
@@ -513,6 +522,9 @@ impl SolidEdgeServer {
         let mut tool_router = Self::tool_router();
         if !options.mode.allows_writes() {
             tool_router.remove_route(INSTALL_TOOL);
+            for name in DOCUMENT_TOOLS {
+                tool_router.remove_route(name);
+            }
         }
         if options.mode != Mode::Full {
             for name in MODELING_TOOLS {
@@ -1853,6 +1865,87 @@ impl SolidEdgeServer {
         live_result(self.run_live(move |b| live::links::repoint_answer(b, &args)).await)
     }
 
+    /// Open a Solid Edge file in the running Solid Edge and return its id (`doc-1`, ...) for
+    /// se_save, se_close and the tools that take a document id: `path`, the absolute path of
+    /// an existing .par, .psm, .asm, .dft or .pwd file on a drive letter. A file already open
+    /// in Solid Edge is refused, unless this session opened it (then its id is answered).
+    /// Reports the id, kind, read-only flag and full path. `engineer` and `full` mode only.
+    #[tool(annotations(
+        title = "Open a Solid Edge document",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_open(
+        &self,
+        Parameters(args): Parameters<live::lifecycle::OpenArgs>,
+    ) -> CallToolResult {
+        let spec = match off_thread(move || live::lifecycle::prepare_open(&args)).await {
+            Ok(spec) => spec,
+            Err(result) => return result,
+        };
+        let answer =
+            self.run_live(move |b| b.document_open(&spec).map(live::lifecycle::open_answer));
+        live_result(answer.await)
+    }
+
+    /// Save a document se_part_new created or se_open opened (`document`, e.g. "doc-1") to its
+    /// own file, or with `as` to a new file (absolute path, the extension of the document's
+    /// kind, a local folder that exists; an existing file is refused and never overwritten).
+    /// A document never saved needs `as`, and so does a read-only one. Re-reads the document
+    /// afterwards and reports each check: no unsaved changes, the full path, the file on disk.
+    /// `dry_run: true` checks only. `engineer` and `full` mode only.
+    #[tool(annotations(
+        title = "Save a Solid Edge document",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_save(
+        &self,
+        Parameters(args): Parameters<live::lifecycle::SaveArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let dry_run = args.dry_run == Some(true);
+        let checked = off_thread(move || live::lifecycle::prepare_save(&args, &registered));
+        let spec = match checked.await {
+            Ok(spec) => spec,
+            Err(result) => return result,
+        };
+        if dry_run {
+            return text_result(live::lifecycle::save_dry_run(&spec), "");
+        }
+        let answer =
+            self.run_live(move |b| b.document_save(&spec).map(live::lifecycle::save_answer));
+        live_result(answer.await)
+    }
+
+    /// Close a document se_part_new created or se_open opened (`document`, e.g. "doc-1"),
+    /// never saving it. A document with unsaved changes is refused unless `discard: true`,
+    /// which loses them. The id and the document's sketches are then forgotten. Reports the
+    /// document count before and after. `engineer` and `full` mode only.
+    #[tool(annotations(
+        title = "Close a Solid Edge document",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_close(
+        &self,
+        Parameters(args): Parameters<live::lifecycle::CloseArgs>,
+    ) -> CallToolResult {
+        let spec = match live::lifecycle::prepare_close(&args, &self.backend.modeling_registry()) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        let answer =
+            self.run_live(move |b| b.document_close(&spec).map(live::lifecycle::close_answer));
+        live_result(answer.await)
+    }
+
     /// Read one property of the running Solid Edge by name: `target` "application",
     /// "active_document", or a handle se_get or se_call returned; `member` the property;
     /// `args` for an indexed property. Checked first against the API index (by the target's
@@ -1923,6 +2016,18 @@ fn live_result(
         Ok(Ok(text)) => text_result(text, ""),
         Ok(Err(text)) => error_result(text),
         Err(err) => error_result(live::error_text(&err, dialog.as_ref())),
+    }
+}
+
+/// Run a tool's checks on tokio's blocking pool (they look at files, which can be on a slow
+/// drive); their refusal, or a check that stopped, as the error result.
+async fn off_thread<T: Send + 'static>(
+    check: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, CallToolResult> {
+    match tokio::task::spawn_blocking(check).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(text)) => Err(error_result(text)),
+        Err(err) => Err(error_result(format!("The check stopped unexpectedly: {err}"))),
     }
 }
 
