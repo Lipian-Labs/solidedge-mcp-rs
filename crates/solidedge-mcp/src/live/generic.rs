@@ -4,7 +4,8 @@
 //!
 //! A value is shown with its kind ("integer 5", "text \"...\"", "object obj-1-1-2-1, type
 //! Documents (library ...)"); an object is kept, and the answer says how to use and give back
-//! its handle and how many handles are kept.
+//! its handle and how many handles are kept. By-reference outputs follow the value, one line
+//! each by the parameter's name (`Outputs:`, then `- High = number 0.03`).
 
 use std::fmt::Write as _;
 
@@ -14,8 +15,8 @@ use serde::Deserialize;
 use super::properties::iso_date;
 use super::{MAX_NAME_CHARS, safe_text};
 use crate::backend::generic::{
-    CallKind, GenericAnswer, GenericOutcome, GenericRequest, GenericValue, KeptObject,
-    MAX_KEPT_HANDLES, ReleaseOutcome, ReleaseRequest,
+    CallKind, GenericAnswer, GenericOutcome, GenericOutput, GenericRequest, GenericValue,
+    KeptObject, MAX_KEPT_HANDLES, ReleaseOutcome, ReleaseRequest,
 };
 use crate::backend::{Backend, BackendError};
 
@@ -28,6 +29,8 @@ pub use check::Checker;
 pub const MAX_TEXT_CHARS: usize = 2000;
 /// The most items of an array shown.
 pub const MAX_SHOWN_ITEMS: usize = 500;
+/// What an output array's item lines start with.
+const OUTPUT_ITEM_INDENT: &str = "  ";
 
 /// Input of `se_get` and `se_call`.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -41,7 +44,8 @@ pub struct InvokeArgs {
     pub member: String,
     /// Positional arguments (default none, at most 32): booleans, integers, numbers, strings,
     /// {"handle": "obj-..."} for an object, {"missing": true} to leave an optional argument
-    /// out, null for no object, or an array of booleans, numbers or strings.
+    /// out, null for no object, or an array of booleans, numbers or strings. For an output
+    /// parameter (se_call only) {"out": true}; for an in-out one {"out": true} or a start value.
     pub args: Option<Vec<serde_json::Value>>,
 }
 
@@ -113,18 +117,42 @@ fn holds_object(value: &GenericValue) -> bool {
     }
 }
 
-/// The value's lines: one, or an array's length and one line per item.
-fn value_lines(out: &mut String, value: &GenericValue) {
-    let _ = writeln!(out, "{}", value_text(value));
-    let GenericValue::Array(items) = value else {
-        return;
-    };
+/// An array's item lines, each starting with `indent`, cut at [`MAX_SHOWN_ITEMS`].
+fn item_lines(out: &mut String, items: &[GenericValue], indent: &str) {
     for (at, item) in items.iter().take(MAX_SHOWN_ITEMS).enumerate() {
-        let _ = writeln!(out, "- {}: {}", at.saturating_add(1), value_text(item));
+        let _ = writeln!(out, "{indent}- {}: {}", at.saturating_add(1), value_text(item));
     }
     let rest = items.len().saturating_sub(MAX_SHOWN_ITEMS);
     if rest > 0 {
-        let _ = writeln!(out, "... and {rest} more item(s), not shown.");
+        let _ = writeln!(out, "{indent}... and {rest} more item(s), not shown.");
+    }
+}
+
+/// The value's lines: one, or an array's length and one line per item.
+fn value_lines(out: &mut String, value: &GenericValue) {
+    let _ = writeln!(out, "{}", value_text(value));
+    if let GenericValue::Array(items) = value {
+        item_lines(out, items, "");
+    }
+}
+
+/// The outputs' lines: `Outputs:`, then one line each by the parameter's name (its position
+/// when it has none), an array's items indented under it.
+fn output_lines(out: &mut String, outputs: &[GenericOutput]) {
+    if outputs.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "Outputs:");
+    for output in outputs {
+        let name = if output.name.is_empty() {
+            format!("argument {}", output.position.saturating_add(1))
+        } else {
+            safe_text(&output.name, MAX_NAME_CHARS)
+        };
+        let _ = writeln!(out, "- {name} = {}", value_text(&output.value));
+        if let GenericValue::Array(items) = &output.value {
+            item_lines(out, items, OUTPUT_ITEM_INDENT);
+        }
     }
 }
 
@@ -140,7 +168,9 @@ pub fn answer_text(request: &GenericRequest, answer: &GenericAnswer) -> String {
         request.target
     );
     value_lines(&mut out, &answer.value);
-    if holds_object(&answer.value) {
+    output_lines(&mut out, &answer.outputs);
+    let outputs_hold_object = answer.outputs.iter().any(|o| holds_object(&o.value));
+    if holds_object(&answer.value) || outputs_hold_object {
         let _ = writeln!(
             out,
             "Kept: {} of {MAX_KEPT_HANDLES} handles. Pass a handle as `target`, or as \

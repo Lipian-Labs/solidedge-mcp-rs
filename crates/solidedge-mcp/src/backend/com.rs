@@ -55,8 +55,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use se_com::automation::{
-    ActiveObject, AutomationError, DialogState, Handle, SOLID_EDGE_PROG_ID, Session,
-    SessionOptions, Target, TypeIdentity, Value,
+    ActiveObject, Argument, AutomationError, CallOutputs, DialogState, Handle, SOLID_EDGE_PROG_ID,
+    Session, SessionOptions, Target, TypeIdentity, Value,
 };
 
 use super::{
@@ -77,6 +77,20 @@ pub(super) trait Automation {
     fn get(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
     /// A method call.
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError>;
+    /// A method call with by-reference arguments (`se_call` only). The readers' test doubles
+    /// never make one, so they keep this refusal.
+    fn call_by_ref(
+        &self,
+        _target: Target,
+        name: &str,
+        _args: &[Argument],
+    ) -> Result<CallOutputs, AutomationError> {
+        Err(AutomationError::MemberNotFound {
+            member: name.to_owned(),
+            access: se_com::automation::Access::Call,
+            hresult: DISP_E_MEMBERNOTFOUND,
+        })
+    }
     /// A property put (the modeling tools only, on documents the server created). The
     /// readers' test doubles never put, so they keep this refusal.
     fn put(&self, _target: Target, name: &str, _value: Value) -> Result<(), AutomationError> {
@@ -104,6 +118,15 @@ impl Automation for Session {
 
     fn call(&self, target: Target, name: &str, args: &[Value]) -> Result<Value, AutomationError> {
         Session::call(self, target, name, args)
+    }
+
+    fn call_by_ref(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Argument],
+    ) -> Result<CallOutputs, AutomationError> {
+        Session::call_by_ref(self, target, name, args)
     }
 
     fn put(&self, target: Target, name: &str, value: Value) -> Result<(), AutomationError> {

@@ -12,8 +12,10 @@
 //!   mode and on every type: document and application lifecycle (names starting with `Save`,
 //!   `Close`, `Quit`, `Exit` or `Open`, which phase 3 gives tools of their own with their own
 //!   rules), writing files or printing (names starting with `Export` or `Print`), application
-//!   settings (`SetGlobalParameter`) and anything that runs code or a user-interface command
-//!   (names starting with `Run` or `StartCommand`, or containing `Macro`).
+//!   settings (`SetGlobalParameter`), anything that runs code or a user-interface command
+//!   (names starting with `Run` or `StartCommand`, or containing `Macro`), and file dialogs
+//!   (names starting with `GetOpenFileName`, `GetSaveAsFileName` or `GetTemplateFileName`; by
+//!   name, not measured: a dialog would stop every later call until a person closes it).
 //!
 //! A deny rule by name cannot be complete: a method with a harmless name may still write a
 //! file. `full` mode is the user's choice to let the client model, and the rule removes what
@@ -31,10 +33,23 @@ use crate::mode::Mode;
 pub const READ_ONLY_METHODS: [&str; 1] = ["Item"];
 
 /// Name starts `se_call` never runs: lifecycle (`Save`, `Close`, `Quit`, `Exit`, `Open`),
-/// writing files and printing (`Export`, `Print`) and running code or commands (`Run`,
-/// `StartCommand`).
-pub const DENIED_PREFIXES: [&str; 9] =
-    ["Save", "Close", "Quit", "Exit", "Open", "Export", "Print", "Run", "StartCommand"];
+/// writing files and printing (`Export`, `Print`), running code or commands (`Run`,
+/// `StartCommand`) and file dialogs (`GetOpenFileName`, `GetSaveAsFileName`,
+/// `GetTemplateFileName`).
+pub const DENIED_PREFIXES: [&str; 12] = [
+    "Save",
+    "Close",
+    "Quit",
+    "Exit",
+    "Open",
+    "Export",
+    "Print",
+    "Run",
+    "StartCommand",
+    "GetOpenFileName",
+    "GetSaveAsFileName",
+    "GetTemplateFileName",
+];
 
 /// Name parts `se_call` never runs: anything about macros.
 pub const DENIED_CONTAINS: [&str; 1] = ["Macro"];
@@ -110,6 +125,12 @@ mod tests {
             ("SetGlobalParameter", true),
             ("GetGlobalParameter", false),
             ("Sa", false),
+            ("GetOpenFileName", true),
+            ("GetOpenFileNameEx", true),
+            ("getsaveasfilename", true),
+            ("GetTemplateFileName", true),
+            ("GetFileName", false),
+            ("GetParamExtents", false),
         ];
         for (name, expected) in cases {
             assert_eq!(denied(name), expected, "{name}");
@@ -156,9 +177,10 @@ mod tests {
         let text = check(Mode::Full, CallKind::Call, "SaveAsJT").unwrap_err().to_string();
         assert_eq!(
             text,
-            "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, save, close, export \
-             or print documents, end Solid Edge, change application settings, or run macros \
-             or commands. Use se_open, se_save, se_close and se_export for documents."
+            "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, \
+             save, close, export or print documents, show file dialogs, end Solid Edge, change \
+             application settings, or run macros or commands. Use se_open, se_save, se_close and \
+             se_export for documents."
         );
     }
 }

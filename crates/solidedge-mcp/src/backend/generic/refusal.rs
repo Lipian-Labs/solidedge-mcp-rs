@@ -144,7 +144,7 @@ pub enum GenericRefusal {
     },
     /// The member takes a variable number of arguments.
     VariableArguments(MemberRef),
-    /// The member has a by-reference output parameter.
+    /// A property with a by-reference parameter, asked with `se_get`.
     ByReference {
         /// The member.
         at: MemberRef,
@@ -188,6 +188,29 @@ pub enum GenericRefusal {
         expected: &'static str,
         /// What was given, in words.
         given: &'static str,
+    },
+    /// `{"out": true}` for a parameter that is not an output.
+    NotAnOutput {
+        /// The member.
+        at: Box<MemberRef>,
+        /// The parameter.
+        param: ParamRef,
+    },
+    /// A value for an `out` parameter, which takes `{"out": true}`.
+    OutputNeeded {
+        /// The member.
+        at: Box<MemberRef>,
+        /// The parameter.
+        param: ParamRef,
+    },
+    /// An `out` or `in out` parameter whose declared type cannot be passed by reference.
+    UnsupportedOutput {
+        /// The member.
+        at: Box<MemberRef>,
+        /// The parameter.
+        param: ParamRef,
+        /// The declared type, as the index writes it.
+        type_text: String,
     },
     /// A parameter whose declared type these tools cannot pass.
     UnsupportedType {
@@ -283,9 +306,10 @@ fn not_allowed(member: &str, mode: Mode, rule: Rule) -> String {
             READ_ONLY_METHODS.join(", ")
         ),
         Rule::DenyList => format!(
-            "se_call never runs {member}, and no mode allows it ({} mode now). It does not open, save, close, export \
-             or print documents, end Solid Edge, change application settings, or run macros \
-             or commands. Use se_open, se_save, se_close and se_export for documents.",
+            "se_call never runs {member}, and no mode allows it ({} mode now). It does not open, \
+             save, close, export or print documents, show file dialogs, end Solid Edge, change \
+             application settings, or run macros or commands. Use se_open, se_save, se_close and \
+             se_export for documents.",
             mode.as_str()
         ),
     }
@@ -322,8 +346,8 @@ fn not_in_index(at: &MemberRef) -> String {
 
 fn by_reference(at: &MemberRef, param: &ParamRef) -> String {
     format!(
-        "{at} has an output parameter passed by reference ({}); by-reference arguments are not \
-         supported yet (phase 4), so nothing was sent.",
+        "{at} has an output parameter passed by reference ({}); se_get does not pass those, so \
+         nothing was sent. Outputs come back from methods, with se_call.",
         param.words()
     )
 }
@@ -369,6 +393,11 @@ impl GenericRefusal {
             Self::UnsupportedType { at, param, type_text } => {
                 format!("{param} of {at} is declared {type_text}{UNSUPPORTED_TYPE}")
             }
+            Self::NotAnOutput { at, param } => format!("{param} of {at} {NOT_AN_OUTPUT}"),
+            Self::OutputNeeded { at, param } => format!("{param} of {at} {OUTPUT_NEEDED}"),
+            Self::UnsupportedOutput { at, param, type_text } => {
+                format!("{param} of {at} is an output declared {type_text}{UNSUPPORTED_OUTPUT}")
+            }
             Self::NotAllowed { member, mode, rule } => not_allowed(member, *mode, *rule),
             Self::CapReached { kept, more } => cap_reached(*kept, *more),
             Self::IndexFailed { cause } => {
@@ -392,6 +421,12 @@ const VARIABLE_ARGUMENTS: &str =
 const MISSING_REQUIRED: &str =
     "is required; {\"missing\": true} leaves out optional arguments only.";
 const UNSUPPORTED_TYPE: &str = ", a type these tools cannot pass yet; nothing was sent.";
+const NOT_AN_OUTPUT: &str =
+    "is not an output; {\"out\": true} is taken only for out and in out parameters.";
+const OUTPUT_NEEDED: &str = "is an output: give {\"out\": true} for it ({\"missing\": true} when \
+                             it is optional); its value comes back in the answer.";
+const UNSUPPORTED_OUTPUT: &str =
+    ", a type these tools cannot pass by reference; nothing was sent.";
 
 impl fmt::Display for GenericRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

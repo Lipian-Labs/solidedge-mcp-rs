@@ -114,7 +114,8 @@ files; it is a dry run unless `apply` is true.
 11. se_get reads a property and se_call calls a method by name on \"application\", \
 \"active_document\" or an object handle they returned, after a check against this index; object \
 results are kept as handles (at most 64; se_release gives them back). se_call runs only Item \
-unless SE_MCP_MODE=full.
+unless SE_MCP_MODE=full. For an output parameter of a method give {\"out\": true} (an in out one \
+also takes a start value); its value comes back under `Outputs:` by the parameter's name.
 12. se_open opens a Solid Edge file by absolute path and returns an id (doc-1, ...); se_save saves \
 such a document (or saves it as a new file) and se_close closes it (only with SE_MCP_MODE=engineer \
 or full). A file already open in Solid Edge that this session did not open is not taken over. \
@@ -2009,9 +2010,12 @@ impl SolidEdgeServer {
     /// first against the API index and the argument types. In readonly and engineer mode only
     /// methods known to change nothing (the collection lookup Item); in full mode any indexed
     /// method except those that open, save, close, quit, export or print (names starting
-    /// Open, Save, Close, Quit, Exit, Export, Print), change application settings
+    /// Open, Save, Close, Quit, Exit, Export, Print), show file dialogs (GetOpenFileName,
+    /// GetSaveAsFileName, GetTemplateFileName), change application settings
     /// (SetGlobalParameter) or run code (starting Run or StartCommand, containing Macro).
-    /// Object results are kept as handles.
+    /// For an output parameter give {"out": true} (an in out one also takes a start value);
+    /// outputs come back by parameter name after the result. Object results are kept as
+    /// handles.
     #[tool(annotations(
         title = "Call a Solid Edge method by name",
         read_only_hint = false,

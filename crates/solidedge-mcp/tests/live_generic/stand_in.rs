@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The stand-in [`Backend`] of `live_generic.rs`: it plays the COM side of the generic tools
-//! (the target's live type, kept handles, answers) and records what was sent. Every name is
-//! invented.
+//! (the target's live type, kept handles, answers, by-reference outputs by the kind the check
+//! planned) and records what was sent. Every name is invented.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use se_com::automation::ByRefElement;
 use solidedge_mcp::backend::generic::{
-    GenericAnswer, GenericArg, GenericTarget, GenericValue, HandlePlace, HandleText, KeptObject,
-    MAX_KEPT_HANDLES, ObjectType,
+    CallPlan, GenericAnswer, GenericArg, GenericOutput, GenericTarget, GenericValue, HandlePlace,
+    HandleText, KeptObject, MAX_KEPT_HANDLES, ObjectType, OutputParam,
 };
 use solidedge_mcp::backend::{
     self as b, Backend, BackendError, DialogInfo, DocumentRead, DocumentRef, GenericOutcome,
@@ -22,6 +23,16 @@ pub(crate) const DEMO: &str = "DemoLib";
 pub(crate) const DOCUMENTS_HANDLE: &str = "obj-1-1-1-1";
 /// The handle `Documents.Item` is kept under.
 pub(crate) const DOCUMENT_HANDLE: &str = "obj-1-1-2-1";
+/// The handles an object array output is kept under.
+pub(crate) const ITEM_HANDLES: [&str; 2] = ["obj-1-1-3-1", "obj-1-1-4-1"];
+/// What a number output holds.
+pub(crate) const NUMBER_OUTPUT: f64 = 0.25;
+/// What each item of a number array output holds; such an array has [`ARRAY_OUTPUT_ITEMS`].
+pub(crate) const ARRAY_OUTPUT_ITEM: f64 = 0.5;
+/// How many items a number array output holds.
+pub(crate) const ARRAY_OUTPUT_ITEMS: usize = 3;
+/// What an integer output and the return value of `Neighbours` hold.
+pub(crate) const INTEGER_OUTPUT: i64 = 2;
 
 pub(crate) fn object(name: &str) -> ObjectType {
     ObjectType { name: name.to_owned(), library: DEMO.to_owned() }
@@ -40,6 +51,8 @@ pub(crate) struct Script {
     pub(crate) sent: Vec<String>,
     /// When set, an answer's objects do not fit beside the kept handles.
     pub(crate) cap_full: bool,
+    /// The plan of every call sent.
+    pub(crate) plans: Vec<CallPlan>,
 }
 
 /// A [`Backend`] that plays the COM side of the generic tools.
@@ -49,6 +62,10 @@ pub(crate) struct StandIn(pub(crate) Mutex<Script>);
 impl StandIn {
     pub(crate) fn sent(&self) -> Vec<String> {
         self.0.lock().unwrap().sent.clone()
+    }
+
+    pub(crate) fn plans(&self) -> Vec<CallPlan> {
+        self.0.lock().unwrap().plans.clone()
     }
 
     /// The live type of the target, or the refusal for it.
@@ -78,7 +95,7 @@ impl StandIn {
         };
         let value = match member {
             "Name" => GenericValue::Text("Demo".to_owned()),
-            "Count" => GenericValue::Int(2),
+            "Count" | "Neighbours" => GenericValue::Int(INTEGER_OUTPUT),
             "Documents" | "Item" if cap_full => {
                 return Err(GenericRefusal::CapReached { kept: MAX_KEPT_HANDLES, more: 1 });
             }
@@ -87,6 +104,24 @@ impl StandIn {
             _ => GenericValue::Empty,
         };
         Ok(value)
+    }
+
+    /// What "Solid Edge" leaves in an output, by the kind the check planned.
+    fn output(&self, param: &OutputParam) -> GenericOutput {
+        let value = match (param.kind.element, param.kind.array) {
+            (ByRefElement::F64 | ByRefElement::F32, false) => GenericValue::Number(NUMBER_OUTPUT),
+            (ByRefElement::F64 | ByRefElement::F32, true) => {
+                let item = GenericValue::Number(ARRAY_OUTPUT_ITEM);
+                GenericValue::Array(vec![item; ARRAY_OUTPUT_ITEMS])
+            }
+            (ByRefElement::I32, false) => GenericValue::Int(INTEGER_OUTPUT),
+            (ByRefElement::Object, true) => {
+                GenericValue::Array(ITEM_HANDLES.iter().map(|h| self.keep(h, "Face")).collect())
+            }
+            (ByRefElement::Object, false) => GenericValue::Nothing,
+            _ => GenericValue::Empty,
+        };
+        GenericOutput { position: param.position, name: param.name.clone(), value }
     }
 
     fn answer(
@@ -103,10 +138,12 @@ impl StandIn {
                 return Err(GenericRefusal::UnknownHandle { handle: h.clone(), place });
             }
         }
-        check(&target_type)?;
+        let plan = check(&target_type)?;
         let value = self.send(&request.member)?;
-        let kept = self.0.lock().unwrap().kept.len();
-        Ok(GenericAnswer { target_type, value, kept })
+        let outputs = plan.outputs.iter().map(|param| self.output(param)).collect();
+        let mut s = self.0.lock().unwrap();
+        s.plans.push(plan);
+        Ok(GenericAnswer { target_type, value, outputs, kept: s.kept.len() })
     }
 }
 

@@ -57,7 +57,8 @@ fn every_argument_shape_is_parsed() {
         {"handle": "obj-1-1-2-1"},
         {"missing": true},
         null,
-        [1, 2.5, "x", false]
+        [1, 2.5, "x", false],
+        {"out": true}
     ]));
     assert_eq!(
         parsed,
@@ -75,6 +76,7 @@ fn every_argument_shape_is_parsed() {
                 Scalar::Text("x".to_owned()),
                 Scalar::Bool(false),
             ]),
+            GenericArg::Out,
         ])
     );
 }
@@ -90,13 +92,18 @@ fn other_argument_shapes_are_refused_with_a_sentence() {
         ),
         (
             json!([1, {"missing": false}]),
-            "Argument 2 is an object that is neither {\"handle\": \"obj-...\"} nor \
-             {\"missing\": true}; no other object is taken.",
+            "Argument 2 is an object that is not {\"handle\": \"obj-...\"}, {\"missing\": \
+             true} or {\"out\": true}; no other object is taken.",
         ),
         (
             json!([{"handle": "obj-1-1-2-1", "missing": true}]),
-            "Argument 1 is an object that is neither {\"handle\": \"obj-...\"} nor \
-             {\"missing\": true}; no other object is taken.",
+            "Argument 1 is an object that is not {\"handle\": \"obj-...\"}, {\"missing\": \
+             true} or {\"out\": true}; no other object is taken.",
+        ),
+        (
+            json!([{"out": false}]),
+            "Argument 1 is an object that is not {\"handle\": \"obj-...\"}, {\"missing\": \
+             true} or {\"out\": true}; no other object is taken.",
         ),
         (
             json!([[[1]]]),
@@ -144,7 +151,7 @@ fn release_takes_handles_or_all() {
     );
 }
 
-fn answer_for(value: GenericValue, kept: usize) -> String {
+fn answer_with(value: GenericValue, outputs: Vec<GenericOutput>, kept: usize) -> String {
     let request = GenericRequest {
         kind: CallKind::Get,
         target: GenericTarget::Application,
@@ -152,7 +159,11 @@ fn answer_for(value: GenericValue, kept: usize) -> String {
         args: Vec::new(),
     };
     let target_type = ObjectType { name: "Application".to_owned(), library: "DemoLib".to_owned() };
-    answer_text(&request, &GenericAnswer { target_type, value, kept })
+    answer_text(&request, &GenericAnswer { target_type, value, outputs, kept })
+}
+
+fn answer_for(value: GenericValue, kept: usize) -> String {
+    answer_with(value, Vec::new(), kept)
 }
 
 #[test]
@@ -210,4 +221,45 @@ fn release_says_what_was_given_back() {
     assert_eq!(release_text(&ReleaseRequest::All, 3, 0), "Gave back 3 handles; 0 still kept.\n");
     let one = ReleaseRequest::Handles(vec![handle("obj-1-1-2-1")]);
     assert_eq!(release_text(&one, 1, 4), "Gave back 1 handle; 4 still kept.\n");
+}
+
+fn output(position: usize, name: &str, value: GenericValue) -> GenericOutput {
+    GenericOutput { position, name: name.to_owned(), value }
+}
+
+#[test]
+fn outputs_follow_the_value_by_parameter_name() {
+    let low = GenericValue::Array(vec![GenericValue::Number(-0.01); 3]);
+    let face =
+        GenericValue::Object(KeptObject { handle: handle("obj-1-1-4-1"), object_type: None });
+    let outputs = vec![
+        output(0, "Low", GenericValue::Number(0.0)),
+        output(1, "High", GenericValue::Number(0.03)),
+        output(2, "LowPoint", low),
+        output(3, "", face),
+    ];
+    assert_eq!(
+        answer_with(GenericValue::Empty, outputs, 1),
+        "Application.Documents (library DemoLib) on the application:\n\
+         empty (no value)\n\
+         Outputs:\n\
+         - Low = number 0\n\
+         - High = number 0.03\n\
+         - LowPoint = array of 3 item(s)\n  \
+         - 1: number -0.01\n  \
+         - 2: number -0.01\n  \
+         - 3: number -0.01\n\
+         - argument 4 = object obj-1-1-4-1, type unknown (it offers no type information)\n\
+         Kept: 1 of 64 handles. Pass a handle as `target`, or as {\"handle\": \"obj-...\"} in \
+         `args`; se_release gives handles back.\n"
+    );
+}
+
+#[test]
+fn long_output_arrays_are_cut_with_the_full_count() {
+    let many = GenericValue::Array(vec![GenericValue::Int(1); MAX_SHOWN_ITEMS.saturating_add(2)]);
+    let text = answer_with(GenericValue::Int(2), vec![output(0, "Values", many)], 0);
+    let start = "Outputs:\n- Values = array of 502 item(s)\n  - 1: integer 1\n";
+    assert!(text.contains(start), "{text}");
+    assert!(text.ends_with("  - 500: integer 1\n  ... and 2 more item(s), not shown.\n"), "{text}");
 }

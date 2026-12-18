@@ -42,6 +42,7 @@ fn targets_and_arguments_are_named_in_words() {
         GenericArg::Missing,
         GenericArg::Null,
         GenericArg::Array(Vec::new()),
+        GenericArg::Out,
     ]
     .iter()
     .map(GenericArg::kind_word)
@@ -56,7 +57,8 @@ fn targets_and_arguments_are_named_in_words() {
             "an object handle",
             "a left-out argument",
             "null",
-            "an array"
+            "an array",
+            "{\"out\": true}"
         ]
     );
     let object = ObjectType { name: "Application".to_owned(), library: "DemoLib".to_owned() };

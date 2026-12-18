@@ -44,6 +44,8 @@ library DemoLib
             void Refresh();
             [id(0x00000004)]
             void SaveAsJT([in] BSTR Path);
+            [id(0x00000005)]
+            BSTR GetOpenFileName([in] BSTR Filter);
     };
 
     [
@@ -60,6 +62,15 @@ library DemoLib
             IDispatch* Add([in] BSTR Template);
             [id(0x00000004)]
             void Measure([in] long Index, [out] double* Size);
+            [id(0x00000005)]
+            void Bounds([out] SAFEARRAY(double)* Low, [out] SAFEARRAY(double)* High);
+            [id(0x00000006)]
+            long Neighbours([out] long* Found, [out] SAFEARRAY(IDispatch*)* Items,
+                            [out] IDispatch** Owner);
+            [id(0x00000007)]
+            void Stamp([out] DATE* When);
+            [id(0x00000008)]
+            void Fit([in, out] SAFEARRAY(double)* Params, [out, optional] VARIANT* Info);
     };
 };
 "#;
@@ -67,6 +78,10 @@ library DemoLib
 #[cfg(test)]
 #[path = "live_generic/stand_in.rs"]
 mod stand_in;
+
+#[cfg(test)]
+#[path = "live_generic/byref.rs"]
+mod byref;
 
 /// Helpers, in a `cfg(test)` module so the workspace's test-only lint allowances apply.
 #[cfg(test)]
@@ -296,23 +311,6 @@ async fn wrong_arguments_are_refused_before_anything_is_sent() {
 }
 
 #[tokio::test]
-async fn by_reference_parameters_are_refused() {
-    let mut s = Script::default();
-    s.kept.insert(DOCUMENTS_HANDLE.to_owned(), object("Documents"));
-    let backend = Arc::new(StandIn(Mutex::new(s)));
-    let client = connect("byref", Mode::Full, Arc::clone(&backend), true).await;
-    let asked = json!({"target": DOCUMENTS_HANDLE, "member": "Measure", "args": [1, 0.5]});
-    assert_eq!(
-        err(&client, "se_call", asked).await,
-        "Documents.Measure (library DemoLib) has an output parameter passed by reference \
-         (argument 2 (Size)); by-reference arguments are not supported yet (phase 4), so \
-         nothing was sent."
-    );
-    assert!(backend.sent().is_empty());
-    client.cancel().await.unwrap();
-}
-
-#[tokio::test]
 async fn the_mode_decides_which_methods_se_call_runs() {
     let refresh = json!({"target": "application", "member": "Refresh"});
     assert_eq!(
@@ -324,9 +322,10 @@ async fn the_mode_decides_which_methods_se_call_runs() {
     let save = json!({"target": "application", "member": "saveasjt", "args": ["C:\\out.jt"]});
     assert_eq!(
         refused(Mode::Full, "se_call", save).await,
-        "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, save, close, export \
-             or print documents, end Solid Edge, change application settings, or run macros \
-             or commands. Use se_open, se_save, se_close and se_export for documents."
+        "se_call never runs SaveAsJT, and no mode allows it (full mode now). It does not open, \
+         save, close, export or print documents, show file dialogs, end Solid Edge, change \
+         application settings, or run macros or commands. Use se_open, se_save, se_close and \
+         se_export for documents."
     );
     let backend = Arc::new(StandIn::default());
     let client = connect("full", Mode::Full, Arc::clone(&backend), true).await;
@@ -387,8 +386,8 @@ async fn requests_of_the_wrong_form_are_refused_before_the_index_is_read() {
         (
             "se_call",
             json!({"target": "application", "member": "Item", "args": [{"name": "x"}]}),
-            "Argument 1 is an object that is neither {\"handle\": \"obj-...\"} nor \
-             {\"missing\": true}; no other object is taken.",
+            "Argument 1 is an object that is not {\"handle\": \"obj-...\"}, {\"missing\": \
+             true} or {\"out\": true}; no other object is taken.",
         ),
         (
             "se_release",

@@ -6,10 +6,12 @@
 //!
 //! The member must have a signature (not help-only), must not be restricted, must be what the
 //! tool needs (`se_get`: a property that can be read, `get` or `field` accessor; `se_call`: a
-//! method), must not take a variable number of arguments, and must have no by-reference output
-//! parameter (`out` or `in out`, unsupported until phase 4). Then the argument count (at least
-//! the required parameters, at most all of them), `{"missing": true}` only for optional
-//! parameters, and each argument's type, coarsely ([`classify`]).
+//! method), must not take a variable number of arguments, and for `se_get` must have no
+//! by-reference parameter (`out` or `in out`). Then the argument count (at least the required
+//! parameters, at most all of them), `{"missing": true}` only for optional parameters, and each
+//! argument's type, coarsely ([`classify`]). An `out` or `in out` parameter of `se_call` is
+//! checked by [`byref`](super::byref), which also says how to send it; `{"out": true}` for any
+//! other parameter is refused.
 //!
 //! # Declared types
 //!
@@ -23,8 +25,9 @@
 
 use std::collections::BTreeMap;
 
-use se_index::db::{Direction, MemberDetail, MemberKind, ParamInfo};
+use se_index::db::{MemberDetail, MemberKind, ParamInfo};
 
+use super::byref::{self, CallPlan};
 use super::refusal::{FoundKind, GenericRefusal, MemberRef, ParamRef};
 use super::{CallKind, GenericArg, Scalar};
 
@@ -161,9 +164,10 @@ pub(crate) struct Declared<'a> {
     /// Whether it is a `SAFEARRAY`.
     pub(crate) array: bool,
     /// How many `*` follow.
-    depth: usize,
+    pub(super) depth: usize,
 }
 
+/// `text` split into its base and its pointer depth.
 pub(crate) fn declared(text: &str) -> Declared<'_> {
     let trimmed = text.trim();
     let base = trimmed.trim_end_matches('*').trim_end();
@@ -277,12 +281,13 @@ fn wrong_kind(detail: &MemberDetail, kind: CallKind) -> Option<FoundKind> {
     (!fits).then_some(found)
 }
 
-fn param_ref(position: usize, param: &ParamInfo) -> ParamRef {
+/// The parameter at `position`, for a refusal.
+pub(super) fn param_ref(position: usize, param: &ParamInfo) -> ParamRef {
     ParamRef { position, name: param.name.clone() }
 }
 
 /// The member's own rules: a signature, not restricted, the right kind, a fixed parameter list,
-/// no output parameter.
+/// and for a get no output parameter.
 fn check_member(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<(), GenericRefusal> {
     let at = || call.at.clone();
     if detail.help_only {
@@ -297,12 +302,10 @@ fn check_member(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<(), G
     if detail.vararg {
         return Err(GenericRefusal::VariableArguments(at()));
     }
-    let output = detail
-        .params
-        .iter()
-        .enumerate()
-        .find(|(_, p)| matches!(p.direction, Some(Direction::Out | Direction::InOut)));
-    if let Some((position, param)) = output {
+    let output = detail.params.iter().enumerate().find(|(_, p)| byref::is_output(p));
+    if let Some((position, param)) = output
+        && call.kind == CallKind::Get
+    {
         return Err(GenericRefusal::ByReference { at: at(), param: param_ref(position, param) });
     }
     Ok(())
@@ -330,6 +333,12 @@ fn check_argument(
 ) -> Result<(), GenericRefusal> {
     let (position, info) = param;
     let at = call.at.clone();
+    if matches!(arg, GenericArg::Out) {
+        return Err(GenericRefusal::NotAnOutput {
+            at: Box::new(at),
+            param: param_ref(position, info),
+        });
+    }
     if matches!(arg, GenericArg::Missing) {
         if info.optional {
             return Ok(());
@@ -357,18 +366,24 @@ fn check_argument(
     })
 }
 
-/// Checks a generic call against the member's index entry `detail` (see the module docs).
+/// Checks a generic call against the member's index entry `detail` (see the module docs), and
+/// answers how to send its by-reference parameters.
 ///
 /// # Errors
 ///
 /// The first [`GenericRefusal`] found.
-pub fn check(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<(), GenericRefusal> {
+pub fn check(detail: &MemberDetail, call: &SignatureCall<'_>) -> Result<CallPlan, GenericRefusal> {
     check_member(detail, call)?;
     check_count(detail, call)?;
+    let mut plan = CallPlan::default();
     for (position, (info, arg)) in detail.params.iter().zip(call.args).enumerate() {
-        check_argument(call, (position, info), arg)?;
+        if byref::is_output(info) {
+            plan.outputs.extend(byref::check_output(call, (position, info), arg)?);
+        } else {
+            check_argument(call, (position, info), arg)?;
+        }
     }
-    Ok(())
+    Ok(plan)
 }
 
 #[cfg(test)]

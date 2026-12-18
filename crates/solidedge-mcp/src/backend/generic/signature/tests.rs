@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The signature check, table-driven over invented index entries: declared types as the index
-//! writes them, each refusal, and its sentence.
+//! writes them, each refusal, and its sentence; the plan of `out` and `in out` parameters.
 
+use se_com::automation::{ByRefElement, ByRefKind};
 use se_index::db::{Direction, MemberDetail, MemberKind, ParamInfo};
 
 use super::*;
-use crate::backend::generic::{HandleText, ObjectType};
+use crate::backend::generic::{HandleText, ObjectType, OutputParam};
 
 fn param(name: &str, type_text: &str, optional: bool) -> ParamInfo {
     ParamInfo {
@@ -70,11 +71,20 @@ fn named() -> NamedKinds {
     named
 }
 
-fn run(kind: CallKind, detail: &MemberDetail, args: &[GenericArg]) -> Result<(), String> {
+fn plan(kind: CallKind, detail: &MemberDetail, args: &[GenericArg]) -> Result<CallPlan, String> {
     let at = at();
     let named = named();
     let call = SignatureCall { kind, at: &at, args, named: &named };
     check(detail, &call).map_err(|refusal| refusal.to_string())
+}
+
+fn run(kind: CallKind, detail: &MemberDetail, args: &[GenericArg]) -> Result<(), String> {
+    plan(kind, detail, args).map(|_| ())
+}
+
+/// An `out` or `in out` parameter.
+fn output(name: &str, type_text: &str, direction: Direction, optional: bool) -> ParamInfo {
+    ParamInfo { direction: Some(direction), ..param(name, type_text, optional) }
 }
 
 fn int(n: i64) -> GenericArg {
@@ -222,10 +232,11 @@ fn the_member_itself_is_checked_first() {
     restricted.restricted = true;
     let mut vararg = method(vec![param("Items", "SAFEARRAY(VARIANT)", false)]);
     vararg.vararg = true;
-    let mut output = method(vec![param("Size", "double", false)]);
-    if let Some(p) = output.params.first_mut() {
-        p.direction = Some(Direction::InOut);
-    }
+    let output = detail(
+        MemberKind::Property,
+        &["get"],
+        vec![output("Size", "double*", Direction::InOut, false)],
+    );
     let plain = method(Vec::new());
     let spin = "Widget.Spin (library DemoLib)";
     let cases: [(CallKind, &MemberDetail, Result<(), String>); 10] = [
@@ -274,11 +285,12 @@ fn the_member_itself_is_checked_first() {
             )),
         ),
         (
-            CallKind::Call,
+            CallKind::Get,
             &output,
             Err(format!(
-                "{spin} has an output parameter passed by reference (argument 1 (Size)); \
-                 by-reference arguments are not supported yet (phase 4), so nothing was sent."
+                "{spin} has an output parameter passed by reference (argument 1 (Size)); se_get \
+                 does not pass those, so nothing was sent. Outputs come back from methods, with \
+                 se_call."
             )),
         ),
     ];
@@ -297,4 +309,100 @@ fn the_entry_with_a_signature_is_picked() {
     assert_eq!(pick(&found), Some(&real));
     assert_eq!(pick(std::slice::from_ref(&help_only)), Some(&help_only));
     assert_eq!(pick(&[]), None);
+}
+
+#[test]
+fn outputs_are_planned_with_their_declared_type() {
+    let entry = method(vec![
+        param("Index", "long", false),
+        output("Low", "double*", Direction::Out, false),
+        output("Faces", "SAFEARRAY(IDispatch*)*", Direction::Out, false),
+        output("Params", "SAFEARRAY(double)*", Direction::InOut, false),
+        output("Info", "VARIANT*", Direction::Out, true),
+    ]);
+    let start = GenericArg::Array(vec![Scalar::Number(0.5), Scalar::Int(1)]);
+    let args = [int(1), GenericArg::Out, GenericArg::Out, start, GenericArg::Missing];
+    let planned = |position, name: &str, element, array| OutputParam {
+        position,
+        name: name.to_owned(),
+        kind: ByRefKind { element, array },
+    };
+    let outputs = vec![
+        planned(1, "Low", ByRefElement::F64, false),
+        planned(2, "Faces", ByRefElement::Object, true),
+        planned(3, "Params", ByRefElement::F64, true),
+    ];
+    assert_eq!(plan(CallKind::Call, &entry, &args), Ok(CallPlan { outputs }));
+    // Without outputs the plan is empty.
+    assert_eq!(plan(CallKind::Call, &method(Vec::new()), &[]), Ok(CallPlan::default()));
+}
+
+#[test]
+fn in_out_parameters_take_a_start_value_of_their_type() {
+    let entry = method(vec![
+        output("Turns", "long*", Direction::InOut, false),
+        output("Owner", "Sprocket**", Direction::InOut, false),
+        output("Label", "BSTR*", Direction::InOut, false),
+        output("Any", "VARIANT*", Direction::InOut, false),
+    ]);
+    let fitting: [Vec<GenericArg>; 3] = [
+        vec![int(5), handle(), text("a"), GenericArg::Array(Vec::new())],
+        vec![GenericArg::Out, GenericArg::Null, GenericArg::Out, handle()],
+        vec![int(-5), GenericArg::Out, text(""), GenericArg::Scalar(Scalar::Bool(true))],
+    ];
+    for args in fitting {
+        assert!(plan(CallKind::Call, &entry, &args).is_ok(), "{args:?}");
+    }
+}
+
+#[test]
+fn each_output_mistake_is_refused_with_its_own_sentence() {
+    let entry = method(vec![
+        param("Index", "long", false),
+        output("Size", "double*", Direction::Out, false),
+        output("Turns", "short*", Direction::InOut, true),
+        output("When", "DATE*", Direction::Out, true),
+    ]);
+    let spin = "Widget.Spin (library DemoLib)";
+    let short = |given: &str| {
+        format!(
+            "Argument 3 (Turns) of {spin} is declared short* and takes {{\"out\": true}} or an \
+             integer in the range of its type; {given} was given."
+        )
+    };
+    let cases: [(Vec<GenericArg>, String); 6] = [
+        (
+            vec![GenericArg::Out, GenericArg::Out],
+            format!(
+                "Argument 1 (Index) of {spin} is not an output; {{\"out\": true}} is taken only \
+                 for out and in out parameters."
+            ),
+        ),
+        (
+            vec![int(1), GenericArg::Scalar(Scalar::Number(0.5))],
+            format!(
+                "Argument 2 (Size) of {spin} is an output: give {{\"out\": true}} for it \
+                 ({{\"missing\": true}} when it is optional); its value comes back in the answer."
+            ),
+        ),
+        (
+            vec![int(1), GenericArg::Missing],
+            format!(
+                "Argument 2 (Size) of {spin} is required; {{\"missing\": true}} leaves out \
+                 optional arguments only."
+            ),
+        ),
+        (vec![int(1), GenericArg::Out, text("a")], short("a string")),
+        (vec![int(1), GenericArg::Out, int(70_000)], short("an integer")),
+        (
+            vec![int(1), GenericArg::Out, GenericArg::Missing, GenericArg::Out],
+            format!(
+                "Argument 4 (When) of {spin} is an output declared DATE*, a type these tools \
+                 cannot pass by reference; nothing was sent."
+            ),
+        ),
+    ];
+    for (args, expected) in cases {
+        assert_eq!(run(CallKind::Call, &entry, &args), Err(expected), "{args:?}");
+    }
 }
