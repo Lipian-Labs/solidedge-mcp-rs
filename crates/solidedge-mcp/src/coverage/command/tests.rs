@@ -2,6 +2,7 @@
 //! `coverage` through the command-line parser, and run on a small index of invented IDL.
 
 use std::ffi::OsString;
+use std::io;
 use std::path::Path;
 
 use se_index::db::IndexBuilder;
@@ -137,4 +138,34 @@ fn the_report_goes_to_stdout_or_to_the_out_file() {
     assert_eq!(err, format!("wrote the coverage report to {shown}\n"));
     let saved = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
     assert_eq!(saved, out);
+}
+
+/// A writer that fails on writing, or only on flushing.
+struct Broken {
+    fail_writes: bool,
+}
+
+impl io::Write for Broken {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.fail_writes { Err(io::Error::other("disk full")) } else { Ok(buf.len()) }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(io::Error::other("disk full"))
+    }
+}
+
+#[test]
+fn a_report_that_cannot_reach_stdout_fails_the_command() {
+    let scratch = Scratch::new("coverage-broken");
+    let index = scratch.path().join("index.db");
+    build_index(&index);
+    let args = CoverageArgs { index: Some(index), out: None };
+    for fail_writes in [true, false] {
+        let mut console = Console::new(Broken { fail_writes }, Vec::new());
+        assert_eq!(run(&args, &paths::FixedEnv(&[]), &mut console), EXIT_FAILURE, "{fail_writes}");
+        let (_, err) = console.into_parts();
+        let err = String::from_utf8(err).unwrap().replace("\r\n", "\n");
+        assert_eq!(err, "solidedge-mcp: cannot write the report to stdout: disk full\n");
+    }
 }

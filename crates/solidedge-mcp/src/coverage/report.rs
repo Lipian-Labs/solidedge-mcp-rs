@@ -14,22 +14,41 @@ const TENTHS_PER_PERCENT: u64 = 10;
 /// Halving the whole rounds a share to the nearest tenth.
 const HALF: u64 = 2;
 
-/// The totals rows, in the order the check looks: a label and the verdict counted, `None` for
-/// every parameter refusal together.
-const TOTAL_ROWS: [(&str, Option<Verdict>); 10] = [
-    ("Reachable by `se_get`", Some(Verdict::Get)),
-    ("Reachable by `se_call` (full mode)", Some(Verdict::Call)),
-    ("Refused: only in the help, no signature", Some(Verdict::Refused(Refusal::HelpOnly))),
-    ("Refused: restricted", Some(Verdict::Refused(Refusal::Restricted))),
-    ("Refused: event", Some(Verdict::Refused(Refusal::Event))),
-    ("Refused: write-only property", Some(Verdict::Refused(Refusal::WriteOnly))),
-    ("Refused: variable arguments", Some(Verdict::Refused(Refusal::VariableArguments))),
-    ("Refused: by-reference output parameter", Some(Verdict::Refused(Refusal::ByReference))),
-    ("Refused: a parameter type that cannot be passed", None),
-    ("Refused: denied by name in every mode", Some(Verdict::Refused(Refusal::Denied))),
+/// How a totals row is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// Always.
+    Always,
+    /// Only when its count is not zero.
+    WhenSome,
+}
+
+/// The totals rows, in the order the check looks: a label, the verdict counted (`None` for
+/// every parameter refusal together) and when the row is shown.
+const TOTAL_ROWS: [(&str, Option<Verdict>, Shown); 12] = [
+    ("Reachable by `se_get`", Some(Verdict::Get), Shown::Always),
+    ("Reachable by `se_call` (full mode)", Some(Verdict::Call), Shown::Always),
+    ("Refused: only in the help, no signature", Some(refused(Refusal::HelpOnly)), Shown::Always),
+    ("Refused: restricted", Some(refused(Refusal::Restricted)), Shown::Always),
+    ("Refused: event", Some(refused(Refusal::Event)), Shown::Always),
+    ("Refused: write-only property", Some(refused(Refusal::WriteOnly)), Shown::Always),
+    ("Refused: variable arguments", Some(refused(Refusal::VariableArguments)), Shown::Always),
+    ("Refused: by-reference output parameter", Some(refused(Refusal::ByReference)), Shown::Always),
+    ("Refused: a parameter type that cannot be passed", None, Shown::Always),
+    (TOO_MANY_ROW, Some(refused(Refusal::TooManyArguments)), Shown::WhenSome),
+    ("Refused: denied by name in every mode", Some(refused(Refusal::Denied)), Shown::Always),
+    (OTHER_ROW, Some(refused(Refusal::Other)), Shown::WhenSome),
 ];
+/// The row of members that need more arguments than the tools pass, shown only when there are
+/// some.
+const TOO_MANY_ROW: &str = "Refused: more arguments than the tools pass";
 /// The row of refusals no other row holds, shown only when there are some.
 const OTHER_ROW: &str = "Refused: other (none expected)";
+
+/// The verdict of `refusal`.
+const fn refused(refusal: Refusal) -> Verdict {
+    Verdict::Refused(refusal)
+}
 
 /// The parameter rows: label and reason.
 const PARAMETER_ROWS: [(&str, ParamReason); 4] = [
@@ -97,12 +116,12 @@ fn totals(tally: &Tally) -> Vec<String> {
     let counts = &tally.totals;
     let all = counts.total();
     let count = |verdict: Option<Verdict>| verdict.map_or(counts.parameters(), |v| counts.get(v));
-    let mut rows: Vec<Vec<String>> =
-        TOTAL_ROWS.iter().map(|(label, v)| share_row(label, count(*v), all)).collect();
-    let other = counts.get(Verdict::Refused(Refusal::Other));
-    if other > 0 {
-        rows.push(share_row(OTHER_ROW, other, all));
-    }
+    let mut rows: Vec<Vec<String>> = TOTAL_ROWS
+        .iter()
+        .map(|(label, v, shown)| (label, count(*v), shown))
+        .filter(|(_, n, shown)| *n > 0 || **shown == Shown::Always)
+        .map(|(label, n, _)| share_row(label, n, all))
+        .collect();
     rows.push(share_row("All members", all, all));
     let mut out = vec!["## Totals".to_owned(), String::new()];
     out.extend(table(&["Verdict", "Members", "Share"], &rows));

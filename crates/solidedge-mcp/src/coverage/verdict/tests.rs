@@ -23,6 +23,14 @@ fn method(name: &str, params: &[&str]) -> MemberDetail {
     m
 }
 
+/// `detail` with optional parameters of `types` added at the end.
+fn with_optional(mut detail: MemberDetail, types: &[&str]) -> MemberDetail {
+    for type_text in types {
+        detail.params.push(ParamInfo { optional: true, ..param(type_text, Direction::In) });
+    }
+    detail
+}
+
 fn property(accessors: &[&str], params: &[&str]) -> MemberDetail {
     let mut m = member("Girth", MemberKind::Property, accessors);
     m.params = params.iter().map(|t| param(t, Direction::In)).collect();
@@ -150,4 +158,40 @@ fn writable_properties_have_a_setter() {
     // The access column plays no part: the accessors decide.
     let odd = MemberDetail { access: Some(Access::ReadOnly), ..property(&["put"], &[]) };
     assert!(is_writable_property(&odd));
+}
+
+#[test]
+fn an_optional_parameter_the_tools_cannot_pass_is_left_out() {
+    let cases = [
+        ("optional date", with_optional(method("Spin", &["double"]), &["DATE"]), Verdict::Call),
+        ("optional record", with_optional(method("Spin", &[]), &["Point3"]), Verdict::Call),
+        ("required date", method("Spin", &["double", "DATE"]), parameter(ParamReason::DateLike)),
+        (
+            "required date before an optional one",
+            with_optional(method("Spin", &["DATE"]), &["DATE"]),
+            parameter(ParamReason::DateLike),
+        ),
+    ];
+    for (what, detail, expected) in cases {
+        assert_eq!(verdict(&detail, &named()), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_member_needing_more_arguments_than_the_tools_pass_is_refused() {
+    // The tools pass at most 32 arguments in one call.
+    assert_eq!(MAX_ARGUMENTS, 32);
+    let required = |n: usize| method("Spin", &vec!["long"; n]);
+    let too_many = refused(Refusal::TooManyArguments);
+    let dated: Vec<&str> = ["long"; 32].into_iter().chain(["DATE"]).collect();
+    let cases = [
+        ("32 required", required(32), Verdict::Call),
+        ("33 required", required(33), too_many),
+        ("30 required and 5 optional", with_optional(required(30), &["long"; 5]), Verdict::Call),
+        ("33 property indexes", property(&["get"], &["long"; 33]), too_many),
+        ("a type refusal first", method("Spin", &dated), parameter(ParamReason::DateLike)),
+    ];
+    for (what, detail, expected) in cases {
+        assert_eq!(verdict(&detail, &named()), expected, "{what}");
+    }
 }

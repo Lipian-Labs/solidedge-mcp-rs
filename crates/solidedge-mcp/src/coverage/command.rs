@@ -55,8 +55,10 @@ pub fn run<O: Write, E: Write>(
         Err(err) => return fail(console, &format!("reading the index failed: {err}")),
     };
     let Some(file) = &args.out else {
-        console.out(report.trim_end());
-        return EXIT_OK;
+        return match console.try_out(report.trim_end()) {
+            Ok(()) => EXIT_OK,
+            Err(err) => fail(console, &format!("cannot write the report to stdout: {err}")),
+        };
     };
     match std::fs::write(file, report) {
         Ok(()) => {

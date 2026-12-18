@@ -24,7 +24,7 @@ const REPORT_WORDS: &str = "
     Parameter parameter passed Properties properties property Reachable reachable readable
     readonly Reason Record records reference refusals Refused restricted runs se Share signature
     signatures Solid solidedge that The the tool tools Totals type types unknown variable
-    Verdict version what with write writes written
+    Verdict version what with write writes written more than pass
 ";
 
 /// The runs of letters in `line`.

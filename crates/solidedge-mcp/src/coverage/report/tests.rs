@@ -111,6 +111,18 @@ fn other_refusals_get_a_row_only_when_there_are_some() {
 }
 
 #[test]
+fn members_needing_too_many_arguments_get_a_row_only_when_there_are_some() {
+    let mut tally = small_tally();
+    assert!(!render(&tally).contains(TOO_MANY_ROW));
+    add(&mut tally, "BetaLib", (Verdict::Refused(Refusal::TooManyArguments), 1));
+    let text = render(&tally);
+    let row = "| Refused: more arguments than the tools pass | 1 | 0.1% |";
+    let denied = "| Refused: denied by name in every mode |";
+    // In the order the check looks: after the parameter types, before the deny rule.
+    assert!(text.find(row) < text.find(denied) && text.contains(row), "{text}");
+}
+
+#[test]
 fn an_index_without_provenance_says_so() {
     let text = render(&Tally::default());
     assert!(text.contains("\nThe index records no version or build date.\n"));

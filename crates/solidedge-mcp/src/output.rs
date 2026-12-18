@@ -38,6 +38,17 @@ impl<O: Write, E: Write> Console<O, E> {
         drop(writeln!(self.out, "{text}"));
     }
 
+    /// Write `text` and a line break to the result stream (stdout) and flush it, reporting a
+    /// failure: for a report whose loss must change the exit code.
+    ///
+    /// # Errors
+    ///
+    /// The error of the write or of the flush.
+    pub fn try_out(&mut self, text: &str) -> io::Result<()> {
+        writeln!(self.out, "{text}")?;
+        self.out.flush()
+    }
+
     /// Write `text` and a line break to the diagnostic stream (stderr).
     pub fn err(&mut self, text: &str) {
         drop(writeln!(self.err, "{text}"));

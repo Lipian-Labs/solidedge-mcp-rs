@@ -4,12 +4,15 @@
 //! The verdict comes from the functions the tools run, not from rules written again here: the
 //! member goes through [`signature::check`] as `se_get` (a property, event or constant) or
 //! `se_call` (a method) would send it, with one argument per parameter that fits the parameter's
-//! class ([`classify`]), and a method that passes goes through [`policy::check`] in `full` mode.
+//! class ([`classify`]) or, for an optional one whose type cannot be passed, left out. A member
+//! that passes must need no more arguments than the tools pass ([`MAX_ARGUMENTS`]), and a method
+//! then goes through [`policy::check`] in `full` mode.
 //! So a parameter is refused exactly when the tools cannot pass it, and the first refusal the
 //! check finds is the verdict. Only the sub-reason of a parameter type that cannot be passed
 //! ([`ParamReason`]) is decided here, and it only sorts refusals the check already made.
 
-use se_index::db::{MemberDetail, MemberKind};
+use se_com::automation::MAX_ARGUMENTS;
+use se_index::db::{MemberDetail, MemberKind, ParamInfo};
 
 use crate::backend::generic::refusal::{FoundKind, MemberRef, Rule};
 use crate::backend::generic::signature::{
@@ -49,6 +52,8 @@ pub enum Refusal {
     ByReference,
     /// Has a parameter whose type the tools cannot pass.
     Parameter(ParamReason),
+    /// Needs more arguments than the tools pass in one call.
+    TooManyArguments,
     /// A method the deny rule refuses in every mode.
     Denied,
     /// Any other refusal of the check (a constant, for example); none is expected.
@@ -86,10 +91,26 @@ fn sample(class: ParamClass) -> GenericArg {
     }
 }
 
-/// One fitting argument per parameter of `detail`.
+/// The argument a client would send for `param`: one that fits its class, or a left-out one
+/// for an optional parameter whose type cannot be passed (the check accepts a left-out
+/// optional argument before it looks at the type).
+fn sample_for(param: &ParamInfo, named: &NamedKinds) -> GenericArg {
+    let class = classify(param.type_text.as_deref().unwrap_or_default(), named, MAX_ALIAS_DEPTH);
+    if param.optional && class == ParamClass::Unsupported {
+        return GenericArg::Missing;
+    }
+    sample(class)
+}
+
+/// One argument per parameter of `detail`.
 fn sample_args(detail: &MemberDetail, named: &NamedKinds) -> Vec<GenericArg> {
-    let class = |text: Option<&str>| classify(text.unwrap_or_default(), named, MAX_ALIAS_DEPTH);
-    detail.params.iter().map(|p| sample(class(p.type_text.as_deref()))).collect()
+    detail.params.iter().map(|p| sample_for(p, named)).collect()
+}
+
+/// The fewest arguments a call of `detail` passes: up to its last required parameter, as
+/// arguments are positional and only trailing optional ones can be left off.
+fn fewest_arguments(detail: &MemberDetail) -> usize {
+    detail.params.iter().rposition(|p| !p.optional).map_or(0, |last| last.saturating_add(1))
 }
 
 /// Why a parameter declared `type_text` cannot be passed, following at most `budget` alias
@@ -147,9 +168,13 @@ pub fn verdict(detail: &MemberDetail, named: &NamedKinds) -> Verdict {
     let at = MemberRef { object, member: detail.name.clone() };
     let args = sample_args(detail, named);
     let call = SignatureCall { kind, at: &at, args: &args, named };
-    let checked = signature::check(detail, &call)
-        .and_then(|()| policy::check(Mode::Full, kind, &detail.name));
-    match (checked, kind) {
+    if let Err(refused) = signature::check(detail, &call) {
+        return Verdict::Refused(refusal(&refused, named));
+    }
+    if fewest_arguments(detail) > MAX_ARGUMENTS {
+        return Verdict::Refused(Refusal::TooManyArguments);
+    }
+    match (policy::check(Mode::Full, kind, &detail.name), kind) {
         (Ok(()), CallKind::Get) => Verdict::Get,
         (Ok(()), CallKind::Call) => Verdict::Call,
         (Err(refused), _) => Verdict::Refused(refusal(&refused, named)),
