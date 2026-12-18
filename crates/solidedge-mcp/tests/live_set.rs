@@ -239,7 +239,7 @@ async fn a_value_that_took_is_read_before_and_after() {
         text,
         format!(
             "{RATIO} on object obj-1-1-1-1: set.\n- before: number 2\n- sent: integer 3\n- now: \
-             number 3\n"
+             integer 3\n"
         )
     );
     assert_eq!(log, ["get Ratio", "put Ratio", "get Ratio"]);
