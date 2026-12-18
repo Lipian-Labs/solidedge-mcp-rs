@@ -11,6 +11,14 @@
 //! index ([`signature`]) and applies the permission mode ([`policy`]). Only when the check
 //! passes is anything sent. Every refusal is a [`GenericRefusal`] with a sentence of its own.
 //!
+//! # By-reference outputs
+//!
+//! A method's `out` and `in out` parameters are passed by reference (decision 17 in
+//! `docs/plan.md`): the client gives `{"out": true}` ([`GenericArg::Out`]) or, for `in out`, a
+//! start value; the check answers which type each must be sent as ([`byref::CallPlan`], from
+//! the declared type, never guessed), and the answer carries each output by its parameter's
+//! name ([`GenericOutput`]).
+//!
 //! # Kept handles
 //!
 //! An object a generic call returns is kept past the call, so the client can pass it as a
@@ -23,10 +31,12 @@
 
 use std::fmt;
 
+pub mod byref;
 pub mod policy;
 pub mod refusal;
 pub mod signature;
 
+pub use byref::{CallPlan, OutputParam};
 pub use refusal::{GenericRefusal, HandlePlace, LiveReason};
 
 /// The most object handles the generic tools keep at once.
@@ -125,6 +135,8 @@ pub enum GenericArg {
     Null,
     /// A one-dimensional array of plain values, at most [`MAX_ARG_ARRAY_ITEMS`].
     Array(Vec<Scalar>),
+    /// `{"out": true}`: an `out` or `in out` parameter whose value comes back in the answer.
+    Out,
 }
 
 impl GenericArg {
@@ -140,6 +152,7 @@ impl GenericArg {
             Self::Missing => "a left-out argument",
             Self::Null => "null",
             Self::Array(_) => "an array",
+            Self::Out => "{\"out\": true}",
         }
     }
 }
@@ -233,6 +246,17 @@ pub enum GenericValue {
     Array(Vec<GenericValue>),
 }
 
+/// One by-reference output of a generic call, as Solid Edge left it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericOutput {
+    /// The parameter's 0-based position.
+    pub position: usize,
+    /// The parameter's name from the index; empty when the type library gives none.
+    pub name: String,
+    /// Its value.
+    pub value: GenericValue,
+}
+
 /// What a generic call answered.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenericAnswer {
@@ -240,7 +264,9 @@ pub struct GenericAnswer {
     pub target_type: ObjectType,
     /// The value.
     pub value: GenericValue,
-    /// How many handles the generic tools keep now, this answer's included.
+    /// The by-reference outputs, in parameter order (none for most members).
+    pub outputs: Vec<GenericOutput>,
+    /// How many handles the generic tools keep now, this answer's and outputs' included.
     pub kept: usize,
 }
 
@@ -277,8 +303,9 @@ pub enum ReleaseOutcome {
 }
 
 /// The check a generic call runs on the target's live type identity before anything is sent:
-/// the index lookup, the argument check and the permission mode.
-pub type MemberCheck<'a> = &'a dyn Fn(&ObjectType) -> Result<(), GenericRefusal>;
+/// the index lookup, the argument check and the permission mode. It answers how to send the
+/// by-reference parameters ([`CallPlan::default`] when there are none).
+pub type MemberCheck<'a> = &'a dyn Fn(&ObjectType) -> Result<CallPlan, GenericRefusal>;
 
 #[cfg(test)]
 mod tests;

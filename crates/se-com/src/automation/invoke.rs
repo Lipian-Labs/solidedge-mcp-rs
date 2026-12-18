@@ -302,8 +302,10 @@ pub(crate) fn invoke(
     // Out of range until the server sets it, so a server that names no argument blames none.
     let mut arg_err = u32::MAX;
     // SAFETY: `params` points at `rgvarg` (`cArgs` live variants) and, for a put, at one named
-    // id; both outlive the call. The callee only reads the arguments (none are by reference), so
-    // they stay owned by `rgvarg` and are cleared once when it drops. `result` is `VT_EMPTY` and
+    // id; both outlive the call. The callee only reads the arguments; a by-reference one
+    // (`byref.rs`) points at storage the caller owns and keeps alive past this call, and owns
+    // nothing itself. They stay owned by `rgvarg` and are cleared once when it drops (clearing a
+    // `VT_BYREF` variant leaves what it points at alone). `result` is `VT_EMPTY` and
     // owned by its guard; `excep` is zeroed and owned by its guard; `arg_err` is a live local.
     let outcome = unsafe {
         disp.Invoke(

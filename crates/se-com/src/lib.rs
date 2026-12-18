@@ -12,9 +12,10 @@
 //!   timeout per request, with a busy rule for calls that cannot be abandoned; busy retry
 //!   through a COM message filter inside each request's timeout; a modal-dialog probe that reads
 //!   the server's main window without the worker and without sending it a message; one typed
-//!   error, [`automation::AutomationError`]. By-reference arguments, multi-dimensional arrays
-//!   and records are refused as unsupported until phase 4. Threading rule: only plain values and
-//!   handles cross threads; see the module docs.
+//!   error, [`automation::AutomationError`]; by-reference arguments for `out` and `in out`
+//!   parameters, typed by the caller. Multi-dimensional arrays and records are refused as
+//!   unsupported. Threading rule: only plain values and handles cross threads; see the module
+//!   docs.
 //! - [`volume`] (Windows only): which kind of drive a drive letter is (`GetDriveTypeW`), so a
 //!   tool that writes files can refuse network drives.
 //!

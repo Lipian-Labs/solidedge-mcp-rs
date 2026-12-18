@@ -108,7 +108,7 @@ fn array(items: &[Value], at: usize) -> Result<GenericArg, String> {
     Ok(GenericArg::Array(out))
 }
 
-/// `{"handle": "obj-..."}` or `{"missing": true}`.
+/// `{"handle": "obj-..."}`, `{"missing": true}` or `{"out": true}`.
 fn object(fields: &serde_json::Map<String, Value>, at: usize) -> Result<GenericArg, String> {
     let only = |key: &str| fields.len() == 1 && fields.contains_key(key);
     if only("handle")
@@ -125,9 +125,12 @@ fn object(fields: &serde_json::Map<String, Value>, at: usize) -> Result<GenericA
     if only("missing") && fields.get("missing") == Some(&Value::Bool(true)) {
         return Ok(GenericArg::Missing);
     }
+    if only("out") && fields.get("out") == Some(&Value::Bool(true)) {
+        return Ok(GenericArg::Out);
+    }
     Err(format!(
-        "Argument {at} is an object that is neither {{\"handle\": \"obj-...\"}} nor \
-         {{\"missing\": true}}; no other object is taken."
+        "Argument {at} is an object that is not {{\"handle\": \"obj-...\"}}, \
+         {{\"missing\": true}} or {{\"out\": true}}; no other object is taken."
     ))
 }
 

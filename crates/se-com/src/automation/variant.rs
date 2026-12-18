@@ -28,6 +28,7 @@ use windows::Win32::System::Variant::{
 };
 use windows::core::{BSTR, IUnknown, Interface};
 
+use super::array_kind;
 use super::error::AutomationError;
 use super::handles::HandleTable;
 use super::invoke::is_disconnect;
@@ -84,7 +85,7 @@ impl OwnedVariant {
     }
 
     /// A variant of type `vt` whose payload `fill` writes.
-    fn with(vt: VARENUM, fill: impl FnOnce(&mut VARIANT_0_0_0)) -> Self {
+    pub(crate) fn with(vt: VARENUM, fill: impl FnOnce(&mut VARIANT_0_0_0)) -> Self {
         let mut v = VARIANT::default();
         let inner = header_mut(&mut v);
         inner.vt = vt;
@@ -146,7 +147,7 @@ impl Budget {
         Ok(())
     }
 
-    fn elements(&mut self, count: usize) -> Result<(), AutomationError> {
+    pub(crate) fn elements(&mut self, count: usize) -> Result<(), AutomationError> {
         self.elements = self.elements.saturating_add(count);
         if self.elements > MAX_ARRAY_ELEMENTS {
             return Err(too_large(
@@ -519,6 +520,10 @@ fn array_from(
     }
     let element_vt = VARENUM(vt & VT_TYPEMASK.0);
     let expected = element_size(element_vt).ok_or_else(|| unsupported(vt, context))?;
+    // SAFETY: as above.
+    if !unsafe { array_kind::agrees(psa, element_vt) } {
+        return Err(unsupported(vt, &format!("{context} (array of another element type)")));
+    }
     // SAFETY: as above; dimension 1 exists.
     let actual = unsafe { SafeArrayGetElemsize(psa) };
     if usize::try_from(actual).ok() != Some(expected) {

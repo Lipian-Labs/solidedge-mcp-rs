@@ -76,10 +76,20 @@
 //! [`MAX_ARRAY_ELEMENTS`] per request or result. `VT_DATE` stays the OLE `f64`
 //! ([`OleDate::to_civil`] converts it); `VT_CY` and `VT_DECIMAL` are kept exactly
 //! ([`Currency`], [`Decimal`]) rather than rounded to `f64` or refused, because properties of
-//! those types exist and an exact value costs nothing. Deliberately unsupported until phase 4, as
-//! [`AutomationError::UnsupportedType`]: `VT_BYREF` (by-reference outputs), arrays of more than
-//! one dimension or of arrays, `VT_RECORD`, `VT_UNKNOWN` without `IDispatch`, and every other
-//! `VARTYPE` not in the table.
+//! those types exist and an exact value costs nothing. Deliberately unsupported, as
+//! [`AutomationError::UnsupportedType`]: a `VT_BYREF` result, arrays of more than one dimension
+//! or of arrays, `VT_RECORD`, `VT_UNKNOWN` without `IDispatch`, and every other `VARTYPE` not in
+//! the table.
+//!
+//! # By-reference arguments
+//!
+//! [`Session::call_by_ref`] calls a method with some arguments passed by reference
+//! ([`Argument::ByRef`]), for `out` and `in out` parameters, and answers the return value and
+//! each by-reference argument as the server left it ([`CallOutputs`]). The caller names the type
+//! each one points at ([`ByRefKind`]: `VT_R8`, `VT_R4`, `VT_I4`, `VT_UI4`, `VT_I2`, `VT_UI1`,
+//! `VT_BOOL`, `VT_BSTR`, `VT_DISPATCH` or `VT_VARIANT`, or a one-dimensional array of one of
+//! them) and may give a start value. The storage is owned by the worker for the call and freed
+//! afterwards on every path; `byref.rs` has the details.
 //!
 //! # Handles
 //!
@@ -165,6 +175,11 @@ mod value;
 
 // COM calls need `unsafe`; these modules opt in, each block with a `// SAFETY:` note.
 #[allow(unsafe_code)]
+mod array_kind;
+#[allow(unsafe_code)]
+mod byref;
+mod byref_call;
+#[allow(unsafe_code)]
 mod connect;
 #[allow(unsafe_code)]
 mod filter;
@@ -188,6 +203,11 @@ mod tests;
 #[allow(unsafe_code)]
 mod object_array_tests;
 
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod byref_tests;
+
+pub use byref::{Argument, ByRef, ByRefElement, ByRefKind, CallOutputs};
 pub use connect::{
     ActiveObject, Connector, CreatedObject, DESIGN_MANAGER_PROG_ID, MAX_PROG_ID_LEN,
     SOLID_EDGE_PROG_ID,

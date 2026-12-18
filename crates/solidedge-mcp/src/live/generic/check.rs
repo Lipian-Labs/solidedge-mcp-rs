@@ -11,7 +11,7 @@ use crate::backend::generic::signature::{
     self, MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall,
 };
 use crate::backend::generic::{
-    CallKind, GenericArg, GenericRefusal, GenericRequest, ObjectType, policy,
+    CallKind, CallPlan, GenericArg, GenericRefusal, GenericRequest, ObjectType, policy,
 };
 use crate::mode::Mode;
 
@@ -93,13 +93,14 @@ impl Checker {
         }
     }
 
-    /// Checks the member on `object`, the target's live type identity.
+    /// Checks the member on `object`, the target's live type identity, and answers how to send
+    /// its by-reference parameters.
     ///
     /// # Errors
     ///
     /// The first [`GenericRefusal`] found: not in the index, a signature or argument that does
     /// not fit, a method the mode does not allow, or an index that cannot be read.
-    pub fn check(&self, object: &ObjectType) -> Result<(), GenericRefusal> {
+    pub fn check(&self, object: &ObjectType) -> Result<CallPlan, GenericRefusal> {
         let at = MemberRef { object: object.clone(), member: self.member.clone() };
         let found = self
             .index
@@ -109,7 +110,8 @@ impl Checker {
             signature::pick(&found).ok_or_else(|| GenericRefusal::NotInIndex(at.clone()))?;
         let named = named_kinds(&self.index, signature::named_types(detail))?;
         let call = SignatureCall { kind: self.kind, at: &at, args: &self.args, named: &named };
-        signature::check(detail, &call)?;
-        policy::check(self.mode, self.kind, &detail.name)
+        let plan = signature::check(detail, &call)?;
+        policy::check(self.mode, self.kind, &detail.name)?;
+        Ok(plan)
     }
 }

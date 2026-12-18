@@ -8,15 +8,18 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use se_com::automation::{Access, AutomationError, Handle, Target, TypeIdentity, Value};
+use se_com::automation::{
+    Access, Argument, AutomationError, ByRef, ByRefElement, ByRefKind, CallOutputs, Handle, Target,
+    TypeIdentity, Value,
+};
 
 use super::super::{Automation, ItemAccess, Reader, retry_releases};
 use super::{Ask, Kept, call, release};
-use crate::backend::generic::refusal::{LiveReason, MemberRef};
+use crate::backend::generic::refusal::{LiveReason, MemberRef, ParamRef};
 use crate::backend::generic::{
-    CallKind, GenericAnswer, GenericArg, GenericOutcome, GenericRefusal, GenericRequest,
-    GenericTarget, GenericValue, HandlePlace, HandleText, KeptObject, MAX_KEPT_HANDLES, ObjectType,
-    ReleaseOutcome, ReleaseRequest, Scalar,
+    CallKind, CallPlan, GenericAnswer, GenericArg, GenericOutcome, GenericOutput, GenericRefusal,
+    GenericRequest, GenericTarget, GenericValue, HandlePlace, HandleText, KeptObject,
+    MAX_KEPT_HANDLES, ObjectType, OutputParam, ReleaseOutcome, ReleaseRequest, Scalar,
 };
 use crate::backend::{BackendError, DialogInfo};
 
@@ -38,6 +41,8 @@ struct Fake {
     log: Mutex<Vec<String>>,
     no_active_document: bool,
     release_fails: Mutex<bool>,
+    /// The arguments of every by-reference call.
+    by_ref: Mutex<Vec<Vec<Argument>>>,
 }
 
 impl Fake {
@@ -103,6 +108,31 @@ impl Automation for Fake {
         self.answer("call", target, name)
     }
 
+    fn call_by_ref(
+        &self,
+        target: Target,
+        name: &str,
+        args: &[Argument],
+    ) -> Result<CallOutputs, AutomationError> {
+        let id = self.id(target)?;
+        self.log.lock().unwrap().push(format!("call_by_ref {id}.{name}"));
+        self.by_ref.lock().unwrap().push(args.to_vec());
+        let outputs = match name {
+            "Extents" => vec![Value::Float(0.0), Value::Float(0.03)],
+            "Faces" => {
+                vec![Value::Array(vec![self.mint("doc"), self.mint("doc")]), Value::Nothing]
+            }
+            _ => {
+                return Err(AutomationError::MemberNotFound {
+                    member: name.to_owned(),
+                    access: Access::Call,
+                    hresult: DISP_E_MEMBERNOTFOUND,
+                });
+            }
+        };
+        Ok(CallOutputs { value: Value::Int(2), outputs })
+    }
+
     fn release(&self, handle: Handle) -> Result<(), AutomationError> {
         if *self.release_fails.lock().unwrap() {
             return Err(AutomationError::Busy {
@@ -148,8 +178,8 @@ fn kept_object(slot: u32, name: &str, library: &str) -> GenericValue {
     })
 }
 
-fn pass(_: &ObjectType) -> Result<(), GenericRefusal> {
-    Ok(())
+fn pass(_: &ObjectType) -> Result<CallPlan, GenericRefusal> {
+    Ok(CallPlan::default())
 }
 
 /// Runs one call with a reader that is gone when this returns; the handles left for later.
@@ -195,6 +225,7 @@ fn a_plain_get_keeps_nothing() {
         GenericOutcome::Answered(GenericAnswer {
             target_type: app(),
             value: GenericValue::Text("Demo".to_owned()),
+            outputs: Vec::new(),
             kept: 0,
         })
     );
@@ -212,6 +243,7 @@ fn objects_are_kept_and_taken_as_targets_and_arguments() {
         GenericOutcome::Answered(GenericAnswer {
             target_type: app(),
             value: kept_object(1, "Documents", "DemoLib"),
+            outputs: Vec::new(),
             kept: 1,
         })
     );
@@ -225,6 +257,7 @@ fn objects_are_kept_and_taken_as_targets_and_arguments() {
         GenericOutcome::Answered(GenericAnswer {
             target_type: object("Documents", "DemoLib"),
             value: kept_object(2, "PartDocument", "PartLib"),
+            outputs: Vec::new(),
             kept: 2,
         })
     );
@@ -401,4 +434,118 @@ fn the_leftover_retry_never_touches_kept_handles() {
     retry_releases(&fake, &mut leftover);
     assert!(leftover.is_empty());
     assert_eq!((fake.live(), kept.len()), (1, 1), "the kept object lives on");
+}
+
+/// The plan of `members`: (position, name, element, array).
+fn plan(members: &[(usize, &str, ByRefElement, bool)]) -> CallPlan {
+    let outputs = members.iter().map(|(position, name, element, array)| OutputParam {
+        position: *position,
+        name: (*name).to_owned(),
+        kind: ByRefKind { element: *element, array: *array },
+    });
+    CallPlan { outputs: outputs.collect() }
+}
+
+/// A call of `member` on the application with `args`, checked by a check that answers
+/// `planned`.
+fn run_planned(
+    fake: &Fake,
+    kept: &mut Kept,
+    (member, args, planned): (&str, Vec<GenericArg>, &CallPlan),
+) -> GenericOutcome {
+    let mut asked = request(CallKind::Call, GenericTarget::Application, member);
+    asked.args = args;
+    let check = |_: &ObjectType| Ok(planned.clone());
+    run_with(fake, kept, Ask { request: &asked, check: &check }).0.unwrap()
+}
+
+fn byref(element: ByRefElement, array: bool, start: Option<Value>) -> Argument {
+    Argument::ByRef(ByRef { kind: ByRefKind { element, array }, start })
+}
+
+#[test]
+fn outputs_are_sent_by_reference_and_named_in_the_answer() {
+    let fake = Fake::default();
+    let mut kept = Kept::default();
+    let min = (0, "Low", ByRefElement::F64, false);
+    let planned = plan(&[min, (1, "High", ByRefElement::F64, false)]);
+    let args = vec![GenericArg::Out, GenericArg::Out];
+    let outcome = run_planned(&fake, &mut kept, ("Extents", args, &planned));
+    let GenericOutcome::Answered(answer) = outcome else { panic!("{outcome:?}") };
+    assert_eq!(answer.value, GenericValue::Int(2));
+    let output = |position, name: &str, value| GenericOutput {
+        position,
+        name: name.to_owned(),
+        value: GenericValue::Number(value),
+    };
+    assert_eq!(answer.outputs, [output(0, "Low", 0.0), output(1, "High", 0.03)]);
+    let sent = fake.by_ref.lock().unwrap().clone();
+    let out = byref(ByRefElement::F64, false, None);
+    assert_eq!(sent, [vec![out.clone(), out]]);
+    assert_eq!(fake.log(), ["call_by_ref app.Extents"]);
+}
+
+#[test]
+fn start_values_and_left_out_outputs_are_sent_as_given() {
+    let fake = Fake::default();
+    let mut kept = Kept::default();
+    let planned = plan(&[(0, "Params", ByRefElement::F64, true)]);
+    let start = GenericArg::Array(vec![Scalar::Number(0.5), Scalar::Int(1)]);
+    let args = vec![start, GenericArg::Missing];
+    let outcome = run_planned(&fake, &mut kept, ("Extents", args, &planned));
+    assert!(matches!(outcome, GenericOutcome::Answered(_)), "{outcome:?}");
+    let sent = fake.by_ref.lock().unwrap().clone();
+    let start = Value::Array(vec![Value::Float(0.5), Value::Int(1)]);
+    let params = byref(ByRefElement::F64, true, Some(start));
+    assert_eq!(sent, [vec![params, Argument::Value(Value::MISSING)]]);
+}
+
+#[test]
+fn object_outputs_are_kept_and_a_null_one_is_nothing() {
+    let fake = Fake::default();
+    let mut kept = Kept::default();
+    let faces = (0, "Faces", ByRefElement::Object, true);
+    let planned = plan(&[faces, (1, "Owner", ByRefElement::Object, false)]);
+    let outcome = run_planned(&fake, &mut kept, ("Faces", vec![GenericArg::Out; 2], &planned));
+    let GenericOutcome::Answered(answer) = outcome else { panic!("{outcome:?}") };
+    let faces = GenericValue::Array(vec![
+        kept_object(1, "PartDocument", "PartLib"),
+        kept_object(2, "PartDocument", "PartLib"),
+    ]);
+    let values: Vec<&GenericValue> = answer.outputs.iter().map(|o| &o.value).collect();
+    assert_eq!(values, [&faces, &GenericValue::Nothing]);
+    assert_eq!((answer.kept, fake.live(), kept.len()), (2, 2, 2));
+}
+
+#[test]
+fn output_objects_past_the_cap_are_given_back_whole() {
+    let fake = Fake::default();
+    let mut kept = Kept::default();
+    let filler: Vec<Handle> = (0..MAX_KEPT_HANDLES - 1)
+        .map(|i| format!("obj-1-1-{}-1", i.wrapping_add(100)).parse().unwrap())
+        .collect();
+    filler.iter().for_each(|h| kept.add(*h));
+    let planned = plan(&[(0, "Faces", ByRefElement::Object, true)]);
+    let outcome = run_planned(&fake, &mut kept, ("Faces", vec![GenericArg::Out], &planned));
+    assert_eq!(
+        outcome,
+        GenericOutcome::Refused(GenericRefusal::CapReached { kept: MAX_KEPT_HANDLES - 1, more: 2 })
+    );
+    assert_eq!(fake.live(), 0, "both objects were released");
+}
+
+#[test]
+fn an_out_marker_the_plan_does_not_send_is_refused_before_anything_is_sent() {
+    let fake = Fake::default();
+    let mut kept = Kept::default();
+    let none = CallPlan::default();
+    let outcome = run_planned(&fake, &mut kept, ("Extents", vec![GenericArg::Out], &none));
+    assert_eq!(
+        outcome,
+        GenericOutcome::Refused(GenericRefusal::NotAnOutput {
+            at: Box::new(MemberRef { object: app(), member: "Extents".to_owned() }),
+            param: ParamRef { position: 0, name: String::new() },
+        })
+    );
+    assert!(fake.log().is_empty());
 }

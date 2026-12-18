@@ -13,11 +13,14 @@
 //! 5 s; on a timeout or a busy Solid Edge the test stops at once without retrying. When Solid
 //! Edge is not running it says so and passes. With nothing kept the session must hold no
 //! object handle after every backend call, and exactly the kept ones otherwise.
+//!
+//! The by-reference part (`live_generic_real/byref.rs`) creates one new part document with a
+//! block and reads outputs from its body and one of its edges; see there.
 
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::generic::{
-    CallKind, GenericArg, GenericTarget, GenericValue, HandleText, ObjectType, Scalar,
+    CallKind, CallPlan, GenericArg, GenericTarget, GenericValue, HandleText, ObjectType, Scalar,
 };
 use solidedge_mcp::backend::{
     Backend, BackendError, ComBackend, ErrorKind, GenericOutcome, GenericRefusal, GenericRequest,
@@ -54,7 +57,7 @@ mod support {
         let seen = std::sync::Mutex::new(None);
         let check = |t: &ObjectType| {
             *seen.lock().unwrap() = Some(t.clone());
-            Ok::<(), GenericRefusal>(())
+            Ok::<CallPlan, GenericRefusal>(CallPlan::default())
         };
         let started = Instant::now();
         let outcome = backend.generic(request, &check);
@@ -105,6 +108,10 @@ mod support {
 }
 
 use support::*;
+
+#[cfg(test)]
+#[path = "live_generic_real/byref.rs"]
+mod byref;
 
 #[test]
 #[ignore = "needs a running Solid Edge; reads properties only"]

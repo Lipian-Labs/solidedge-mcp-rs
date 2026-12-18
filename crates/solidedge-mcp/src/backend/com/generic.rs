@@ -11,13 +11,16 @@
 //! 3. Its live type identity (type name and library) is read from its type information
 //!    (`Session::type_identity`); an object without one is refused as unchecked.
 //! 4. The caller's check runs on it (index lookup, argument types, permission mode).
-//! 5. Only then the get or call is sent. A refusal of Solid Edge for the member or its
-//!    arguments (member not found, argument count, type, parameter not found) is a refusal
-//!    naming the argument when Solid Edge named one; an exception fails the call with Solid
-//!    Edge's own description, as the modeling tools do.
-//! 6. Objects in the answer are kept only when all of them fit under the cap; otherwise the
-//!    reader releases them with everything else and the call is refused. Each kept object's
-//!    type identity is read first, so an error there keeps nothing.
+//! 5. Only then the get or call is sent. A call whose check answered by-reference parameters
+//!    ([`CallPlan`]) goes as `Session::call_by_ref`, each `{"out": true}` or start value sent
+//!    as the type the plan names. A refusal of Solid Edge for the member or its arguments
+//!    (member not found, argument count, type, parameter not found) is a refusal naming the
+//!    argument when Solid Edge named one; an exception fails the call with Solid Edge's own
+//!    description, as the modeling tools do.
+//! 6. Objects in the answer and its outputs are kept only when all of them fit under the cap;
+//!    otherwise the reader releases them with everything else and the call is refused. Each
+//!    kept object's type identity is read first, so an error there keeps nothing. A null object
+//!    output is answered as nothing.
 //!
 //! # Members used
 //!
@@ -30,16 +33,18 @@ use super::{Automation, Object, Reader, degrades, fatal};
 use crate::backend::BackendError;
 use crate::backend::generic::refusal::MemberRef;
 use crate::backend::generic::{
-    CallKind, GenericAnswer, GenericArg, GenericOutcome, GenericRefusal, GenericRequest,
-    GenericTarget, HandlePlace, HandleText, LiveReason, MemberCheck, ObjectType, ReleaseOutcome,
-    ReleaseRequest, Scalar,
+    CallKind, CallPlan, GenericAnswer, GenericArg, GenericOutcome, GenericOutput, GenericRefusal,
+    GenericRequest, GenericTarget, GenericValue, HandlePlace, HandleText, LiveReason, MemberCheck,
+    ObjectType, ReleaseOutcome, ReleaseRequest, Scalar,
 };
+use sending::Sending;
 
 pub(super) use kept::Kept;
 use kept::Lookup;
 
 mod convert;
 mod kept;
+mod sending;
 
 /// Why a call stopped: a refusal (an answer) or a failure (an error).
 enum Stop {
@@ -87,11 +92,11 @@ fn scalar(value: &Scalar) -> Value {
     }
 }
 
-/// The arguments as sent, every handle checked first.
-fn arguments(kept: &Kept, args: &[GenericArg]) -> Result<Vec<Value>, Stop> {
+/// The arguments' values, every handle checked first; `None` for `{"out": true}`.
+fn arguments(kept: &Kept, args: &[GenericArg]) -> Result<Vec<Option<Value>>, Stop> {
     let mut out = Vec::with_capacity(args.len());
     for (position, arg) in args.iter().enumerate() {
-        out.push(match arg {
+        let value = match arg {
             GenericArg::Scalar(value) => scalar(value),
             GenericArg::Handle(text) => {
                 Value::Object(kept_handle(kept, text, HandlePlace::Argument(position))?)
@@ -99,7 +104,12 @@ fn arguments(kept: &Kept, args: &[GenericArg]) -> Result<Vec<Value>, Stop> {
             GenericArg::Missing => Value::MISSING,
             GenericArg::Null => Value::Nothing,
             GenericArg::Array(items) => Value::Array(items.iter().map(scalar).collect()),
-        });
+            GenericArg::Out => {
+                out.push(None);
+                continue;
+            }
+        };
+        out.push(Some(value));
     }
     Ok(out)
 }
@@ -193,32 +203,52 @@ struct Asked<'a> {
     kind: CallKind,
     resolved: Resolved,
     at: &'a MemberRef,
-    args: &'a [Value],
+    args: &'a Sending,
 }
 
-/// Sends the get or call; its objects are recorded by the reader.
+/// The session's answer to the get or call: the return value and the by-reference outputs.
+fn session_answer<A: Automation>(
+    reader: &Reader<'_, A>,
+    asked: &Asked<'_>,
+) -> Result<(Value, Vec<Value>), AutomationError> {
+    let (target, member) = (asked.resolved.target, asked.at.member.as_str());
+    match (asked.kind, asked.args) {
+        (CallKind::Get, Sending::Plain(args)) => {
+            reader.auto.get(target, member, args).map(|value| (value, Vec::new()))
+        }
+        (CallKind::Call, Sending::Plain(args)) => {
+            reader.auto.call(target, member, args).map(|value| (value, Vec::new()))
+        }
+        // `Sending::new` gives by-reference arguments to calls only.
+        (_, Sending::ByRef(args)) => reader
+            .auto
+            .call_by_ref(target, member, args)
+            .map(|answer| (answer.value, answer.outputs)),
+    }
+}
+
+/// Sends the get or call: the return value and the by-reference outputs, their objects
+/// recorded by the reader.
 fn send<A: Automation>(
     reader: &mut Reader<'_, A>,
     kept: &mut Kept,
     asked: &Asked<'_>,
-) -> Result<Value, Stop> {
+) -> Result<(Value, Vec<Value>), Stop> {
     reader.reads = reader.reads.saturating_add(1);
-    let (target, member) = (asked.resolved.target, asked.at.member.as_str());
-    let answer = match asked.kind {
-        CallKind::Get => reader.auto.get(target, member, asked.args),
-        CallKind::Call => reader.auto.call(target, member, asked.args),
-    };
+    let answer = session_answer(reader, asked);
+    let member = asked.at.member.as_str();
     let error = match answer {
-        Ok(value) => {
+        Ok((value, outputs)) => {
             reader.track(&value);
-            return Ok(value);
+            outputs.iter().for_each(|output| reader.track(output));
+            return Ok((value, outputs));
         }
         Err(error) => error,
     };
     if let Some(refusal) = live_refusal(&error, asked.at) {
         return Err(refusal.into());
     }
-    if let Some(handle) = gone_handle(&error, asked.resolved, asked.args) {
+    if let Some(handle) = gone_handle(&error, asked.resolved, &asked.args.values()) {
         return Err(gone(kept, handle));
     }
     let what = format!("{}.{member}", asked.at.object.name);
@@ -238,6 +268,17 @@ pub(super) struct Ask<'a> {
     pub(super) check: MemberCheck<'a>,
 }
 
+/// The outputs, each by its parameter in the plan.
+fn named(plan: &CallPlan, values: impl Iterator<Item = GenericValue>) -> Vec<GenericOutput> {
+    let params = plan.outputs.iter();
+    let outputs = params.zip(values).map(|(param, value)| GenericOutput {
+        position: param.position,
+        name: param.name.clone(),
+        value,
+    });
+    outputs.collect()
+}
+
 /// Runs one checked generic call (see the module docs).
 fn call_checked<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -245,16 +286,20 @@ fn call_checked<A: Automation>(
     ask: Ask<'_>,
 ) -> Result<GenericAnswer, Stop> {
     let request = ask.request;
-    let args = arguments(kept, &request.args)?;
+    let values = arguments(kept, &request.args)?;
     let resolved = resolve(reader, kept, &request.target)?;
     let target_type = identity(reader, kept, resolved)?
         .ok_or_else(|| GenericRefusal::Unchecked { target: request.target.clone() })?;
-    (ask.check)(&target_type)?;
+    let plan = (ask.check)(&target_type)?;
     let at = MemberRef { object: target_type.clone(), member: request.member.clone() };
-    let asked = Asked { kind: request.kind, resolved, at: &at, args: &args };
-    let value = send(reader, kept, &asked)?;
-    let value = convert::keep(reader, kept, value)?;
-    Ok(GenericAnswer { target_type, value, kept: kept.len() })
+    let sending = Sending::new(request.kind, values, (&plan, &at))?;
+    let asked = Asked { kind: request.kind, resolved, at: &at, args: &sending };
+    let (value, outputs) = send(reader, kept, &asked)?;
+    let all = std::iter::once(value).chain(outputs).collect();
+    let mut kept_values = convert::keep(reader, kept, all)?.into_iter();
+    let value = kept_values.next().unwrap_or(GenericValue::Empty);
+    let outputs = named(&plan, kept_values);
+    Ok(GenericAnswer { target_type, value, outputs, kept: kept.len() })
 }
 
 /// `se_get` or `se_call` on the session.

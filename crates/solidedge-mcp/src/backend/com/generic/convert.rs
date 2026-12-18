@@ -74,15 +74,15 @@ fn plain(value: Value, found: &[Found]) -> GenericValue {
     }
 }
 
-/// `value` in plain data with every object kept, or a refusal when they do not all fit (the
-/// reader then releases them with the rest of the call).
+/// `values` (a return value and its outputs) in plain data with every object kept, or a
+/// refusal when they do not all fit (the reader then releases them with the rest of the call).
 pub(super) fn keep<A: Automation>(
     reader: &mut Reader<'_, A>,
     kept: &mut Kept,
-    value: Value,
-) -> Result<GenericValue, Stop> {
+    values: Vec<Value>,
+) -> Result<Vec<GenericValue>, Stop> {
     let mut handles = Vec::new();
-    objects(&value, &mut handles);
+    values.iter().for_each(|value| objects(value, &mut handles));
     if handles.len() > kept.room() {
         return Err(GenericRefusal::CapReached { kept: kept.len(), more: handles.len() }.into());
     }
@@ -94,5 +94,5 @@ pub(super) fn keep<A: Automation>(
         reader.keep(object.handle);
         kept.add(object.handle);
     }
-    Ok(plain(value, &all))
+    Ok(values.into_iter().map(|value| plain(value, &all)).collect())
 }
