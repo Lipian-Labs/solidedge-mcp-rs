@@ -53,6 +53,11 @@ pub(crate) fn reason(error: &BackendError) -> String {
     error.to_string().trim_end_matches('.').to_owned()
 }
 
+/// Whether `error` says Solid Edge is not running, so a put surely changed nothing.
+pub(crate) fn is_not_running(error: &BackendError) -> bool {
+    matches!(error.kind(), ErrorKind::NotRunning)
+}
+
 /// Whether a read of alerts that failed with `error` only means Solid Edge is gone, so there
 /// is nothing to turn on.
 pub(crate) fn is_gone(error: &BackendError) -> bool {

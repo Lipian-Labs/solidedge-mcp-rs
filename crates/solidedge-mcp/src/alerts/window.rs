@@ -143,7 +143,10 @@ pub(crate) struct NotOff {
 /// Why they are not off.
 pub(crate) fn turn_off(switch: &dyn Switch) -> Result<(), NotOff> {
     if let Err(error) = switch.write(false) {
-        return Err(NotOff { reason: text::reason(&error), sent: false });
+        // Only a Solid Edge that is not running surely took nothing; a timeout or a failure
+        // may have turned alerts off, so the restore runs.
+        let sent = !text::is_not_running(&error);
+        return Err(NotOff { reason: text::reason(&error), sent });
     }
     let reason = match switch.read() {
         Ok(Some(false)) => return Ok(()),

@@ -228,7 +228,8 @@ async fn alerts_that_cannot_be_turned_off_refuse_the_call_before_the_tool_runs()
     assert!(is_error(&response));
     assert_eq!(texts(&response), [not_turned_off(&reason(&busy()))]);
     assert!(!*ran.lock().unwrap(), "the tool must not run");
-    assert!(writes(&fake).is_empty());
+    // The put may have got through, so alerts are turned on to be sure.
+    assert_eq!(writes(&fake), [true]);
 }
 
 #[tokio::test]

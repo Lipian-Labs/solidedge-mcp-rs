@@ -241,7 +241,8 @@ async fn alerts_that_cannot_be_turned_off_refuse_the_call_before_it_sends() {
         "Alerts could not be turned off (Solid Edge is busy (an invented call)); nothing was sent."
     );
     assert!(opened_with(&backend).is_empty(), "the tool must not run");
-    assert!(writes(&backend).is_empty());
+    // The put may have got through, so alerts are turned on to be sure.
+    assert_eq!(writes(&backend), [true]);
     client.cancel().await.unwrap();
 }
 
