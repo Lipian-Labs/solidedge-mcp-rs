@@ -55,6 +55,11 @@ const HOLE_DATA: TypeManifest = TypeManifest {
         ("Delete", Used),
         ("Application", NotApplicable(BOOKKEEPING)),
         ("Parent", NotApplicable(BOOKKEEPING)),
+        ("AttributeSets", NotApplicable(BOOKKEEPING)),
+        ("IsAttributeSetPresent", NotApplicable(BOOKKEEPING)),
+        ("DisplayName", NotApplicable(BOOKKEEPING)),
+        ("EdgebarName", NotApplicable(BOOKKEEPING)),
+        ("SystemName", NotApplicable(BOOKKEEPING)),
     ],
 };
 
@@ -110,7 +115,12 @@ const HOLES_2D: TypeManifest = TypeManifest {
 const HOLE_2D: TypeManifest = TypeManifest {
     library: PART,
     type_name: "Hole2d",
-    members: &[("Application", NotApplicable(BOOKKEEPING)), ("Parent", NotApplicable(BOOKKEEPING))],
+    members: &[
+        ("Application", NotApplicable(BOOKKEEPING)),
+        ("Parent", NotApplicable(BOOKKEEPING)),
+        ("AttributeSets", NotApplicable(BOOKKEEPING)),
+        ("IsAttributeSetPresent", NotApplicable(BOOKKEEPING)),
+    ],
 };
 
 /// The manifest of `se_hole`.

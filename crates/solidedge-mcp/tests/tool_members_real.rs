@@ -26,8 +26,7 @@ fn the_manifests_name_only_types_and_members_the_real_index_has() {
     assert!(problems.is_empty(), "{problems:#?}");
     for tool in &scan.tools {
         for counts in &tool.types {
-            let parts =
-                [counts.used, counts.offered, counts.not_applicable, counts.missing.len()];
+            let parts = [counts.used, counts.offered, counts.not_applicable, counts.missing.len()];
             assert_eq!(parts.iter().sum::<usize>(), counts.members, "{}", counts.type_name);
             println!(
                 "{} {}: {} members, {} used, {} offered, {} not applicable, {} missing",

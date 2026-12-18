@@ -36,7 +36,7 @@ fn row(label: String, counts: [usize; COUNTS]) -> Vec<String> {
 
 /// The sums of every type's counts, column by column.
 fn sums(types: &[TypeCounts]) -> [usize; COUNTS] {
-    let mut sums = [0; COUNTS];
+    let mut sums = [0_usize; COUNTS];
     for counts in types {
         for (sum, n) in sums.iter_mut().zip(columns(counts)) {
             *sum = sum.saturating_add(n);
