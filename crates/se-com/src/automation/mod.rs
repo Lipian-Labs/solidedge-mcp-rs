@@ -12,12 +12,16 @@
 //! `worker.rs` for the wait it uses and why). Dropping the last clone stops the worker, which
 //! releases every object and leaves the apartment.
 //!
-//! # Attach, never launch
+//! # Attach, never launch Solid Edge
 //!
 //! [`ActiveObject`] attaches with `GetActiveObject` to the object a running server registered for
 //! its ProgID ([`SOLID_EDGE_PROG_ID`] by default) and never starts one: a server that is not
 //! running is [`AutomationError::NotRunning`]. The attach step sits behind the [`Connector`] trait
-//! so tests can hand the worker another root object. When a call on the root reports that the
+//! so tests can hand the worker another root object. Solid Edge is only ever attached to. The
+//! one connector that may start a server is [`CreatedObject`] (`CoCreateInstance` with
+//! `CLSCTX_LOCAL_SERVER`), kept for helper servers that run hidden and end by themselves once
+//! released, Design Manager ([`DESIGN_MANAGER_PROG_ID`]) in the first place; a failure there is
+//! [`AutomationError::CreateFailed`] with its `HRESULT`. When a call on the root reports that the
 //! server is gone (the `HRESULT`s listed under errors), every handle is dropped, the session is
 //! marked disconnected, the call fails with [`AutomationError::Disconnected`], and only
 //! [`Session::attach`] or the next request on [`Target::Root`] attaches again, under a new epoch.
@@ -127,6 +131,8 @@
 //! | `MK_E_UNAVAILABLE` from `GetActiveObject` | `NotRunning` |
 //! | `CO_E_CLASSSTRING`, `REGDB_E_CLASSNOTREG` from `CLSIDFromProgID` | `UnknownProgId` |
 //! | any other attach failure | `AttachFailed` |
+//! | `REGDB_E_CLASSNOTREG` from `CoCreateInstance` ([`CreatedObject`]) | `UnknownProgId` |
+//! | any other `CoCreateInstance` failure | `CreateFailed` |
 //! | `DISP_E_UNKNOWNNAME`, `DISP_E_MEMBERNOTFOUND` | `MemberNotFound` |
 //! | `DISP_E_BADPARAMCOUNT`, `DISP_E_PARAMNOTOPTIONAL` | `BadArgumentCount` |
 //! | `DISP_E_TYPEMISMATCH` (with `puArgErr`), `DISP_E_OVERFLOW`, `DISP_E_BADVARTYPE` | `TypeMismatch` |
@@ -168,7 +174,10 @@ mod tests;
 #[allow(unsafe_code)]
 mod object_array_tests;
 
-pub use connect::{ActiveObject, Connector, MAX_PROG_ID_LEN, SOLID_EDGE_PROG_ID};
+pub use connect::{
+    ActiveObject, Connector, CreatedObject, DESIGN_MANAGER_PROG_ID, MAX_PROG_ID_LEN,
+    SOLID_EDGE_PROG_ID,
+};
 pub use error::{Access, AutomationError, StartCause};
 pub use filter::{MAX_REPLY_MARGIN, RETRY_MAX_DELAY, RETRY_MIN_DELAY};
 pub use handles::DEFAULT_MAX_HANDLES;

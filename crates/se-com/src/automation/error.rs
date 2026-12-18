@@ -85,6 +85,15 @@ pub enum AutomationError {
         /// The failure, with its `HRESULT`.
         source: windows::core::Error,
     },
+    /// Creating the object of a helper server failed (`CoCreateInstance` of a
+    /// [`CreatedObject`](super::CreatedObject)): the server could not be started, refused, or
+    /// did not offer `IDispatch`.
+    CreateFailed {
+        /// The ProgID asked for.
+        prog_id: String,
+        /// The failure, with its `HRESULT`.
+        source: windows::core::Error,
+    },
     /// COM could not be initialised on the worker thread, or the thread could not be started.
     WorkerStart {
         /// What failed.
@@ -279,9 +288,9 @@ impl AutomationError {
     #[must_use]
     pub fn hresult(&self) -> Option<i32> {
         match self {
-            Self::UnknownProgId { source, .. } | Self::AttachFailed { source, .. } => {
-                Some(source.code().0)
-            }
+            Self::UnknownProgId { source, .. }
+            | Self::AttachFailed { source, .. }
+            | Self::CreateFailed { source, .. } => Some(source.code().0),
             Self::WorkerStart { source: StartCause::Com(e), .. } => Some(e.code().0),
             Self::MemberNotFound { hresult, .. }
             | Self::BadArgumentCount { hresult, .. }
@@ -321,6 +330,11 @@ impl fmt::Display for AutomationError {
             Self::AttachFailed { prog_id, source } => write!(
                 f,
                 "cannot attach to the running {prog_id} (HRESULT {:#010X})",
+                source.code().0
+            ),
+            Self::CreateFailed { prog_id, source } => write!(
+                f,
+                "cannot create an object of {prog_id} (HRESULT {:#010X})",
                 source.code().0
             ),
             Self::WorkerStart { context, source } => {
@@ -409,6 +423,7 @@ impl Error for AutomationError {
         match self {
             Self::UnknownProgId { source, .. }
             | Self::AttachFailed { source, .. }
+            | Self::CreateFailed { source, .. }
             | Self::Com { source, .. } => Some(source),
             // The underlying error itself, COM's or the operating system's.
             Self::WorkerStart { source, .. } => source.source(),
