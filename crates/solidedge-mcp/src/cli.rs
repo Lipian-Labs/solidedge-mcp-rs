@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The command line: `index build`, `index stats`, `sdk status`, `sdk install` and `serve`.
+//! The command line: `index build`, `index stats`, `sdk status`, `sdk install`, `coverage` and
+//! `serve`.
 //!
-//! The parser is written by hand: five commands and eight options do not need an
+//! The parser is written by hand: six commands and nine options do not need an
 //! argument-parsing crate, and keeping it here keeps every byte of console output under
 //! [`crate::output`]. Usage errors exit with code 2, runtime failures with 1.
 
@@ -14,6 +15,7 @@ use se_index::db::{DbError, Index};
 use se_index::sdk::{SdkHome, SdkLocation, decompile_help};
 
 use crate::audit::AuditSetting;
+use crate::coverage::{self, CoverageArgs};
 use crate::index_build::{self, BuildPlan, Decompiler, FoundSdk, SdkPlan, SignatureSource};
 use crate::mode::Mode;
 use crate::output::Console;
@@ -40,6 +42,7 @@ Usage:
   solidedge-mcp index stats [--index <file>]
   solidedge-mcp sdk status [--sdk <path>] [--install <folder>]
   solidedge-mcp sdk install <archive or folder>... [--sdk <home>] [--install <folder>] [--replace]
+  solidedge-mcp coverage [--index <file>] [--out <file>]
   solidedge-mcp serve [--index <file>]
   solidedge-mcp --help | --version
 
@@ -51,6 +54,8 @@ Commands:
   sdk status    Show where the SDK is, which of its parts are there, and the next step.
   sdk install   Check the SDK downloads (archives, extracted folders or the help file) and
                 unpack them into the SDK home. Never downloads anything.
+  coverage      Count how much of the API in the index se_get and se_call can reach, and
+                why the rest is refused (Markdown, counts only, no names).
   serve         Run the MCP server on stdin/stdout (started by an MCP client).
 
 Options:
@@ -65,6 +70,7 @@ Options:
                       of the type libraries. Works on every platform. The SDK lookup then uses
                       SE_MCP_INSTALL but not the registry.
   --index <file>      The index file (default: SE_MCP_INDEX, else the per-user data folder).
+  --out <file>        coverage: write the report to this file instead of stdout.
   --replace           sdk install: replace parts already in the SDK home.
   --quiet, -q         No progress on stderr.
 
@@ -102,6 +108,8 @@ pub enum Command {
     },
     /// `sdk install`.
     SdkInstall(InstallArgs),
+    /// `coverage`.
+    Coverage(CoverageArgs),
     /// `serve`.
     Serve {
         /// `--index`.
@@ -266,12 +274,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             Some(other) => return Err(usage(format!("unknown sdk command '{other}'"))),
             None => return Err(usage("missing sdk command: status or install")),
         },
+        "coverage" => "coverage",
         "serve" => "serve",
         other => return Err(usage(format!("unknown command '{other}'"))),
     };
     let mut options = Options { args: args.collect::<Vec<_>>().into_iter() };
     let mut build = BuildArgs::default();
     let mut install = InstallArgs::default();
+    let mut out = None;
     while let Some(next) = options.next() {
         let (name, inline) = match next? {
             Arg::Positional(value) if command == "install" => {
@@ -283,13 +293,14 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             }
             Arg::Option(name, inline) => (name, inline),
         };
-        let takes_value = matches!(name.as_str(), "--index" | "--install" | "--sdk" | "--idl");
+        let takes_value =
+            matches!(name.as_str(), "--index" | "--install" | "--sdk" | "--idl" | "--out");
         if !takes_value && inline.is_some() {
             return Err(usage(format!("{name} takes no value")));
         }
         match (command, name.as_str()) {
             (_, "-h" | "--help") => return Ok(Command::Help),
-            ("build" | "stats" | "serve", "--index") => {
+            ("build" | "stats" | "serve" | "coverage", "--index") => {
                 set_once(&mut build.index, &name, options.value(&name, inline)?)?;
             }
             ("build" | "status" | "install", "--install") => {
@@ -301,6 +312,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             ("build", "--idl") => set_once(&mut build.idl, &name, options.value(&name, inline)?)?,
             ("build", "--quiet" | "-q") => set_flag(&mut build.quiet, &name)?,
             ("install", "--replace") => set_flag(&mut install.replace, &name)?,
+            ("coverage", "--out") => set_once(&mut out, &name, options.value(&name, inline)?)?,
             _ => return Err(usage(format!("unknown option '{name}' for {command}"))),
         }
     }
@@ -312,6 +324,7 @@ pub fn parse(args: Vec<OsString>) -> Result<Command, UsageError> {
             Ok(Command::Build(build))
         }
         "stats" => Ok(Command::Stats { index: build.index }),
+        "coverage" => Ok(Command::Coverage(CoverageArgs { index: build.index, out })),
         "status" => Ok(Command::SdkStatus { sdk: build.sdk, install: build.install }),
         "install" => {
             if install.sources.is_empty() {
@@ -367,6 +380,7 @@ pub fn run_with<O: Write, E: Write>(
             run_sdk_status(sdk.as_deref(), install.as_deref(), env, console)
         }
         Command::SdkInstall(args) => run_sdk_install(&args, env, console, hooks.writable),
+        Command::Coverage(args) => coverage::run(&args, env, console),
         Command::Serve { index } => run_serve(index, env, console),
     };
     console.flush();

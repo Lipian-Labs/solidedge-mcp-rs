@@ -19,7 +19,7 @@ flowchart LR
     sdk[User's SDK copy, optional] -. index build .-> index
 ```
 
-- **One binary.** `solidedge-mcp` speaks MCP over stdio, built on the official `rmcp` crate. Its command line is `index build`, `index stats`, `sdk status`, `sdk install` and `serve`.
+- **One binary.** `solidedge-mcp` speaks MCP over stdio, built on the official `rmcp` crate. Its command line is `index build`, `index stats`, `sdk status`, `sdk install`, `coverage` and `serve`.
 - **API data from the installation first.** The type libraries in `<Solid Edge install>\Program` (`.tlb` files and the DLLs that embed one) are the primary source of signatures, enums and one-line descriptions; reading them needs nothing but a Solid Edge installation, and `index build` uses them by default (`se_com::typelib`). The SDK is optional enrichment: remarks, examples and guides from its compiled help file (issue #14), and real data for developers' tests. The IDL parser stays for cross-platform tests and as the oracle for the type-library reader.
 - **Backend A (primary): pure-Rust late-bound COM.** A dedicated single-threaded-apartment (STA) thread attaches to the running `SolidEdge.Application` and calls members by name through `IDispatch`. Every COM call runs on that thread; tool handlers send it requests and wait with a timeout.
 - **Backend B (fallback only, later): a C# add-in.** A thin .NET Framework 4.8 add-in loaded by Solid Edge, reached over a named pipe. It is used only where A falls short: bulk traversals that are too slow cross-process, calls that must run on Solid Edge's main thread, and events. A measured benchmark decides what routes to it (phase 5).
@@ -150,7 +150,7 @@ Open, new, save and close, limited to documents the session opened (decision 14)
 
 ### Phase 4: API coverage
 
-Use the index to find members the generic path cannot reach (by-ref outputs, SAFEARRAYs, optional arguments, collections), fix their marshaling, and publish a coverage report that holds counts only, no API text.
+Use the index to find members the generic path cannot reach (by-ref outputs, SAFEARRAYs, optional arguments, collections), fix their marshaling, and publish a coverage report that holds counts only, no API text. The report is produced by `solidedge-mcp coverage` (issue #86) and committed as `docs/coverage.md`.
 
 ### Phase 5: Add-in fallback
 
