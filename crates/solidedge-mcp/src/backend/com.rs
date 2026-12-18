@@ -275,6 +275,16 @@ impl ComBackend {
         &self,
         read: impl FnOnce(&mut Reader<'_, Session>) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
+        self.run_watched(read, |result| matches!(result, Err(BackendError::Disconnected { .. })))
+    }
+
+    /// As [`ComBackend::run`]; `lost` tells from the result whether the connection was lost
+    /// (a listing that stopped on it is still an answer).
+    fn run_watched<T>(
+        &self,
+        read: impl FnOnce(&mut Reader<'_, Session>) -> Result<T, BackendError>,
+        lost: impl FnOnce(&Result<T, BackendError>) -> bool,
+    ) -> Result<T, BackendError> {
         let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
         let session = self.session()?;
         let CallState { leftover, item } = &mut *calls;
@@ -284,7 +294,7 @@ impl ComBackend {
             read(&mut reader)
             // `reader` is dropped here, releasing what it still holds.
         };
-        if matches!(result, Err(BackendError::Disconnected { .. })) {
+        if lost(&result) {
             let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
             modeling::forget_all(&session, &mut registry, leftover);
             self.publish(&registry);
@@ -508,6 +518,26 @@ impl Backend for ComBackend {
             let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
             Ok(generic::release(reader, &mut kept, request))
         })
+    }
+
+    fn generic_items(
+        &self,
+        spec: &ItemsSpec,
+        check: &dyn ItemsCheck,
+    ) -> Result<ItemsOutcome, BackendError> {
+        let lost = |result: &Result<ItemsOutcome, BackendError>| match result {
+            Ok(ItemsOutcome::Listed(listing)) => listing.lost_connection(),
+            Ok(ItemsOutcome::Refused(_)) => false,
+            Err(error) => matches!(error, BackendError::Disconnected { .. }),
+        };
+        let ask = generic::items::ItemsAsk { spec, check };
+        self.run_watched(
+            |reader| {
+                let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+                generic::items::list(reader, &mut kept, ask)
+            },
+            lost,
+        )
     }
 
     fn document_open(&self, spec: &OpenSpec) -> Result<Outcome<Opened>, BackendError> {
@@ -1075,6 +1105,7 @@ mod view;
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::export::{ExportSpec, Exported};
+use super::generic::items::{ItemsCheck, ItemsOutcome, ItemsSpec};
 use super::generic::{GenericOutcome, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest};
 use super::lifecycle::{CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 use super::modeling::hole::{HoleDone, HoleSpec};

@@ -53,6 +53,7 @@ pub use export::{ExportFormat, ExportSpec, Exported};
 pub use features::{
     FEATURE_KINDS, FeatureInfo, FeatureList, FeatureStatus, ModelingMode, reads_features,
 };
+pub use generic::items::{ItemsCheck, ItemsOutcome, ItemsSpec};
 pub use generic::{
     GenericOutcome, GenericRefusal, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest,
 };
@@ -778,6 +779,25 @@ pub trait Backend: Send + Sync + fmt::Debug {
         _check: MemberCheck<'_>,
     ) -> Result<GenericOutcome, BackendError> {
         Err(BackendError::Unsupported { what: "generic get and call".to_owned() })
+    }
+
+    /// `se_items`: resolve `spec.target` as [`Backend::generic`] does, run `check` on its live
+    /// type, read `Count` and list the range of items, each item's type and the properties
+    /// `check` lets through for that type. Items are released after they are read, unless
+    /// `spec.keep`, which keeps each one under the generic tools' cap (refused before anything
+    /// is sent when `spec.limit` does not fit). A failure that concerns the connection while
+    /// the items are read ends the listing with the items read so far. The default answers
+    /// that this backend cannot list collections.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::generic`], before the first item is read.
+    fn generic_items(
+        &self,
+        _spec: &ItemsSpec,
+        _check: &dyn ItemsCheck,
+    ) -> Result<ItemsOutcome, BackendError> {
+        Err(BackendError::Unsupported { what: "listing collections".to_owned() })
     }
 
     /// `se_open`: open the file of `spec` in Solid Edge and register the document, after

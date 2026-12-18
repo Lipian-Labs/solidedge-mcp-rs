@@ -314,7 +314,7 @@ use support::*;
 
 #[tokio::test]
 async fn the_suppress_tool_is_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 20), (Mode::Engineer, 25), (Mode::Full, 38)] {
+    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 39)] {
         let client = connect(mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

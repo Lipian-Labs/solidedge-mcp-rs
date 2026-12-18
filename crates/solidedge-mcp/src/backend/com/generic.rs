@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The COM side of `se_get`, `se_call` and `se_release` (issue #37).
+//! The COM side of `se_get`, `se_call` and `se_release` (issue #37); `se_items` (issue #90),
+//! which reuses the target resolution and the send of this module, is in [`items`].
 //!
 //! # A call
 //!
@@ -45,6 +46,7 @@ pub(super) use kept::Kept;
 use kept::Lookup;
 
 mod convert;
+pub(super) mod items;
 mod kept;
 mod sending;
 

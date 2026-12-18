@@ -88,8 +88,8 @@ fn object_text(object: &KeptObject) -> String {
     }
 }
 
-/// One value with its kind, on one line; an array only by its length.
-fn value_text(value: &GenericValue) -> String {
+/// One value with its kind, on one line; an array only by its length. Also used by `se_items`.
+pub(crate) fn value_text(value: &GenericValue) -> String {
     match value {
         GenericValue::Empty => "empty (no value)".to_owned(),
         GenericValue::Null => "null".to_owned(),
