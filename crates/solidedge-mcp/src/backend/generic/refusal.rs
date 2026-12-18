@@ -5,6 +5,7 @@
 use std::fmt;
 
 use super::policy::READ_ONLY_METHODS;
+use super::set::SetRefusal;
 use super::{CallKind, GenericTarget, HandleText, MAX_KEPT_HANDLES, ObjectType};
 use crate::mode::{MODE_ENV, Mode};
 
@@ -60,6 +61,8 @@ pub enum HandlePlace {
     Target,
     /// As the argument at this 0-based position.
     Argument(usize),
+    /// As `se_set`'s `value`.
+    Value,
     /// To `se_release`.
     Release,
 }
@@ -73,6 +76,8 @@ pub enum FoundKind {
     Property,
     /// A property that can only be written.
     WriteOnlyProperty,
+    /// A property with no `put` accessor, asked with `se_set`.
+    ReadOnlyProperty,
     /// An event.
     Event,
     /// A constant.
@@ -251,6 +256,8 @@ pub enum GenericRefusal {
         /// The 0-based argument it named, when it named one.
         argument: Option<usize>,
     },
+    /// A refusal of `se_set` alone.
+    Set(SetRefusal),
 }
 
 /// "1 argument" or "N arguments".
@@ -261,14 +268,20 @@ fn arguments(n: usize) -> String {
 /// The sentence for a member of the wrong kind.
 fn wrong_kind(at: &MemberRef, kind: CallKind, found: FoundKind) -> String {
     match (kind, found) {
-        (CallKind::Get, FoundKind::Method) => {
+        (CallKind::Get | CallKind::Set, FoundKind::Method) => {
             format!("{at} is a method, not a property: use se_call.")
         }
-        (CallKind::Call, FoundKind::Property | FoundKind::WriteOnlyProperty) => {
-            format!("{at} is a property, not a method: use se_get.")
-        }
+        (
+            CallKind::Call,
+            FoundKind::Property | FoundKind::WriteOnlyProperty | FoundKind::ReadOnlyProperty,
+        ) => format!("{at} is a property, not a method: use se_get."),
         (_, FoundKind::WriteOnlyProperty) => format!(
-            "{at} is a property that can only be written, and no tool here writes properties."
+            "{at} is a property that can only be written: se_get cannot read it, se_set (full \
+             mode) writes it."
+        ),
+        (_, FoundKind::ReadOnlyProperty) => format!(
+            "{at} has no put accessor in the type library, so se_set does not write it; nothing \
+             was sent. se_get reads it."
         ),
         (_, FoundKind::Event) => format!("{at} is an event; events cannot be read or called."),
         (_, FoundKind::Constant) => {
@@ -320,6 +333,7 @@ fn unknown_handle(handle: &HandleText, place: HandlePlace) -> String {
     let given = match place {
         HandlePlace::Target => " (given as `target`)".to_owned(),
         HandlePlace::Argument(at) => format!(" (given as argument {})", at.saturating_add(1)),
+        HandlePlace::Value => " (given as `value`)".to_owned(),
         HandlePlace::Release => String::new(),
     };
     format!(
@@ -404,6 +418,7 @@ impl GenericRefusal {
                 format!("Reading the API index failed ({cause}); nothing was sent.")
             }
             Self::LiveRefused { at, reason, argument } => live_refused(at, *reason, *argument),
+            Self::Set(refusal) => refusal.to_string(),
         }
     }
 }

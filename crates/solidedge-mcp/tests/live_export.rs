@@ -73,7 +73,7 @@ use helpers::*;
 
 #[tokio::test]
 async fn the_tool_is_listed_in_engineer_and_full_mode_only_and_not_read_only() {
-    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 39)] {
+    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 40)] {
         let client = support::connect(mode, documents(None)).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

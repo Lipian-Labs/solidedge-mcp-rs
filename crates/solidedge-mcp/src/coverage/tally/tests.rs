@@ -4,6 +4,7 @@
 use se_index::db::MemberKind;
 
 use super::*;
+use crate::coverage::set::SetReason;
 use crate::coverage::testing::member;
 
 #[test]
@@ -27,6 +28,19 @@ fn members_are_counted_per_verdict_library_and_mode() {
     assert_eq!(tally.libraries["OtherLib"].refused(), 1);
     assert_eq!(tally.writable_properties, 1);
     assert_eq!(tally.call_modes, ModeCounts { readonly: 1, engineer: 1, full: 2 });
+}
+
+#[test]
+fn se_set_verdicts_are_counted_apart_from_the_members() {
+    let mut tally = Tally::default();
+    let type_refused = SetVerdict::Refused(SetReason::Type);
+    for verdict in [SetVerdict::Writes, type_refused, type_refused] {
+        tally.add_set(verdict);
+    }
+    assert_eq!(tally.set.total(), 3);
+    assert_eq!(tally.set.get(type_refused), 2);
+    assert_eq!(tally.set.get(SetVerdict::Refused(SetReason::Application)), 0);
+    assert_eq!(tally.totals.total(), 0);
 }
 
 #[test]

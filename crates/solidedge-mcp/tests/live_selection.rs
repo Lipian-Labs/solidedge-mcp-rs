@@ -461,7 +461,7 @@ use support::*;
 
 #[tokio::test]
 async fn both_tools_are_listed_in_every_mode_read_only_with_their_limits() {
-    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 39)] {
+    for (mode, count) in [(Mode::ReadOnly, 21), (Mode::Engineer, 26), (Mode::Full, 40)] {
         let client = connect("list", mode, solid_edge()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

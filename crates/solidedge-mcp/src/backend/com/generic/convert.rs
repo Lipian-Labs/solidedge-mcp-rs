@@ -17,7 +17,7 @@ struct Found {
 }
 
 /// Every object in `value`, in order.
-fn objects(value: &Value, out: &mut Vec<Handle>) {
+pub(super) fn objects(value: &Value, out: &mut Vec<Handle>) {
     match value {
         Value::Object(handle) => out.push(*handle),
         Value::ObjectArray(handles) => out.extend(handles),
@@ -74,6 +74,11 @@ fn plain(value: Value, found: &[Found]) -> GenericValue {
             handles.into_iter().map(|handle| kept_object(handle, found)).collect(),
         ),
     }
+}
+
+/// `value`, which holds no object, in plain data (`se_set`'s readings).
+pub(super) fn plain_only(value: Value) -> GenericValue {
+    plain(value, &[])
 }
 
 /// `values` (a return value and its outputs) in plain data with every object kept, or a

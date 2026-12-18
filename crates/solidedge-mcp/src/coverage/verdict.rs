@@ -184,8 +184,9 @@ pub fn verdict(detail: &MemberDetail, named: &NamedKinds) -> Verdict {
         return Verdict::Refused(Refusal::TooManyArguments);
     }
     match (policy::check(Mode::Full, kind, &detail.name), kind) {
-        (Ok(()), CallKind::Get) => Verdict::Get,
         (Ok(()), CallKind::Call) => Verdict::Call,
+        // `call_kind` answers a get or a call only.
+        (Ok(()), CallKind::Get | CallKind::Set) => Verdict::Get,
         (Err(refused), _) => Verdict::Refused(refusal(&refused, named)),
     }
 }
@@ -196,7 +197,8 @@ pub fn mode_allows(mode: Mode, name: &str) -> bool {
     policy::check(mode, CallKind::Call, name).is_ok()
 }
 
-/// Whether `detail` is a property that can be written (no tool writes properties).
+/// Whether `detail` is a property that can be written: one `se_set` would try
+/// ([`super::set::set_verdict`] says what it does with it).
 #[must_use]
 pub fn is_writable_property(detail: &MemberDetail) -> bool {
     let writes = detail.accessors.iter().any(|a| a == "put" || a == "putref");

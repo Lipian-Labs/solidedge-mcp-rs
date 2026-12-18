@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The arguments of `se_get`, `se_call` and `se_release` from their JSON, checked before
-//! anything else: the target's form, the member name's form (the rule of `se_com`), and each
+//! The arguments of `se_get`, `se_call`, `se_release` and `se_set` from their JSON, checked
+//! before anything else: the target's form, the member name's form (the rule of `se_com`), and each
 //! positional argument's shape and size. An array holds plain values only, or object handles
 //! only; which a parameter takes is checked later, against the index. Every refusal is a
 //! sentence naming what to change.
@@ -195,6 +195,19 @@ pub fn arguments(values: &[Value]) -> Result<Vec<GenericArg>, String> {
         ));
     }
     values.iter().enumerate().map(|(i, value)| argument(value, i.saturating_add(1))).collect()
+}
+
+/// `se_set`'s `value`, of the shapes an argument takes (which of them it writes is checked
+/// later, against the property's declared type).
+///
+/// # Errors
+///
+/// A sentence naming what is wrong with it.
+pub fn value(value: &Value) -> Result<GenericArg, String> {
+    argument(value, 1).map_err(|text| match text.strip_prefix("Argument 1") {
+        Some(rest) => format!("`value`{rest}"),
+        None => text,
+    })
 }
 
 /// What `se_release` gives back: `handles` (1 to [`MAX_RELEASE_HANDLES`], repeats dropped) or

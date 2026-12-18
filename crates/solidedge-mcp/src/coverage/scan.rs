@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! [`scan`]: reads the API index and judges every member a generic call can address
-//! ([`Index::walk_dispatchable`]), looking the named types of each member's parameters up as
-//! the tools do ([`kind_of_types`], [`resolve_named`]), with each name read once.
+//! ([`Index::walk_dispatchable`]), and what `se_set` does with each property that can be
+//! written, looking the named types of each member's parameters and own type up as the tools do
+//! ([`kind_of_types`], [`resolve_named`]), with each name read once.
 
 use std::collections::HashMap;
 
 use se_index::db::{DbError, Index, MemberDetail};
 
+use super::set::set_verdict;
 use super::tally::{Provenance, Tally};
 use super::verdict::verdict;
-use crate::backend::generic::signature::{self, NamedKind, NamedKinds};
+use crate::backend::generic::set;
+use crate::backend::generic::signature::{NamedKind, NamedKinds};
 use crate::live::generic::check::{kind_of_types, resolve_named};
 
 /// The kinds of named types already looked up, by name in lower case.
@@ -28,9 +31,10 @@ impl KindCache {
         Ok(kind)
     }
 
-    /// The kinds of the named types the parameters of `detail` use.
+    /// The kinds of the named types the parameters of `detail` and its own type use (the
+    /// latter for `se_set`).
     fn named(&mut self, index: &Index, detail: &MemberDetail) -> Result<NamedKinds, DbError> {
-        resolve_named(signature::named_types(detail), &mut |name| self.kind(index, name))
+        resolve_named(set::named_types(detail), &mut |name| self.kind(index, name))
     }
 }
 
@@ -46,6 +50,9 @@ pub fn scan(index: &Index) -> Result<Tally, DbError> {
     let skipped = index.walk_dispatchable::<DbError>(&mut |detail: &MemberDetail| {
         let named = kinds.named(index, detail)?;
         tally.add(detail, verdict(detail, &named));
+        if let Some(judged) = set_verdict(detail, &named) {
+            tally.add_set(judged);
+        }
         Ok::<(), DbError>(())
     })?;
     tally.skipped = skipped;

@@ -2,16 +2,19 @@
 //! [`Checker`]: what `se_get` and `se_call` run on the target's live type identity before
 //! anything is sent: the member's entry in the API index (looked up by type name **and**
 //! library), the kinds of the named types its parameters use, the signature check
-//! ([`signature`]) and the permission mode ([`policy`]).
+//! ([`signature`]) and the permission mode ([`policy`]). `se_set` runs the same lookup, then its
+//! own check ([`set::check`]) and deny rule ([`policy::check_set`]).
 
-use se_index::db::{DbError, Index, TypeInfo, TypeKind};
+use se_index::db::{DbError, Index, MemberDetail, TypeInfo, TypeKind};
 
 use crate::backend::generic::refusal::MemberRef;
+use crate::backend::generic::set::{self, SetCall};
 use crate::backend::generic::signature::{
     self, MAX_ALIAS_DEPTH, NamedKind, NamedKinds, SignatureCall,
 };
 use crate::backend::generic::{
-    CallKind, CallPlan, GenericArg, GenericRefusal, GenericRequest, ObjectType, policy,
+    CallKind, CallPlan, GenericArg, GenericRefusal, GenericRequest, ObjectType, SetPlan,
+    SetRequest, policy,
 };
 use crate::mode::Mode;
 
@@ -93,6 +96,24 @@ impl Checker {
         }
     }
 
+    /// The check of the `se_set` `request` in `mode`, reading `index`.
+    #[must_use]
+    pub fn for_set(index: Index, mode: Mode, request: &SetRequest) -> Self {
+        Self {
+            index,
+            mode,
+            kind: CallKind::Set,
+            member: request.member.clone(),
+            args: vec![request.value.clone()],
+        }
+    }
+
+    /// The member's entries in the index for `object`, the target's live type identity.
+    fn entries(&self, object: &ObjectType) -> Result<Vec<MemberDetail>, GenericRefusal> {
+        let found = self.index.member(&object.name, &self.member, Some(&object.library));
+        found.map_err(|e| failed(&e))
+    }
+
     /// Checks the member on `object`, the target's live type identity, and answers how to send
     /// its by-reference parameters.
     ///
@@ -102,16 +123,34 @@ impl Checker {
     /// not fit, a method the mode does not allow, or an index that cannot be read.
     pub fn check(&self, object: &ObjectType) -> Result<CallPlan, GenericRefusal> {
         let at = MemberRef { object: object.clone(), member: self.member.clone() };
-        let found = self
-            .index
-            .member(&object.name, &self.member, Some(&object.library))
-            .map_err(|e| failed(&e))?;
+        let found = self.entries(object)?;
         let detail =
             signature::pick(&found).ok_or_else(|| GenericRefusal::NotInIndex(at.clone()))?;
         let named = named_kinds(&self.index, signature::named_types(detail))?;
         let call = SignatureCall { kind: self.kind, at: &at, args: &self.args, named: &named };
         let plan = signature::check(detail, &call)?;
         policy::check(self.mode, self.kind, &detail.name)?;
+        Ok(plan)
+    }
+
+    /// Checks the `se_set` request on `object`, the target's live type identity: the property
+    /// in the index, the value against its declared type, then the deny rule on the name as the
+    /// index resolved it. Answers whether the property can be read back.
+    ///
+    /// # Errors
+    ///
+    /// The first [`GenericRefusal`] found, or an index that cannot be read.
+    pub fn check_set(&self, object: &ObjectType) -> Result<SetPlan, GenericRefusal> {
+        let at = MemberRef { object: object.clone(), member: self.member.clone() };
+        let found = self.entries(object)?;
+        let detail =
+            signature::pick(&found).ok_or_else(|| GenericRefusal::NotInIndex(at.clone()))?;
+        let named = named_kinds(&self.index, set::named_types(detail))?;
+        // A checker made for `se_set` holds exactly one value; none is a value left out.
+        let missing = GenericArg::Missing;
+        let value = self.args.first().unwrap_or(&missing);
+        let plan = set::check(detail, &SetCall { at: &at, value, named: &named })?;
+        policy::check_set(object, &detail.name)?;
         Ok(plan)
     }
 }

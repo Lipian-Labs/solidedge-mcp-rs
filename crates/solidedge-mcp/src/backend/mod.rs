@@ -56,6 +56,7 @@ pub use features::{
 pub use generic::items::{ItemsCheck, ItemsOutcome, ItemsSpec};
 pub use generic::{
     GenericOutcome, GenericRefusal, GenericRequest, MemberCheck, ReleaseOutcome, ReleaseRequest,
+    SetCheck, SetOutcome, SetRequest,
 };
 pub use lifecycle::{
     CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved,
@@ -847,6 +848,23 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::document_save`].
     fn document_export(&self, _spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
         Err(BackendError::Unsupported { what: "exporting documents".to_owned() })
+    }
+
+    /// `se_set`: resolve `request.target` as [`Backend::generic`] does, read its live type
+    /// identity, run `check` on it, and only when that passes read the property (when it can be
+    /// read), send the put (not for a dry run) and read the property again. An object read is
+    /// not kept. A refusal, before anything is sent or by Solid Edge for the put, is
+    /// [`SetOutcome::Refused`]. The default answers that this backend writes no properties.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::generic`].
+    fn generic_set(
+        &self,
+        _request: &SetRequest,
+        _check: SetCheck<'_>,
+    ) -> Result<SetOutcome, BackendError> {
+        Err(BackendError::Unsupported { what: "writing properties by name".to_owned() })
     }
 
     /// `se_release`: give back handles the generic calls kept (all, or those named; one that
