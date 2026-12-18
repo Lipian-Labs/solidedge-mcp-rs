@@ -91,6 +91,7 @@ fn tapped(size: &str) -> HoleShape {
 #[ignore = "needs a running Solid Edge; creates a new part with a tapped hole and closes it \
             without saving"]
 fn a_tapped_hole_is_cut_at_its_minor_diameter_and_an_unknown_size_is_refused() {
+    let _turn = crate::one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
     let part = match backend.part_new() {
         Ok(part) => part,

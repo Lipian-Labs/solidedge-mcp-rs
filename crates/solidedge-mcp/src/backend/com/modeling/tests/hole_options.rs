@@ -84,11 +84,7 @@ fn part_for(shape: &HoleShape) -> Fake {
 }
 
 /// One hole of `shape` with `options` at [`OFF_AXES`] in a fresh part.
-fn one_with(
-    fake: &Fake,
-    shape: HoleShape,
-    options: HoleOptions,
-) -> Result<HoleDone, BackendError> {
+fn one_with(fake: &Fake, shape: HoleShape, options: HoleOptions) -> Result<HoleDone, BackendError> {
     let mut wanted = spec(&[OFF_AXES], shape);
     wanted.options = options;
     place(fake, &mut parted(fake), &wanted.checked().unwrap())

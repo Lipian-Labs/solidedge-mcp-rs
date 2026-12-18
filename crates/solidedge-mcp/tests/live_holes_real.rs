@@ -19,6 +19,7 @@
 //! (`live_holes_real/options.rs`) does the same in two more parts for chamfers, a
 //! counterdrill, a depth to the tip, the cut diameter and a thread clearance.
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
@@ -28,6 +29,14 @@ use solidedge_mcp::backend::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Held by the one test that is driving Solid Edge: each makes its own part and works on the
+/// active document, so two at once would take each other's.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Wait for this test's turn with Solid Edge; a test that failed before does not block it.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 /// The block: half its length and width, and its height (millimetres).
 const HALF_X: f64 = 20.0;
 const HALF_Y: f64 = 15.0;
@@ -148,6 +157,7 @@ mod tapped;
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]
 fn a_block_gets_a_through_a_counterbored_and_a_countersunk_hole_and_a_miss_is_an_error() {
+    let _turn = one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
     let part = match backend.part_new() {
         Ok(part) => part,

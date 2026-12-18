@@ -111,9 +111,23 @@ fn heads_and_threads() -> Vec<Case> {
     ]
 }
 
+/// The difference allowed for a modelled thread: its helical faces differ a little with the
+/// hole's place (cubic metres; 1.5 cubic millimetres was measured between two places).
+const MODELLED_TOLERANCE_M3: f64 = 3e-9;
+
+/// Check a hole whose thread is modelled: its status, and the volume removed against
+/// `expected` (cubic metres) within the wider tolerance of a modelled thread.
+fn check_modelled(label: &str, done: &HoleDone, expected: f64) {
+    assert_eq!(done.holes[0].status, Some(FeatureStatus::Ok), "{label}");
+    let removed = done.removed_by(0).unwrap();
+    println!("  {label}: removed {removed} m^3, measured {expected} m^3");
+    assert!((removed - expected).abs() <= MODELLED_TOLERANCE_M3, "{label}: removed {removed}");
+}
+
 /// Place every case in a new part with the test block, check what each removed, and close
 /// the part without saving.
 fn place_all(cases: &[Case]) {
+    let _turn = crate::one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
     let part = match backend.part_new() {
         Ok(part) => part,
@@ -130,9 +144,13 @@ fn place_all(cases: &[Case]) {
         spec.options = *options;
         let spec = spec.checked().unwrap();
         let done = timed(label, || backend.hole(&spec));
-        check_hole(label, &done, removes * M3_PER_MM3);
         let modelled = done.holes[0].thread.as_ref().is_some_and(|thread| thread.physical);
         assert_eq!(modelled, shape.models_thread(), "{label}");
+        if modelled {
+            check_modelled(label, &done, removes * M3_PER_MM3);
+        } else {
+            check_hole(label, &done, removes * M3_PER_MM3);
+        }
     }
     let discard = CloseSpec { document: doc, discard: true };
     let closed = timed("close (discard)", || backend.document_close(&discard));
