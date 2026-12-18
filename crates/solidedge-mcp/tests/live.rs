@@ -309,6 +309,7 @@ mod support {
             build_command: BUILD.to_owned(),
             mode,
             sdk: SdkSettings::default(),
+            audit: solidedge_mcp::audit::AuditSetting::Off,
         };
         let server = SolidEdgeServer::with_backend(options, backend);
         tokio::spawn(async move {
@@ -446,6 +447,7 @@ async fn status_documents_and_document_answer() {
          Dialog: none open\n\
          Permission mode: readonly\n\
          API index: not built yet; build it with: solidedge-mcp index build\n\
+         Audit log: off\n\
          Next: se_documents lists the open documents; se_document shows one (the active one by \
          default) with its full path.\n"
     );
@@ -496,7 +498,8 @@ async fn not_running_is_a_status_and_an_error_for_the_document_tools() {
         "Solid Edge: not running (no running Solid Edge to attach to).\n\
          Start Solid Edge, then call se_status again; this server never starts it.\n\
          Permission mode: engineer\n\
-         API index: not built yet; build it with: solidedge-mcp index build\n"
+         API index: not built yet; build it with: solidedge-mcp index build\n\
+         Audit log: off\n"
     );
     let expected = "Solid Edge is not running (no running Solid Edge to attach to). Start Solid \
                     Edge, then try again; this server never starts it.";

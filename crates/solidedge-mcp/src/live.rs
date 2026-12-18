@@ -7,6 +7,7 @@
 //! [`features`]; the generic `se_get`, `se_call` and `se_release` in [`generic`].
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use crate::backend::{
     ActiveDocument, AppStatus, BackendError, DialogInfo, DocumentInfo, DocumentKind, DocumentList,
@@ -110,6 +111,8 @@ pub struct ServerFacts<'a> {
     pub index: IndexState,
     /// The command that builds the index.
     pub build_command: &'a str,
+    /// The audit log folder, `None` when the log is off.
+    pub audit: Option<&'a Path>,
 }
 
 fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
@@ -123,6 +126,8 @@ fn facts_lines(out: &mut String, facts: &ServerFacts<'_>) {
         ),
     };
     let _ = writeln!(out, "API index: {index}");
+    let audit = facts.audit.map_or_else(|| "off".to_owned(), |folder| folder.display().to_string());
+    let _ = writeln!(out, "Audit log: {audit}");
 }
 
 /// How a dialog shows in a successful `se_status`.
