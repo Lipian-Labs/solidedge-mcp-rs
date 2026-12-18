@@ -31,6 +31,11 @@ use crate::backend::data_files::locations::HOLE_DATABASE_FOLDER;
 use crate::backend::data_files::{LibraryRead, MaterialsRead};
 use crate::live::{MAX_NAME_CHARS, MAX_PATH_CHARS, safe_text};
 
+/// The hole section's reminder: Solid Edge reads the workbooks only when it starts (measured:
+/// a lookup still answered while the workbook was locked).
+const RESTART_NOTE: &str = "- Solid Edge loads the hole database when it starts: a change to a \
+                            workbook takes effect only after Solid Edge is restarted.\n";
+
 /// The first line of every answer.
 const HEAD: &str = "Solid Edge data files (read only; nothing was changed).";
 
@@ -99,6 +104,7 @@ fn holes_section(out: &mut String, probed: &Probed, books: &Books) {
                 let more = plural(*more, "more workbook", "more workbooks");
                 let _ = writeln!(out, "- {more} not checked (at most {MAX_WORKBOOKS} per call).");
             }
+            out.push_str(RESTART_NOTE);
         }
         Books::ListFailed(_) => out.push_str("- The folder cannot be listed.\n"),
         Books::ListTimedOut => out.push_str("- Listing the folder timed out.\n"),

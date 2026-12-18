@@ -139,9 +139,16 @@ async fn locations_show_place_and_state_and_a_slow_share_times_out() {
     assert!(text.contains("is on a network drive: if the share cannot be reached Solid Edge may not start; keep this on the local disk."), "{text}");
     assert!(text.contains("did not answer within 150 ms"), "{text}");
     assert!(text.contains("cannot be read (denied)"), "{text}");
+    assert!(
+        text.contains(
+            "Reports folder \"C:\\Gone\" does not exist; if Solid Edge is set to use it, restore \
+             the file or change the location."
+        ),
+        "{text}"
+    );
     assert!(text.ends_with(
-        "Summary: 2 network locations, 1 missing file or folder, 1 unreadable location, 1 look \
-         that timed out.\n"
+        "Summary: 2 network locations, 1 location that does not exist, 1 unreadable location, \
+         1 look that timed out.\n"
     ), "{text}");
     assert!(!text.contains("Hole database:") && !text.contains("Materials:"), "{text}");
 }
@@ -176,8 +183,9 @@ async fn the_hole_database_is_listed_and_each_workbook_checked() {
         text,
         "Solid Edge data files (read only; nothing was changed).\n\nHole database:\n- Folder: \
          \"C:\\Holes\" (local, ok)\n- \"Broken.xlsx\": cannot be read\n- \"New.xlsx\": ok\n- \
-         \"Old.xlsx\": 1 finding\n\nFindings (2, all listed):\n1. \"Broken.xlsx\" cannot be \
-         read: invented damage.\n2. \"Old.xlsx\", sheet \"Threaded\": missing columns: Pitch \
+         \"Old.xlsx\": 1 finding\n- Solid Edge loads the hole database when it starts: a \
+         change to a workbook takes effect only after Solid Edge is restarted.\n\nFindings (2, \
+         all listed):\n1. \"Broken.xlsx\" cannot be read: invented damage.\n2. \"Old.xlsx\", sheet \"Threaded\": missing columns: Pitch \
          (Pitch: without it Solid Edge makes tapped holes but refuses a physical (modelled) \
          thread).\n\nSummary: 1 sheet with missing columns, 1 unreadable workbook.\n"
     );

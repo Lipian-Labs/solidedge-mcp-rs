@@ -2,7 +2,7 @@
 //! The pure parts of `se_data_files`: the closed list of settings, network classification, and
 //! the hole database checks on workbooks built in memory. Every name, size and path is invented.
 
-use super::holes::{HoleFinding, check_workbook, workbook_names};
+use super::holes::{HoleFinding, Misplaced, check_workbook, workbook_names};
 use super::layout::{DATA_SHEETS, PITCH, SHEETS, THREADED_SHEET};
 use super::place::{DriveTypes, Place, place_of};
 use super::workbook::{Sheet, Workbook};
@@ -222,4 +222,89 @@ fn an_empty_workbook_misses_every_sheet() {
     let findings = check_workbook(&Workbook::default());
     assert_eq!(findings.len(), 6);
     assert!(findings.iter().all(|f| matches!(f, HoleFinding::MissingSheet { .. })));
+}
+
+#[test]
+fn header_spellings_of_the_standard_workbooks_are_no_finding() {
+    let mut book = clean();
+    let threaded = sheet_mut(&mut book, THREADED_SHEET);
+    threaded.rows[0][0] = "Thread Type - Standard(1). Straight(2) or Tapered(3)".to_owned();
+    threaded.rows[0][6] = "Internal Minor".to_owned();
+    threaded.rows[0][7] = "External Minor".to_owned();
+    threaded.rows[0][17] = "End Chamfe rOffset".to_owned();
+    threaded.rows[0].push("Invented extra column".to_owned());
+    sheet_mut(&mut book, "Counterbore").rows[0][4] = "CounterboreDiameter".to_owned();
+    assert_eq!(check_workbook(&book), Vec::new());
+}
+
+#[test]
+fn a_deleted_middle_column_shifts_the_rest_and_is_reported_by_position() {
+    let mut book = clean();
+    for cells in &mut sheet_mut(&mut book, "Simple").rows {
+        if cells.len() > 2 {
+            cells.remove(2);
+        }
+    }
+    let findings = check_workbook(&book);
+    let Some(HoleFinding::MisplacedColumns { sheet: "Simple", columns }) = findings.first() else {
+        panic!("{findings:?}")
+    };
+    assert_eq!(columns.len(), 7);
+    assert_eq!(
+        columns[0],
+        Misplaced { column: 3, found: "Hole Diameter".to_owned(), expected: "Fit" }
+    );
+    assert_eq!(
+        findings.get(1),
+        Some(&HoleFinding::MissingColumns { sheet: "Simple", columns: vec!["V Bottom Angle"] })
+    );
+}
+
+/// `Threaded` with one row per (thread type, size, nominal diameter, pitch).
+fn threaded_rows(book: &mut Workbook, rows: &[(&str, &str, &str, &str)]) {
+    let threaded = sheet_mut(book, THREADED_SHEET);
+    let template = threaded.rows[1].clone();
+    threaded.rows.truncate(1);
+    for (kind, size, nominal, pitch) in rows {
+        let mut cells = template.clone();
+        cells[0] = (*kind).to_owned();
+        cells[3] = (*size).to_owned();
+        cells[4] = (*nominal).to_owned();
+        cells[21] = (*pitch).to_owned();
+        threaded.rows.push(cells);
+    }
+}
+
+#[test]
+fn pipe_threads_need_no_nominal_diameter_or_pitch() {
+    let mut book = clean();
+    let rows = [("1", "M6", "6", "1"), ("2", "G1/8", "", ""), ("3", "R1/4", "", "")];
+    threaded_rows(&mut book, &rows);
+    assert_eq!(check_workbook(&book), Vec::new());
+}
+
+#[test]
+fn standard_threads_need_nominal_diameter_and_pitch_and_odd_types_are_found() {
+    let mut book = clean();
+    let rows = [
+        ("1", "M6", "", ""),
+        ("1.0", "M8", "8", "1.25"),
+        ("2", "G1/8", "", ""),
+        ("5", "X1", "", ""),
+    ];
+    threaded_rows(&mut book, &rows);
+    assert_eq!(
+        check_workbook(&book),
+        [
+            HoleFinding::BadThreadType { count: 1, examples: vec!["X1".to_owned()] },
+            HoleFinding::EmptyCells {
+                sheet: "Threaded",
+                column: "Nominal Diameter",
+                empty: 1,
+                rows: 2,
+                examples: vec!["M6".to_owned()],
+            },
+            HoleFinding::NoPitch { empty: 1, sizes: 2, examples: vec!["M6".to_owned()] },
+        ]
+    );
 }

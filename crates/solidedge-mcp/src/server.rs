@@ -1094,11 +1094,13 @@ impl SolidEdgeServer {
     /// the hole database folder, ... with its path, local or network, and ok, missing, not
     /// readable, timed out or not set; a location on a network drive is a finding, since Solid
     /// Edge may not start when the share cannot be reached), "holes" (each workbook of the hole
-    /// database folder: missing or misordered sheets, missing columns such as Pitch, which a
-    /// modelled thread needs, the units cell, sizes with empty required cells), "materials"
-    /// (each material library: its materials and those without a density) or "all" (the
-    /// default). Lists at most `limit` findings in full (default 50, at most 200) and always
-    /// the total. Disk looks stop after 10 s and say what timed out.
+    /// database folder: missing or misordered sheets, columns checked by position as Solid Edge
+    /// reads them, including Pitch, which a modelled thread needs, the units cell, sizes with
+    /// empty required cells), "materials" (each material library: its materials and those
+    /// without a density) or "all" (the default). Solid Edge loads the hole database when it
+    /// starts, so a change to a workbook takes effect only after Solid Edge is restarted. Lists
+    /// at most `limit` findings in full (default 50, at most 200) and always the total. Disk
+    /// looks stop after 10 s and say what timed out.
     #[tool(annotations(
         title = "Check the Solid Edge data files",
         read_only_hint = true,

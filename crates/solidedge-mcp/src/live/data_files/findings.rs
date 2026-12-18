@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use super::probe::{BookOutcome, BookRead, Books, LocationLine, State};
-use crate::backend::data_files::holes::{HoleFinding, MAX_EXAMPLES};
+use crate::backend::data_files::holes::{HoleFinding, MAX_EXAMPLES, Misplaced};
 use crate::backend::data_files::layout::{PITCH, PITCH_CONSEQUENCE, SHEETS, UNITS_SHEET};
 use crate::backend::data_files::place::Place;
 use crate::backend::data_files::{LibraryRead, MaterialLibrary, MaterialsRead};
@@ -22,8 +22,10 @@ pub(super) enum Kind {
     MissingSheet,
     SheetOrder,
     Units,
+    MisplacedColumns,
     MissingColumns,
     EmptyCells,
+    ThreadType,
     NoPitch,
     Workbook,
     Library,
@@ -36,12 +38,16 @@ impl Kind {
     pub(super) fn counted(self, n: usize) -> String {
         let (one, many) = match self {
             Self::Network => ("network location", "network locations"),
-            Self::Missing => ("missing file or folder", "missing files or folders"),
+            Self::Missing => ("location that does not exist", "locations that do not exist"),
             Self::NotReadable => ("unreadable location", "unreadable locations"),
             Self::TimedOut => ("look that timed out", "looks that timed out"),
             Self::MissingSheet => ("missing sheet", "missing sheets"),
             Self::SheetOrder => ("workbook with sheets out of order", "workbooks with sheets out of order"),
             Self::Units => ("bad units cell", "bad units cells"),
+            Self::MisplacedColumns => {
+                ("sheet with misplaced columns", "sheets with misplaced columns")
+            }
+            Self::ThreadType => ("sheet with bad thread types", "sheets with bad thread types"),
             Self::MissingColumns => ("sheet with missing columns", "sheets with missing columns"),
             Self::EmptyCells => ("column with empty cells", "columns with empty cells"),
             Self::NoPitch => ("sheet with sizes without pitch", "sheets with sizes without pitch"),
@@ -97,7 +103,13 @@ fn location_findings(line: &LocationLine, timeout: Duration) -> Vec<Finding> {
         ));
     }
     match &line.state {
-        State::Missing => out.push(finding(Kind::Missing, format!("{named} does not exist."))),
+        State::Missing => out.push(finding(
+            Kind::Missing,
+            format!(
+                "{named} does not exist; if Solid Edge is set to use it, restore the file or \
+                 change the location."
+            ),
+        )),
         State::NotReadable(reason) => out.push(finding(
             Kind::NotReadable,
             format!("{named} cannot be read ({}).", safe_text(reason, MAX_NAME_CHARS)),
@@ -119,6 +131,24 @@ fn timed_out(named: &str, timeout: Duration) -> String {
 /// The findings of every location.
 pub(super) fn of_locations(lines: &[LocationLine], timeout: Duration) -> Vec<Finding> {
     lines.iter().flat_map(|line| location_findings(line, timeout)).collect()
+}
+
+/// "column N is headed "X" where "Y" is expected", for the first [`MAX_EXAMPLES`] of `columns`.
+fn misplaced_text(book: &str, sheet: &str, columns: &[Misplaced]) -> String {
+    let shown: Vec<String> = columns
+        .iter()
+        .take(MAX_EXAMPLES)
+        .map(|m| {
+            let found = quoted(&m.found, MAX_NAME_CHARS);
+            format!("column {} is headed {found} where \"{}\" is expected", m.column, m.expected)
+        })
+        .collect();
+    let rest = columns.len().saturating_sub(shown.len());
+    let more = if rest > 0 { format!(" and {rest} more") } else { String::new() };
+    format!(
+        "{book}, sheet \"{sheet}\": {}{more}: Solid Edge reads columns by position.",
+        shown.join("; ")
+    )
 }
 
 /// The sentence of one workbook finding; `book` is the quoted file name.
@@ -145,6 +175,17 @@ fn hole_text(book: &str, found: &HoleFinding) -> (Kind, String) {
             let text = format!("{book}: cell A1 of the sheet \"{UNITS_SHEET}\" {held}; it must be inch or mm.");
             (Kind::Units, text)
         }
+        HoleFinding::MisplacedColumns { sheet, columns } => {
+            (Kind::MisplacedColumns, misplaced_text(book, sheet, columns))
+        }
+        HoleFinding::BadThreadType { count, examples } => {
+            let text = format!(
+                "{book}, sheet \"Threaded\": {count} rows have a thread type other than 1, 2 or 3: \
+                 {}.",
+                listed(examples, *count)
+            );
+            (Kind::ThreadType, text)
+        }
         HoleFinding::MissingColumns { sheet, columns } => {
             let mut text = format!("{book}, sheet \"{sheet}\": missing columns: {}", columns.join(", "));
             if columns.contains(&PITCH) {
@@ -162,8 +203,8 @@ fn hole_text(book: &str, found: &HoleFinding) -> (Kind, String) {
         }
         HoleFinding::NoPitch { empty, sizes, examples } => {
             let text = format!(
-                "{book}, sheet \"Threaded\": {empty} of {sizes} sizes have no pitch: {}; a \
-                 physical thread cannot be made for them.",
+                "{book}, sheet \"Threaded\": {empty} of {sizes} standard-thread sizes have no \
+                 pitch: {}; a physical thread cannot be made for them.",
                 listed(examples, *empty)
             );
             (Kind::NoPitch, text)

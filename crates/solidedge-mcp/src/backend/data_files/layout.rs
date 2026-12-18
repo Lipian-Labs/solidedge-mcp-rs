@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The layout of a hole database workbook as Solid Edge 2026 reads it (measured): one `.xlsx` per
-//! standard, its sheets in a fixed order, row 1 of each data sheet the header. These are plain
-//! column labels; headers are compared trimmed and ignoring case.
+//! standard, its sheets in a fixed order, row 1 of each data sheet the header. Solid Edge reads
+//! the columns by POSITION, not by their headers: the standard workbooks spell the same header
+//! differently (a full stop for a comma, `Internal Minor` for `Internal Minor Diameter`,
+//! `CounterboreDiameter`, even `End Chamfe rOffset`), so these labels say which column is
+//! expected at each position and are compared loosely (`holes`).
 //!
 //! An older layout of `Threaded` stops at `V Bottom Angle`: without `Pitch` Solid Edge makes
 //! tapped holes but refuses a physical (modelled) thread.
@@ -34,7 +37,8 @@ pub struct DataSheet {
     pub name: &'static str,
     /// Its header, in order.
     pub columns: &'static [&'static str],
-    /// The columns a row with content must fill ([`PITCH`] is counted on its own).
+    /// The columns a row with content must fill ([`PITCH`] and, for `Threaded`,
+    /// [`STANDARD_ONLY`] are counted on their own).
     pub required: &'static [&'static str],
 }
 
@@ -119,7 +123,7 @@ pub const DATA_SHEETS: [DataSheet; 4] = [
     DataSheet {
         name: "Threaded",
         columns: &THREADED_COLUMNS,
-        required: &[THREAD_TYPE, SUB_TYPE, SIZE, "Nominal Diameter"],
+        required: &[THREAD_TYPE, SUB_TYPE, SIZE],
     },
     DataSheet {
         name: "Counterbore",
@@ -135,3 +139,12 @@ pub const DATA_SHEETS: [DataSheet; 4] = [
 
 /// The data sheet whose [`PITCH`] column is checked.
 pub const THREADED_SHEET: &str = "Threaded";
+
+/// The thread type of standard threads (column 1 of `Threaded`); 2 and 3 are straight and
+/// tapered pipe threads.
+pub const STANDARD_THREAD: u8 = 1;
+/// Every thread type Solid Edge knows.
+pub const THREAD_TYPES: [u8; 3] = [1, 2, 3];
+/// The columns of `Threaded` that only standard threads must fill ([`PITCH`] is counted on its
+/// own, for standard threads too); pipe threads leave them empty.
+pub const STANDARD_ONLY: [&str; 1] = ["Nominal Diameter"];
