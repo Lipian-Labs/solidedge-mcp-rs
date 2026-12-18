@@ -48,18 +48,22 @@ impl Budget<'_> {
     }
 }
 
-/// One entry.
+/// One entry, and whether all of its name, system name and formula were read whole (an
+/// empty formula that was answered counts as read).
 fn read_entry<A: Automation>(
     reader: &mut Reader<'_, A>,
     var: Handle,
-) -> Result<DriveEntry, BackendError> {
+) -> Result<(DriveEntry, bool), BackendError> {
     let t = Target::from(var);
-    let name = entry_name(reader, var)?.map(|n| n.text);
+    let name = entry_name(reader, var)?;
     let system_name = reader.string(t, "SystemName", "Variable.SystemName")?;
-    let formula = text(reader, t, "Formula", "Variable.Formula")?.map(|f| f.text);
+    let formula = text(reader, t, "Formula", "Variable.Formula")?;
+    let whole = system_name.is_some()
+        && [&name, &formula].into_iter().all(|t| t.as_ref().is_some_and(|t| !t.is_cut()));
     let value = reader.float(t, "Value", "Variable.Value")?;
     let units = reader.integer(t, "UnitsType", "Variable.UnitsType")?;
-    Ok(DriveEntry { name, system_name, formula, value, units })
+    let (name, formula) = (name.map(|n| n.text), formula.map(|f| f.text));
+    Ok((DriveEntry { name, system_name, formula, value, units }, whole))
 }
 
 /// The table's list (the query's answer, else the collection) and where it came from.
@@ -107,8 +111,12 @@ fn read_table<A: Automation>(
         }
         match item(reader, list, position, "Variables.Item")? {
             Some(var) => {
-                let entry = read_entry(reader, var)?;
+                let entry = read_entry(reader, var);
                 reader.release(var);
+                let (entry, whole) = entry?;
+                if !whole {
+                    out.doubtful = out.doubtful.saturating_add(1);
+                }
                 out.entries.push(entry);
             }
             None => out.unreadable = out.unreadable.saturating_add(1),
@@ -221,6 +229,58 @@ fn read_focus<A: Automation>(
     read_or_gone(reader, checked.handle, out, budget).map(Some)
 }
 
+/// What the open document at one position turned out to be.
+enum Listed {
+    /// The asked document, read already; its position is noted.
+    Focus,
+    /// Another document, to read: its handle and what is known of it.
+    Other(Handle, DriveDocument),
+    /// A document that was not given or went away: only a record of it is kept.
+    Record(TableState),
+    /// Another document, with the cap on documents reached (`full`): not read.
+    OverCap,
+}
+
+/// The document at `index` of `documents`. One that goes away here is recorded, not an error.
+fn listed<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    documents: Handle,
+    (index, full): (usize, bool),
+    focus: Option<&mut DriveDocument>,
+) -> Result<Listed, BackendError> {
+    let doc = match reader.item(documents, index.saturating_add(1)) {
+        Ok(Some(doc)) => doc,
+        Ok(None) => return Ok(Listed::Record(TableState::Unreadable)),
+        Err(BackendError::NotFound { .. }) => return Ok(Listed::Record(TableState::Gone)),
+        Err(e) => return Err(e),
+    };
+    let (name, full_path) = match reader.identity(doc, "Document") {
+        Ok(identity) => identity,
+        Err(e) => {
+            reader.release(doc);
+            return match e {
+                BackendError::NotFound { .. } => Ok(Listed::Record(TableState::Gone)),
+                e => Err(e),
+            };
+        }
+    };
+    let mut seen = DriveDocument::new(Some(index), TableState::Read);
+    seen.name = name;
+    seen.full_path = full_path;
+    if let Some(focus) = focus
+        && is_focus(focus, &seen)
+    {
+        focus.index = Some(index);
+        reader.release(doc);
+        return Ok(Listed::Focus);
+    }
+    if full {
+        reader.release(doc);
+        return Ok(Listed::OverCap);
+    }
+    Ok(Listed::Other(doc, seen))
+}
+
 /// The other open documents, after the asked one.
 fn read_others<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -238,28 +298,29 @@ fn read_others<A: Automation>(
             read.stopped = Some(Stop::Time);
             break;
         }
-        let Some(doc) = reader.item(documents, index.saturating_add(1))? else {
-            read.documents.push(DriveDocument::new(Some(index), TableState::Unreadable));
-            continue;
-        };
-        let (name, full) = reader.identity(doc, "Document")?;
-        let mut seen = DriveDocument::new(Some(index), TableState::Read);
-        seen.name = name;
-        seen.full_path = full;
-        if let Some(focus) = read.documents.iter_mut().find(|d| d.focus)
-            && is_focus(focus, &seen)
+        let full = read.documents.len() >= budget.options.max_documents;
+        match listed(reader, documents, (index, full), read.documents.iter_mut().find(|d| d.focus))
         {
-            focus.index = Some(index);
-            reader.release(doc);
-            continue;
+            Ok(Listed::Focus) => {}
+            Ok(Listed::Other(doc, seen)) => match read_or_gone(reader, doc, seen, budget) {
+                Ok(done) => read.documents.push(done),
+                Err(e) => {
+                    reader.release(documents);
+                    return Err(e);
+                }
+            },
+            Ok(Listed::Record(state)) if !full => {
+                read.documents.push(DriveDocument::new(Some(index), state));
+            }
+            Ok(Listed::Record(_) | Listed::OverCap) => {
+                read.stopped = Some(Stop::Cap);
+                break;
+            }
+            Err(e) => {
+                reader.release(documents);
+                return Err(e);
+            }
         }
-        if read.documents.len() >= budget.options.max_documents {
-            reader.release(doc);
-            read.stopped = Some(Stop::Cap);
-            break;
-        }
-        let done = read_or_gone(reader, doc, seen, budget)?;
-        read.documents.push(done);
     }
     reader.release(documents);
     Ok(())

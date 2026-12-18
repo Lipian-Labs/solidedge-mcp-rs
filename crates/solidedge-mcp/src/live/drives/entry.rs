@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use super::view::{LOOP_ERROR, PARTIAL, View};
 use super::{DrivesRequest, finish};
-use crate::backend::drives::loops::{components, loop_with, shortest_loop};
+use crate::backend::drives::loops::{components, loop_through, loop_with, shortest_loop};
 use crate::backend::drives::tree::{Direction, tree};
 use crate::backend::drives::{DrivesRead, TableState};
 use crate::live::{MAX_NAME_CHARS, safe_text};
@@ -46,7 +46,9 @@ fn loop_line(view: &View<'_>, node: usize) -> String {
     let Some(component) = found.iter().find(|c| c.binary_search(&node).is_ok()) else {
         return "Loops: it is in none.\n".to_owned();
     };
-    let path = shortest_loop(&view.graph, component);
+    // The loop shown runs through the entry itself, not just through its component.
+    let path = loop_through(&view.graph, component, node)
+        .unwrap_or_else(|| shortest_loop(&view.graph, component));
     let files = view.files_of(&path);
     let place =
         if files > 1 { format!("across {files} files") } else { "inside one document".to_owned() };
@@ -91,18 +93,33 @@ fn check_lines(view: &mut View<'_>, (doc, node): (usize, usize), formula: &str) 
     rows
 }
 
-/// A tree as rows under a title.
+/// The lines each tree's title and cut note can take.
+const TREE_EXTRA_LINES: usize = 2;
+
+/// How many rows the tree up and the tree down may each show, so that both fit in the
+/// `room` lines left: each gets what it needs, and when that is too much, half each, with
+/// what one leaves unused going to the other.
+fn shares(view: &View<'_>, node: usize, (depth, room): (usize, usize)) -> (usize, usize) {
+    let rows = room.saturating_sub(TREE_EXTRA_LINES.saturating_mul(2)).max(2);
+    let size = |d: Direction| tree(&view.graph, node, d, (depth, rows)).rows.len();
+    let (up, down) = (size(Direction::Up), size(Direction::Down));
+    let half = rows.div_euclid(2);
+    let up_share = up.min(rows.saturating_sub(down.min(half)));
+    (up_share.max(1), rows.saturating_sub(up_share).max(1))
+}
+
+/// A tree as rows under a title, at most `keep` of them.
 fn tree_lines(
     view: &View<'_>,
     (node, direction): (usize, Direction),
-    request: &DrivesRequest,
+    (depth, keep): (usize, usize),
 ) -> Vec<String> {
     let title = match direction {
         Direction::Up => "What drives it (what its formula uses)",
         Direction::Down => "What follows it (whose formulas use it)",
     };
-    let mut rows = vec![format!("{title}, {} level(s):\n", request.depth)];
-    let grown = tree(&view.graph, node, direction, (request.depth, request.limit));
+    let mut rows = vec![format!("{title}, {depth} level(s):\n")];
+    let grown = tree(&view.graph, node, direction, (depth, keep));
     for row in &grown.rows {
         let indent = "  ".repeat(row.depth);
         let mut line = if row.repeat {
@@ -135,8 +152,10 @@ pub(super) fn text(
     if let Some(formula) = request.formula.as_deref() {
         rows.extend(check_lines(&mut view, (doc, node), formula));
     }
-    rows.extend(tree_lines(&view, (node, Direction::Up), request));
-    rows.extend(tree_lines(&view, (node, Direction::Down), request));
+    let room = request.limit.saturating_sub(rows.len());
+    let (up, down) = shares(&view, node, (request.depth, room));
+    rows.extend(tree_lines(&view, (node, Direction::Up), (request.depth, up)));
+    rows.extend(tree_lines(&view, (node, Direction::Down), (request.depth, down)));
     let header = format!("{}\n", view.row(node));
     Ok(finish(&header, rows, (read, request.limit, max_chars)))
 }

@@ -182,7 +182,8 @@ fn chain(parent: &HashMap<usize, Option<usize>>, last: usize) -> Vec<usize> {
 }
 
 /// The shortest loop through `start` inside `component` (sorted): `[start, ..., start]`.
-fn loop_through(graph: &Graph, component: &[usize], start: usize) -> Option<Vec<usize>> {
+#[must_use]
+pub fn loop_through(graph: &Graph, component: &[usize], start: usize) -> Option<Vec<usize>> {
     let inside = |n: usize| component.binary_search(&n).is_ok();
     let uses = graph.uses.get(start)?;
     let middle = search(graph, uses, start, &inside)?;

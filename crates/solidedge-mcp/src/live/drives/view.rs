@@ -206,6 +206,12 @@ impl<'a> View<'a> {
         if doc.unreadable > 0 {
             notes.push(format!("{} entries could not be read", doc.unreadable));
         }
+        if doc.doubtful > 0 {
+            notes.push(format!(
+                "{} entries have a name or formula that was not read whole",
+                doc.doubtful
+            ));
+        }
         if doc.source == VariableSource::Collection {
             notes.push(
                 "variables only, no dimensions (the table's query was not answered)".to_owned(),
