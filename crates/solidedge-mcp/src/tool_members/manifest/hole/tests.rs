@@ -48,6 +48,7 @@ fn every_offered_member_names_an_argument_of_the_tool() {
         "size",
         "thread_depth",
         "left_handed",
+        "physical_thread",
         "depth",
         "through_all",
         "bottom_angle",
