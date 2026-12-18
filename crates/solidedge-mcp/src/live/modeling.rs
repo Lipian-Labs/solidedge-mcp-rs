@@ -254,6 +254,26 @@ pub fn prepare_part(registered: &Registered) -> Result<(), String> {
     Ok(())
 }
 
+/// The elements of a tool call, given in `units`, as elements in metres.
+pub(super) fn elements_in_metres(elements: &[ElementArg], units: Units) -> Vec<Element> {
+    let m = units.metres();
+    let p = |x: f64, y: f64| Point { x: x * m, y: y * m };
+    elements
+        .iter()
+        .map(|e| match *e {
+            ElementArg::Line { x1, y1, x2, y2 } => {
+                Element::Line { start: p(x1, y1), end: p(x2, y2) }
+            }
+            ElementArg::Arc { xc, yc, xs, ys, xe, ye } => {
+                Element::Arc { centre: p(xc, yc), start: p(xs, ys), end: p(xe, ye) }
+            }
+            ElementArg::Circle { xc, yc, r } => {
+                Element::Circle { centre: p(xc, yc), radius: r * m }
+            }
+        })
+        .collect()
+}
+
 /// `se_sketch`'s checks: the id, the plane, and the geometry converted to metres.
 ///
 /// # Errors
@@ -269,21 +289,7 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
     }
     let m = args.units.units().metres();
     let p = |x: f64, y: f64| Point { x: x * m, y: y * m };
-    let elements = args
-        .elements
-        .iter()
-        .map(|e| match *e {
-            ElementArg::Line { x1, y1, x2, y2 } => {
-                Element::Line { start: p(x1, y1), end: p(x2, y2) }
-            }
-            ElementArg::Arc { xc, yc, xs, ys, xe, ye } => {
-                Element::Arc { centre: p(xc, yc), start: p(xs, ys), end: p(xe, ye) }
-            }
-            ElementArg::Circle { xc, yc, r } => {
-                Element::Circle { centre: p(xc, yc), radius: r * m }
-            }
-        })
-        .collect();
+    let elements = elements_in_metres(&args.elements, args.units.units());
     let axis = args.axis.map(|a| (p(a.x1, a.y1), p(a.x2, a.y2)));
     let equal = args.equal.as_deref().unwrap_or_default();
     if equal.len() > MAX_ELEMENTS {

@@ -286,9 +286,12 @@ fn discard<A: Automation>(
     BackendError::Failed { cause }
 }
 
-/// Hide the profile a hole used: the feature keeps it, and hidden its dimensions no longer
-/// cover the part. A refusal does not undo or fail the hole.
-fn hide<A: Automation>(reader: &mut Reader<'_, A>, profile: Handle) -> Result<(), BackendError> {
+/// Hide the profile a hole or sweep used: the feature keeps it, and hidden its dimensions no
+/// longer cover the part. A refusal does not undo or fail the feature.
+pub(super) fn hide<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    profile: Handle,
+) -> Result<(), BackendError> {
     let off = [Value::Bool(false)];
     let put = reader.act(Act::Put, profile.into(), "Visible", &off, "Profile.Visible (put)");
     if let Err(e) = put {

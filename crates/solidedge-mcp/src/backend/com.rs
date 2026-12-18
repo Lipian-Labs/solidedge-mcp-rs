@@ -157,6 +157,8 @@ pub struct ComBackend {
     /// What `registry` held after the last call that could change it. Only ever locked to copy
     /// it, so asking never waits for a running call (the server asks on its runtime thread).
     registered: Mutex<Registered>,
+    /// The plane and loops of each registered sketch, copied as `registered` is.
+    sections: Mutex<Vec<SectionSketch>>,
 }
 
 impl ComBackend {
@@ -178,6 +180,7 @@ impl ComBackend {
             calls: Mutex::default(),
             registry: Mutex::default(),
             registered: Mutex::default(),
+            sections: Mutex::default(),
         }
     }
 
@@ -270,6 +273,7 @@ impl ComBackend {
     /// Let [`Backend::modeling_registry`] answer what `registry` holds now.
     fn publish(&self, registry: &modeling::Registry) {
         *self.registered.lock().unwrap_or_else(PoisonError::into_inner) = registry.view();
+        *self.sections.lock().unwrap_or_else(PoisonError::into_inner) = registry.sections();
     }
 }
 
@@ -406,6 +410,14 @@ impl Backend for ComBackend {
 
     fn feature_suppress(&self, spec: &SuppressSpec) -> Result<SuppressDone, BackendError> {
         self.run_model(|reader, registry| modeling::feature_suppress(reader, registry, spec))
+    }
+
+    fn section_sketches(&self) -> Vec<SectionSketch> {
+        self.sections.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn sweep(&self, spec: &SweepSpec) -> Result<SweepDone, BackendError> {
+        self.run_model(|reader, registry| modeling::sweep(reader, registry, spec))
     }
 
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
@@ -980,6 +992,7 @@ use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::modeling::hole::{HoleDone, HoleSpec};
 use super::modeling::suppress::{SuppressDone, SuppressSpec};
+use super::modeling::sweep::{SectionSketch, SweepDone, SweepSpec};
 use super::modeling::{
     CutDone, CutExtrudeSpec, CutRevolveSpec, ExtrudeSpec, FeatureDone, NewPart, Registered,
     RevolveSpec, SketchDone, SketchSpec,

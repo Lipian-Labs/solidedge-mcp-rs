@@ -24,6 +24,7 @@ mod cutout;
 pub(in crate::backend::com) mod fake;
 mod hole;
 mod suppress;
+mod sweep;
 mod variable;
 
 /// Metres per inch.

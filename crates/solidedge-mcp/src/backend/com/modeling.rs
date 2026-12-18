@@ -43,6 +43,7 @@
 //! - Cutouts: the members listed in `cutout`.
 //! - Holes (`se_hole`): the members listed in `hole`.
 //! - Suppression (`se_feature_suppress`): the members listed in `suppress`.
+//! - Sweeps (`se_sweep`): the members listed in `sweep`.
 //!
 //! # Layout
 //!
@@ -63,6 +64,7 @@ pub(super) use hole::hole;
 pub(super) use registry::{Registry, forget_all};
 pub(super) use sketch::sketch;
 pub(super) use suppress::feature_suppress;
+pub(super) use sweep::sweep;
 pub(super) use variable::variable_set;
 
 /// `ModelingModeConstants`: synchronous and ordered.
@@ -215,6 +217,7 @@ mod naming;
 mod registry;
 mod sketch;
 mod suppress;
+mod sweep;
 mod variable;
 
 #[cfg(test)]
