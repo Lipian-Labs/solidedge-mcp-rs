@@ -2,10 +2,7 @@
 //! The geometry checks [`SketchSpec::new`](super::SketchSpec::new) runs before anything is
 //! sent: numbers in range, element sizes, and closed chains with their joints and loops.
 
-use super::{
-    Element, Joint, KEY_ARC_START, KEY_LINE_START, MAX_COORDINATE_M, MAX_ELEMENTS, Point,
-    TOLERANCE_M,
-};
+use super::{Element, Joint, MAX_COORDINATE_M, MAX_ELEMENTS, Point, TOLERANCE_M};
 
 fn check_number(value: f64, what: &str) -> Result<(), String> {
     if !value.is_finite() || value.abs() > MAX_COORDINATE_M {
@@ -45,7 +42,7 @@ pub(super) fn check_elements(elements: &[Element]) -> Result<(Vec<Joint>, Vec<us
                 return Err(format!(
                     "The sketch is not closed: the {} of element {} ({element}) at ({}, {}) m \
                      meets no other end.",
-                    if key == KEY_LINE_START || key == KEY_ARC_START { "start" } else { "end" },
+                    elements.get(at).map_or("end", |e| e.end_word(key)),
                     at.saturating_add(1),
                     p.x,
                     p.y

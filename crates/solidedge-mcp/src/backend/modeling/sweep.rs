@@ -185,7 +185,7 @@ fn end_words(elements: &[Element], end: &End, units: Units) -> String {
     let word = elements.get(at).map_or("element", Element::word);
     format!(
         "the {} of element {} ({word}) at ({}, {})",
-        if key == KEY_LINE_START || key == KEY_ARC_START { "start" } else { "end" },
+        elements.get(at).map_or("end", |e| e.end_word(key)),
         at.saturating_add(1),
         in_units(p.x, units),
         in_units(p.y, units)

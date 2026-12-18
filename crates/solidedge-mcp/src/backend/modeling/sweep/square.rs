@@ -101,7 +101,7 @@ pub(super) fn check_square(
 
 /// The free ends that run along an axis, each with the plane a section must be on for it.
 fn wanted_words(wanted: &[(usize, Axis, u8)]) -> String {
-    let ends: Vec<String> = wanted
+    let mut ends: Vec<String> = wanted
         .iter()
         .map(|&(at, axis, needs)| {
             format!(
@@ -112,6 +112,8 @@ fn wanted_words(wanted: &[(usize, Axis, u8)]) -> String {
             )
         })
         .collect();
+    // Both ends of a one-element path read the same; say it once.
+    ends.dedup();
     ends.join("; ")
 }
 

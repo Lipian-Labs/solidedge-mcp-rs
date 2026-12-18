@@ -140,6 +140,15 @@ impl Element {
         }
     }
 
+    /// `start` or `end` for the key point `key` of this element. The numbers overlap (a
+    /// line's end and an arc's start are both 1), so the element decides.
+    #[must_use]
+    pub fn end_word(&self, key: i64) -> &'static str {
+        let start_key =
+            if matches!(self, Self::Arc { .. }) { KEY_ARC_START } else { KEY_LINE_START };
+        if key == start_key { "start" } else { "end" }
+    }
+
     /// The word for the element.
     #[must_use]
     pub fn word(&self) -> &'static str {
