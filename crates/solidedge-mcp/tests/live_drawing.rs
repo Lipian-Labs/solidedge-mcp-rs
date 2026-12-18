@@ -234,7 +234,7 @@ mod support {
 
     /// A stand-in whose registry holds doc-1 and doc-2.
     pub(crate) fn seeded() -> Arc<StandIn> {
-        let registry = Registered { documents: vec![DocId(1), DocId(2)], sketches: Vec::new() };
+        let registry = Registered { documents: vec![DocId(1), DocId(2)], ..Registered::default() };
         Arc::new(StandIn(Mutex::new(Script { registry, ..Script::default() })))
     }
 

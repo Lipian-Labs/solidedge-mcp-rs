@@ -15,6 +15,7 @@ use se_com::automation::{Handle, Value};
 use super::modeling::Registry;
 use super::properties::item;
 use super::{Act, Automation, BackendError, Object, Reader};
+use crate::backend::modeling::Needs;
 use crate::backend::view::{
     IMAGE_HEIGHT, IMAGE_WIDTH, MAX_IMAGE_BYTES, NamedView, TempImage, ViewImage, ViewSpec,
     picture_folder,
@@ -54,7 +55,7 @@ pub(super) fn show<A: Automation>(
     registry: &Registry,
     spec: &ViewSpec,
 ) -> Result<ViewImage, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Model)?;
     let Some(view) = view_of(reader, doc)? else {
         return Err(BackendError::Unsupported {
             what: format!("a window showing {} (it has none that answers)", spec.document),

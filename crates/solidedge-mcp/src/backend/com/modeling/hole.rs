@@ -39,7 +39,7 @@ use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, view};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::{HoleDone, HoleExtent, HoleMade, HoleSpec, Located, in_units};
-use crate::backend::modeling::{DocId, PROFILE_CLOSED, Point};
+use crate::backend::modeling::{DocId, Needs, PROFILE_CLOSED, Point};
 
 /// The objects every hole of one call needs, and what was asked.
 struct Site<'a> {
@@ -87,7 +87,7 @@ pub(in crate::backend::com) fn hole<A: Automation>(
     registry: &mut Registry,
     spec: &HoleSpec,
 ) -> Result<HoleDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     let (part, existing) = open_part(reader, doc)?;
     // No body to put a hole in yet: refused before anything changes.
     let volume_before = if existing == 0 { None } else { body_facts(reader, part.models)?.0 };

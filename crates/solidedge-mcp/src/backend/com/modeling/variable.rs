@@ -29,6 +29,7 @@ use crate::backend::com::variables::{entry_name, query_args};
 use crate::backend::com::{Act, Automation, Object, Reader, view};
 use crate::backend::features::FeatureStatus;
 use crate::backend::formula::{TableEntry, dependents, find_loop, same};
+use crate::backend::modeling::Needs;
 use crate::backend::variable_set::{
     Change, EntryState, MAX_DEPENDENTS, MAX_FEATURES_CHECKED, MAX_SCAN, Scan, SetAction, SetResult,
     VariableRefusal, VariableSetDone, VariableSetSpec,
@@ -51,7 +52,7 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
     registry: &Registry,
     spec: &VariableSetSpec,
 ) -> Result<VariableSetDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Model)?;
     let variables = get_object(reader, doc, "Variables", "PartDocument.Variables")?;
     let (table, scan) = scan_table(reader, variables)?;
     let known = table.iter().find(|e| same(&e.name, &spec.name)).map(|e| e.name.clone());

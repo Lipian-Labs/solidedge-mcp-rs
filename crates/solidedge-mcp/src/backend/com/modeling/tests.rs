@@ -23,6 +23,7 @@ mod added;
 mod cutout;
 pub(in crate::backend::com) mod fake;
 mod hole;
+mod registry;
 mod suppress;
 mod sweep;
 mod variable;

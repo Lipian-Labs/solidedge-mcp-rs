@@ -461,8 +461,11 @@ pub const FEATURE_MAY_BE_ADDED: &str = "the call that adds the feature was sent 
 /// What the registry holds, for checks without Solid Edge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registered {
-    /// The documents.
+    /// The documents, those `se_part_new` created and those `se_open` opened.
     pub documents: Vec<DocId>,
+    /// The documents `se_open` opened, with their kind (also in `documents`); every other
+    /// document is a part `se_part_new` created.
+    pub opened: Vec<(DocId, DocumentKind)>,
     /// The sketches: id, document, whether it has an axis.
     pub sketches: Vec<(SketchId, DocId, bool)>,
 }
@@ -474,11 +477,76 @@ impl Registered {
         self.documents.contains(&doc)
     }
 
+    /// The kind of `doc`, `None` when it is not registered.
+    #[must_use]
+    pub fn kind(&self, doc: DocId) -> Option<DocumentKind> {
+        if !self.has_document(doc) {
+            return None;
+        }
+        let opened = self.opened.iter().find(|(d, _)| *d == doc).map(|(_, kind)| *kind);
+        Some(opened.unwrap_or(DocumentKind::Part))
+    }
+
+    /// Whether the registered `doc` is of a kind `needs` takes, or the sentence why not.
+    /// A document not registered passes: the caller checks that first.
+    ///
+    /// # Errors
+    ///
+    /// The sentence of an error result.
+    pub fn check_kind(&self, doc: DocId, needs: Needs) -> Result<(), String> {
+        match self.kind(doc) {
+            Some(kind) if !needs.accepts(kind) => Err(kind_refusal(doc, kind, needs)),
+            _ => Ok(()),
+        }
+    }
+
     /// The sketch's document and whether it has an axis.
     #[must_use]
     pub fn sketch(&self, id: SketchId) -> Option<(DocId, bool)> {
         self.sketches.iter().find(|(s, _, _)| *s == id).map(|(_, d, a)| (*d, *a))
     }
+}
+
+/// What kind of registered document a tool works on. Documents `se_part_new` created are
+/// parts; `se_open` can register any kind, so every tool that names a document says which it
+/// takes, and another kind is refused before anything is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// A part: the modeling tools, `se_feature_suppress` and `se_drawing`.
+    Part,
+    /// A model with a variable table and a 3-D window (part, sheet metal, assembly,
+    /// weldment): `se_variable_set` and `se_view`.
+    Model,
+}
+
+impl Needs {
+    /// Whether a document of `kind` will do.
+    #[must_use]
+    pub fn accepts(self, kind: DocumentKind) -> bool {
+        match self {
+            Self::Part => kind == DocumentKind::Part,
+            Self::Model => super::variables::reads_variables(Some(kind)),
+        }
+    }
+
+    /// What it takes, in words.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Part => "a part",
+            Self::Model => "a part, sheet metal or assembly document",
+        }
+    }
+}
+
+/// The sentence for a registered document of a kind a tool does not take.
+#[must_use]
+pub fn kind_refusal(doc: DocId, kind: DocumentKind, needs: Needs) -> String {
+    format!(
+        "{doc} is an opened {} document; this tool works only on {}. Nothing was sent.",
+        kind.label(),
+        needs.words()
+    )
 }
 
 mod cutout;

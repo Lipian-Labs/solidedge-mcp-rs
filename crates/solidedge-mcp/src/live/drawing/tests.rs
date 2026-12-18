@@ -11,7 +11,7 @@ use crate::backend::view::ViewImage;
 use crate::scratch::Scratch;
 
 fn reg() -> Registered {
-    Registered { documents: vec![DocId(1), DocId(2)], sketches: Vec::new() }
+    Registered { documents: vec![DocId(1), DocId(2)], ..Registered::default() }
 }
 
 fn args(json: &str) -> DrawingArgs {

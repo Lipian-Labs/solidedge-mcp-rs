@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::safe_text;
-use crate::backend::modeling::{DocId, Registered};
+use crate::backend::modeling::{DocId, Needs, Registered};
 use crate::backend::view::{NamedView, ViewImage, ViewSpec};
 
 /// Bytes per kilobyte, for the size shown.
@@ -73,9 +73,10 @@ pub fn prepare_view(args: &ViewArgs, registered: &Registered) -> Result<ViewSpec
         let known = if known.is_empty() { "none".to_owned() } else { known.join(", ") };
         return Err(format!(
             "No document {document} was created in this session (known: {known}). se_view shows \
-             only documents se_part_new created."
+             only documents se_part_new created or se_open opened."
         ));
     }
+    registered.check_kind(document, Needs::Model)?;
     let view = args.view.map_or(NamedView::Iso, ViewArg::view);
     Ok(ViewSpec { document, view })
 }
@@ -107,7 +108,7 @@ mod tests {
     use crate::backend::view::PNG_SIGNATURE;
 
     fn reg() -> Registered {
-        Registered { documents: vec![DocId(1), DocId(3)], sketches: Vec::new() }
+        Registered { documents: vec![DocId(1), DocId(3)], ..Registered::default() }
     }
 
     fn args(document: &str, view: Option<ViewArg>) -> ViewArgs {
@@ -129,6 +130,19 @@ mod tests {
             let spec = prepare_view(&args("doc-1", Some(arg)), &reg()).unwrap();
             assert_eq!(spec.view.name(), name);
         }
+    }
+
+    #[test]
+    fn an_opened_draft_has_no_model_view() {
+        let mut registered = reg();
+        registered.opened.push((DocId(3), crate::backend::DocumentKind::Draft));
+        assert_eq!(
+            prepare_view(&args("doc-3", None), &registered).unwrap_err(),
+            "doc-3 is an opened draft document; this tool works only on a part, sheet metal or \
+             assembly document. Nothing was sent."
+        );
+        registered.opened.push((DocId(1), crate::backend::DocumentKind::SheetMetal));
+        assert!(prepare_view(&args("doc-1", None), &registered).is_ok());
     }
 
     #[test]

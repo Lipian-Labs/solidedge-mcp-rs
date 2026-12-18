@@ -17,7 +17,9 @@ use super::feature::{ModelCall, PROFILE_SIDE, add_to_model, body_facts, finish, 
 use super::registry::Registry;
 use crate::backend::BackendError;
 use crate::backend::com::{Automation, Reader};
-use crate::backend::modeling::{CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId};
+use crate::backend::modeling::{
+    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Needs,
+};
 
 /// An extruded cutout, finite or through all.
 pub(in crate::backend::com) fn cut_extrude<A: Automation>(
@@ -25,7 +27,7 @@ pub(in crate::backend::com) fn cut_extrude<A: Automation>(
     registry: &mut Registry,
     spec: &CutExtrudeSpec,
 ) -> Result<CutDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     let entry = registry.sketch(spec.sketch, spec.document)?;
     let profile = Value::Object(entry.profile);
     let (side, plane_side) = (Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant()));
@@ -52,7 +54,7 @@ pub(in crate::backend::com) fn cut_revolve<A: Automation>(
     registry: &mut Registry,
     spec: &CutRevolveSpec,
 ) -> Result<CutDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     let entry = registry.sketch(spec.sketch, spec.document)?;
     let Some(axis) = entry.axis else {
         return Err(BackendError::NotFound {

@@ -222,8 +222,11 @@ mod support {
     /// (one loop on plane 3) and sketch-3 (two loops on plane 2).
     pub(crate) fn seeded() -> Arc<StandIn> {
         let sketch = |id: u32| (SketchId(id), DocId(1), false);
-        let registry =
-            Registered { documents: vec![DocId(1)], sketches: (1..=3).map(sketch).collect() };
+        let registry = Registered {
+            documents: vec![DocId(1)],
+            opened: Vec::new(),
+            sketches: (1..=3).map(sketch).collect(),
+        };
         let sections = vec![
             SectionSketch { id: SketchId(1), plane: 2, loops: 1 },
             SectionSketch { id: SketchId(2), plane: 3, loops: 1 },

@@ -39,7 +39,7 @@ use crate::backend::BackendError;
 use crate::backend::com::properties::{count, item};
 use crate::backend::com::{Act, Automation, Object, Reader};
 use crate::backend::features::FeatureStatus;
-use crate::backend::modeling::Element;
+use crate::backend::modeling::{Element, Needs};
 use crate::backend::modeling::sweep::{
     PROFILE_OPEN, PathJoint, SWEEP_EXTENT_NONE, SWEEP_MATERIAL_SIDE, SWEEP_PROFILE_KIND,
     SWEEP_ZERO, SweepDone, SweepSpec,
@@ -77,7 +77,7 @@ pub(in crate::backend::com) fn sweep<A: Automation>(
     registry: &mut Registry,
     spec: &SweepSpec,
 ) -> Result<SweepDone, BackendError> {
-    let doc = registry.doc(spec.document)?;
+    let doc = registry.doc(spec.document, Needs::Part)?;
     let entry = registry.sketch(spec.section, spec.document)?;
     let (part, existing) = open_part(reader, doc)?;
     let had_body = existing > 0;

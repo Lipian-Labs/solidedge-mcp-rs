@@ -14,7 +14,7 @@ use super::selection::type_text;
 use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, NewPart, Point,
+    DocId, Element, ExtrudeSpec, FeatureDone, MAX_DOCUMENTS, MAX_ELEMENTS, Needs, NewPart, Point,
     Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle, length,
 };
 use crate::backend::{FeatureStatus, ModelingMode};
@@ -192,8 +192,17 @@ pub struct RevolveArgs {
     pub dry_run: Option<bool>,
 }
 
-/// A registered document id, or the error text.
+/// A registered document id that names a part, or the error text.
 pub(super) fn document_id(text: &str, registered: &Registered) -> Result<DocId, String> {
+    document_id_for(text, registered, Needs::Part)
+}
+
+/// A registered document id of a kind `needs` takes, or the error text.
+pub(super) fn document_id_for(
+    text: &str,
+    registered: &Registered,
+    needs: Needs,
+) -> Result<DocId, String> {
     let shown = safe_text(text, 40);
     let Some(id) = DocId::parse(text) else {
         return Err(format!(
@@ -203,10 +212,11 @@ pub(super) fn document_id(text: &str, registered: &Registered) -> Result<DocId, 
     if !registered.has_document(id) {
         return Err(format!(
             "No document {id} was created in this session (known: {}). The modeling tools work \
-             only on documents se_part_new created.",
+             only on documents se_part_new created or se_open opened.",
             list(registered.documents.iter().map(ToString::to_string))
         ));
     }
+    registered.check_kind(id, needs)?;
     Ok(id)
 }
 
@@ -247,7 +257,8 @@ fn list(ids: impl Iterator<Item = String>) -> String {
 pub fn prepare_part(registered: &Registered) -> Result<(), String> {
     if registered.documents.len() >= MAX_DOCUMENTS {
         return Err(format!(
-            "This session already created {MAX_DOCUMENTS} documents ({}); no more are created.",
+            "This session already holds {MAX_DOCUMENTS} documents it created or opened ({}); \
+             close one with se_close first.",
             list(registered.documents.iter().map(ToString::to_string))
         ));
     }
