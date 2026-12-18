@@ -55,6 +55,20 @@ pub(in crate::backend::com) fn disconnected() -> AutomationError {
     AutomationError::Disconnected { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
 }
 
+/// The object behind a handle went away (its document was closed) while Solid Edge stays.
+pub(in crate::backend::com) fn gone() -> AutomationError {
+    AutomationError::ObjectGone { member: "x".to_owned(), hresult: 0x8001_0108_u32 as i32 }
+}
+
+/// Solid Edge kept refusing the call as busy.
+pub(in crate::backend::com) fn busy() -> AutomationError {
+    AutomationError::ServerBusy {
+        member: "x".to_owned(),
+        waited: Duration::from_millis(4500),
+        hresult: 0x8001_010A_u32 as i32,
+    }
+}
+
 /// When `on` (object, member) is put or called, `then` (object, member) answers `value`.
 struct Effect {
     on: (String, String),

@@ -7,7 +7,9 @@
 //! handles the later calls need (document; profile and axis of revolution). These are the only
 //! handles kept past a call; every other object a call obtains goes through the [`Reader`] and
 //! is released before the call returns, also on error. When a call finds the connection lost
-//! the registry is cleared (the session has dropped every handle by then).
+//! the registry is cleared (the session has dropped every handle by then). Documents the user
+//! closed in Solid Edge are dropped when a cap would refuse and when a call fails on an object
+//! that went away (see `closed`).
 //!
 //! # Members used
 //!
@@ -50,14 +52,18 @@
 //! This file holds [`run`], [`part_new`] and the small helpers the others share; the registry
 //! is in `registry`, sketches in `sketch`, their relations and dimensions in `constrain`, and
 //! the features in `feature` and `cutout`; `se_variable_set` is in `variable`, and naming a
-//! dimension in `naming`. `added` holds what an error says once a feature may be in the model.
+//! dimension in `naming`. `added` holds what an error says once a feature may be in the model,
+//! `unfinished` the clean-up of a failed sketch and `closed` the documents closed by hand.
 
 use se_com::automation::{Handle, Target, Value};
 
+use self::added::noted;
+use self::closed::{after_gone, has_room, went_away};
 use super::{Act, Automation, BackendError, ItemAccess, Reader};
 use crate::backend::DocumentKind;
 use crate::backend::modeling::{DocId, MAX_DOCUMENTS, NewPart, PART_PROG_ID};
 
+pub(super) use closed::{drop_doc, gone};
 pub(super) use cutout::{cut_extrude, cut_revolve};
 pub(super) use feature::{extrude, revolve};
 pub(super) use hole::hole;
@@ -73,7 +79,8 @@ const MODE_SYNCHRONOUS: i64 = 1;
 const MODE_ORDERED: i64 = 2;
 
 /// Run one modeling call with a [`Reader`] (released when it returns) and the registry, which
-/// is cleared when the call finds the connection lost.
+/// is cleared when the call finds the connection lost. A call that failed on an object that
+/// went away drops the documents closed in Solid Edge (see `closed`).
 pub(super) fn run<A: Automation, T>(
     auto: &A,
     leftover: &mut Vec<Handle>,
@@ -81,10 +88,12 @@ pub(super) fn run<A: Automation, T>(
     registry: &mut Registry,
     act: impl FnOnce(&mut Reader<'_, A>, &mut Registry) -> Result<T, BackendError>,
 ) -> Result<T, BackendError> {
-    let result = {
-        let mut reader = Reader::new(auto, leftover, item);
-        act(&mut reader, registry)
+    let mut reader = Reader::new(auto, leftover, item);
+    let result = match act(&mut reader, registry) {
+        Err(e) if went_away(&e) => Err(after_gone(&mut reader, registry, e)),
+        other => other,
     };
+    drop(reader);
     if matches!(result, Err(BackendError::Disconnected { .. })) {
         forget_all(auto, registry, leftover);
     }
@@ -148,23 +157,26 @@ fn refusal(e: BackendError) -> Result<String, BackendError> {
     }
 }
 
-/// Adds a failed call's note that the new document is registered.
+/// Adds a failed call's note that the new part exists and is registered, whatever the kind of
+/// the error (a timeout or a busy refusal too, issue 60). A lost connection passes unchanged:
+/// the registry is cleared then.
 fn noting(id: DocId) -> impl Fn(BackendError) -> BackendError {
     move |e| match e {
-        BackendError::Failed { cause } => BackendError::Failed {
-            cause: format!("{cause} (the new document exists and is registered as {id})"),
-        },
-        other => other,
+        BackendError::Disconnected { .. } => e,
+        other => noted(
+            other,
+            &format!("the part was created and is registered as {id}; se_close closes it"),
+        ),
     }
 }
 
 /// Create a part document, register it at once and switch it to ordered when it starts
-/// synchronous.
+/// synchronous. A full registry first drops the documents closed in Solid Edge.
 pub(super) fn part_new<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
 ) -> Result<NewPart, BackendError> {
-    if registry.document_count() >= MAX_DOCUMENTS {
+    if !has_room(reader, registry, |g| g.document_count() >= MAX_DOCUMENTS)? {
         return Err(BackendError::Failed {
             cause: format!(
                 "this session already holds {MAX_DOCUMENTS} documents it created or opened; \
@@ -209,6 +221,7 @@ pub(super) fn part_new<A: Automation>(
 }
 
 mod added;
+mod closed;
 mod constrain;
 mod cutout;
 mod feature;
@@ -218,6 +231,7 @@ mod registry;
 mod sketch;
 mod suppress;
 mod sweep;
+mod unfinished;
 mod variable;
 
 #[cfg(test)]
