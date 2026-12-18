@@ -64,7 +64,17 @@ fn the_plan_restores_what_the_start_check_found_off_and_turns_off_what_was_asked
         (AlertsArg::Off, Seen::Unknown, false, true),
     ];
     for (ask, seen, restore_first, turn_off) in cases {
-        assert_eq!(plan(ask, seen), Plan { restore_first, turn_off }, "{ask:?} {seen:?}");
+        let planned = plan(ask, seen, false);
+        assert_eq!(planned, Plan { restore_first, turn_off }, "{ask:?} {seen:?}");
+    }
+}
+
+#[test]
+fn an_owed_restore_is_tried_when_the_start_check_could_not_read() {
+    for ask in [AlertsArg::On, AlertsArg::Off] {
+        assert!(plan(ask, Seen::Unknown, true).restore_first, "{ask:?}");
+        assert!(!plan(ask, Seen::On, true).restore_first, "{ask:?}");
+        assert!(plan(ask, Seen::Off, true).restore_first, "{ask:?}");
     }
 }
 

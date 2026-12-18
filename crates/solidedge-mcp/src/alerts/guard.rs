@@ -89,8 +89,12 @@ pub(crate) struct Plan {
 /// answer says both. A start check that could not read changes nothing (Solid Edge may not be
 /// there; the tool reports its own error), but a call that asked for alerts off still tries,
 /// and is refused when that fails.
-pub(crate) fn plan(ask: AlertsArg, seen: Seen) -> Plan {
-    Plan { restore_first: seen == Seen::Off, turn_off: ask == AlertsArg::Off }
+///
+/// When a restore is `owed` (an earlier one failed) and this read shows nothing, the restore is
+/// tried anyway: alerts may still be off, and a read that cannot answer must not hide that.
+pub(crate) fn plan(ask: AlertsArg, seen: Seen, owed: bool) -> Plan {
+    let restore_first = seen == Seen::Off || (owed && seen == Seen::Unknown);
+    Plan { restore_first, turn_off: ask == AlertsArg::Off }
 }
 
 /// Whether the end check of a call that left alerts alone turns them on: when it saw them off.

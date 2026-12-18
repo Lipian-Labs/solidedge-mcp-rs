@@ -44,6 +44,7 @@ All notable changes to this project are documented in this file. The format is b
 ### Fixed
 
 - `solidedge-mcp`: three gaps of the modeling tools (issue #60). A sketch that fails after its profile set was added, or whose profile `Profile.End` refuses, deletes that profile set again (`ProfileSet.Delete`), best effort and never after a lost connection; the answer says "the unfinished sketch was removed" or why it could not be. An error after `Documents.Add` in `se_part_new`, a timeout or a busy refusal included, says that the part was created and is registered as `doc-N` and that `se_close` closes it. A document the user closed in Solid Edge no longer counts against the caps: when a cap on documents or sketches would refuse, each registered document's `Name` is read and the closed ones are dropped with their sketches (a busy one is kept), and a tool that fails on a closed document drops it and says so. The `se_part_new` dry run no longer refuses a full registry; it says the real call checks it.
+- `solidedge-mcp`: the alerts guard turns alerts on after a turn-off that failed in a way that may still have reached Solid Edge (a timeout, a failure), and tries an owed restore even when the start check cannot read `DisplayAlerts`.
 
 ## [0.1.0] - 2026-12-17
 

@@ -121,7 +121,8 @@ pub(crate) async fn guarded<F: Future<Output = Response>>(
         Ok(turn) => turn,
         Err(text) => return Ok(refused(&[text]).into()),
     };
-    let plan = guard::plan(ask, read(guard).await);
+    let seen = read(guard).await;
+    let plan = guard::plan(ask, seen, guard.state.is_owed());
     let start = if plan.restore_first { restore(guard).await } else { Fix::Untouched };
     let span = if plan.turn_off {
         let opened = OffWindow::open(Arc::clone(&guard.switch), Arc::clone(&guard.state), turn);
