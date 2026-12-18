@@ -36,7 +36,7 @@ fn countersink(diameter: f64, angle_deg: f64) -> HoleKind {
 /// A right-hand 1/4-20 UNC thread from the invented hole database "Test Inch".
 fn unc(depth: ThreadDepth) -> Thread {
     let (standard, size) = ("Test Inch".to_owned(), "1/4-20 UNC".to_owned());
-    Thread { standard, size, depth, left_handed: false }
+    Thread { standard, size, depth, left_handed: false, physical: false }
 }
 
 fn spec(centres: Vec<Point>, shape: HoleShape) -> HoleSpec {
@@ -318,6 +318,35 @@ fn a_thread_reads_its_hand_and_depth_in_words() {
 }
 
 #[test]
+fn only_a_tapped_hole_asked_to_be_physical_models_its_thread() {
+    let physical = Thread { physical: true, ..unc(ThreadDepth::Full) };
+    for (hole, models, noun) in [
+        (HoleShape::tapped(physical.clone(), finite(10.0)), true, "modelled thread"),
+        (HoleShape::tapped(physical, HoleExtent::ThroughAll), true, "modelled thread"),
+        (HoleShape::tapped(unc(ThreadDepth::Full), finite(10.0)), false, "thread"),
+    ] {
+        assert_eq!(hole.models_thread(), models, "{hole:?}");
+        let HoleKind::Tapped(thread) = &hole.kind else { panic!("{hole:?}") };
+        assert_eq!(thread.noun(), noun, "{hole:?}");
+    }
+    for other in [HoleKind::Simple, counterbore(10.0, 3.0), countersink(12.0, 82.0)] {
+        assert!(!shape(other, finite(10.0)).models_thread());
+    }
+}
+
+#[test]
+fn a_physical_thread_is_checked_as_a_cosmetic_one() {
+    let deep = ThreadDepth::Finite(mm(8.0));
+    let good = Thread { physical: true, ..unc(deep) };
+    assert!(spec(vec![at(0.0, 0.0)], HoleShape::tapped(good, finite(10.0))).checked().is_ok());
+    let too_deep = Thread { physical: true, ..unc(ThreadDepth::Finite(mm(12.0))) };
+    let err = spec(vec![at(0.0, 0.0)], HoleShape::tapped(too_deep, finite(10.0)))
+        .checked()
+        .unwrap_err();
+    assert!(err.contains("`thread_depth` is 12 mm, deeper than the hole's `depth`"), "{err}");
+}
+
+#[test]
 fn good_threads_pass() {
     let deep = ThreadDepth::Finite(mm(10.0));
     for (depth, extent) in
@@ -359,7 +388,8 @@ fn bad_threads_are_refused_with_what_was_given() {
 /// What a tapped hole's data reads back for `description`, with a nominal diameter.
 fn read(description: &str, nominal: Option<f64>) -> ThreadRead {
     let description = description.to_owned();
-    ThreadRead { description, nominal, tap_drill: Some(0.005_105_4), minor: Some(0.004_975_9) }
+    let (tap_drill, minor) = (Some(0.005_105_4), Some(0.004_975_9));
+    ThreadRead { description, nominal, tap_drill, minor, physical: false }
 }
 
 #[test]

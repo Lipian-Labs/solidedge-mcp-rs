@@ -14,7 +14,8 @@
 //!
 //! A tapped hole is a regular hole with a thread treatment ([`thread`]): its diameter is not
 //! given but comes from the thread size in the hole database, and the hole is cut at the
-//! thread's minor diameter ([`HoleShape::cut_at`]).
+//! thread's minor diameter ([`HoleShape::cut_at`]). A modelled thread
+//! ([`HoleShape::models_thread`]) removes more than that cylinder.
 
 use std::f64::consts::PI;
 
@@ -152,6 +153,12 @@ impl HoleShape {
     #[must_use]
     pub fn cut_at(&self, diameter: f64) -> Self {
         Self { diameter, kind: HoleKind::Simple, extent: self.extent }
+    }
+
+    /// Whether this is a tapped hole whose thread is to be modelled (a physical thread).
+    #[must_use]
+    pub fn models_thread(&self) -> bool {
+        matches!(&self.kind, HoleKind::Tapped(thread) if thread.physical)
     }
 
     /// The largest diameter of the hole: the counterbore's or countersink's, or its own (0

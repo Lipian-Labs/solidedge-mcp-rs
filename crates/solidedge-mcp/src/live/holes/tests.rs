@@ -35,6 +35,7 @@ pub(super) fn args() -> HoleArgs {
         size: None,
         thread_depth: None,
         left_handed: None,
+        physical_thread: None,
         depth: None,
         through_all: Some(true),
         bottom_angle: None,

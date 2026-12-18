@@ -58,11 +58,12 @@ mod support {
     pub(crate) struct StandIn(pub(crate) Mutex<Script>);
 
     /// The thread a tapped hole's data reads back in the stand-in: the size asked for, with
-    /// the diameters of 1/4-20 UNC; `None` for other kinds.
+    /// the diameters of 1/4-20 UNC, modelled when asked; `None` for other kinds.
     fn thread_of(spec: &HoleSpec) -> Option<ThreadRead> {
         let HoleKind::Tapped(thread) = &spec.shape.kind else { return None };
         let (nominal, tap_drill, minor) = (Some(NOMINAL), Some(TAP_DRILL), Some(MINOR));
-        Some(ThreadRead { description: thread.size.clone(), nominal, tap_drill, minor })
+        let (description, physical) = (thread.size.clone(), thread.physical);
+        Some(ThreadRead { description, nominal, tap_drill, minor, physical })
     }
 
     /// How the stand-in holds one coordinate: on the axis at zero, else driven.

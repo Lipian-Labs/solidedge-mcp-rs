@@ -10,6 +10,10 @@
 //!
 //! - `Standard` (the hole database's name) and `SubType` (`Standard Thread`);
 //! - `TreatmentType` (37, tapped);
+//! - `Fit` (text, `Exact`). It must come before the size: without it a thread cannot be
+//!   modelled (the hole gets a cosmetic one). A hole made by hand has `Exact`, it reads back
+//!   `Exact`, and a cosmetic M6 hole through 20 mm cut the same volume with it as without
+//!   (379.77 mm^3), so it is put for every tapped hole;
 //! - `ThreadDataByDescription` (the size, e.g. `M6`), which fills `ThreadDescription` (text),
 //!   `ThreadNominalDiameter`, `ThreadTapDrillDiameter` and `ThreadMinorDiameter` (metres). The
 //!   hole is cut at the minor diameter. `HoleDiameter` is never put after it: that wipes the
@@ -29,7 +33,7 @@ use se_com::automation::{Handle, Target, Value};
 use crate::backend::BackendError;
 use crate::backend::com::modeling::refusal;
 use crate::backend::com::{Act, Automation, Reader};
-use crate::backend::modeling::hole::thread::{SUBTYPE_STANDARD_THREAD, TREATMENT_TAPPED};
+use crate::backend::modeling::hole::thread::{FIT_EXACT, SUBTYPE_STANDARD_THREAD, TREATMENT_TAPPED};
 use crate::backend::modeling::hole::{HoleExtent, HoleSpec, Thread, ThreadDepth, ThreadRead};
 
 /// Set the thread of `data`, read it back and check it, and the spacing of `spec`'s centres
@@ -68,6 +72,7 @@ fn puts(thread: &Thread, extent: HoleExtent) -> Vec<(&'static str, Value)> {
         ("Standard", Value::Str(thread.standard.clone())),
         ("SubType", Value::Str(SUBTYPE_STANDARD_THREAD.to_owned())),
         ("TreatmentType", Value::Int(TREATMENT_TAPPED)),
+        ("Fit", Value::Str(FIT_EXACT.to_owned())),
         ("ThreadDataByDescription", Value::Str(thread.size.clone())),
         ("ThreadDepthMethod", Value::Int(thread.depth_method(extent))),
     ];
@@ -78,7 +83,8 @@ fn puts(thread: &Thread, extent: HoleExtent) -> Vec<(&'static str, Value)> {
     all
 }
 
-/// The thread's description and diameters as the hole data reads them now.
+/// The thread's description and diameters as the hole data reads them now; not yet modelled
+/// (that is known only once the hole feature exists).
 fn read_back<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
@@ -88,7 +94,8 @@ fn read_back<A: Automation>(
     let nominal = reader.float(t, "ThreadNominalDiameter", "HoleData.ThreadNominalDiameter")?;
     let tap_drill = reader.float(t, "ThreadTapDrillDiameter", "HoleData.ThreadTapDrillDiameter")?;
     let minor = reader.float(t, "ThreadMinorDiameter", "HoleData.ThreadMinorDiameter")?;
-    Ok(ThreadRead { description: description.unwrap_or_default(), nominal, tap_drill, minor })
+    let description = description.unwrap_or_default();
+    Ok(ThreadRead { description, nominal, tap_drill, minor, physical: false })
 }
 
 /// Delete refused hole data again and add to `cause` what became of it. Errors about the

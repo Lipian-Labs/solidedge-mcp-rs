@@ -3,7 +3,9 @@
 //! against the calculated volume, a tapped hole's thread as read back, and the body.
 //!
 //! A tapped hole is cut at its thread's minor diameter, read back from its hole data, so its
-//! calculated volume is that of a plain hole of that diameter (`HoleShape::cut_at`).
+//! calculated volume is that of a plain hole of that diameter (`HoleShape::cut_at`). A modelled
+//! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
+//! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
 
 use std::fmt::Write as _;
 
@@ -29,6 +31,13 @@ const NO_MINOR: &str = "The thread's minor diameter could not be read, so no vol
 /// What a dry run of a tapped hole cannot check.
 const SIZE_LATER: &str = "The size is checked when the hole is made: Solid Edge has no call \
     that lists the sizes of a hole database, and a dry run sends nothing.";
+/// What a dry run of a modelled thread cannot check.
+const MODELLED_LATER: &str = "Whether the thread can be modelled is known only when the hole \
+    is made: the size needs a pitch in the hole database, and a hole whose thread is not \
+    modelled is deleted again and refused.";
+/// What a modelled thread removes beside the calculated cylinder.
+const MODELLED_MORE: &str = "The modelled thread removes more than that, so only a removal \
+    below it is reported.";
 
 /// A volume in cubic metres and cubic inches.
 pub(in crate::live) fn volume_words(cubic_metres: f64) -> String {
@@ -70,10 +79,11 @@ fn extent_words(extent: HoleExtent, units: Units) -> String {
 /// A tapped hole's thread as asked, in words.
 fn thread_words(thread: &Thread, units: Units) -> String {
     format!(
-        "of size {} from the hole database {}, {}-hand thread to {}",
+        "of size {} from the hole database {}, {}-hand {} to {}",
         quoted(&thread.size),
         quoted(&thread.standard),
         thread.hand(),
+        thread.noun(),
         thread.depth_words(units)
     )
 }
@@ -111,6 +121,13 @@ fn calculated(spec: &HoleSpec, made: Option<&HoleMade>) -> Option<f64> {
 /// [`calculated`] as a sentence, or why there is none.
 fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     if let Some(volume) = calculated(spec, made) {
+        if spec.shape.models_thread() {
+            return format!(
+                "Calculated: a plain hole at the thread's minor diameter removes {} from solid \
+                 material. {MODELLED_MORE}",
+                volume_words(volume)
+            );
+        }
         return format!(
             "Calculated: a hole of this shape removes {} from solid material.",
             volume_words(volume)
@@ -129,7 +146,8 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
 pub fn hole_dry_run(spec: &HoleSpec) -> String {
     let words = |centre: &Point| centre_words(*centre, spec.units);
     let centres: Vec<String> = spec.centres.iter().map(words).collect();
-    let later = match spec.shape.kind {
+    let later = match &spec.shape.kind {
+        HoleKind::Tapped(thread) if thread.physical => format!(" {SIZE_LATER} {MODELLED_LATER}"),
         HoleKind::Tapped(_) => format!(" {SIZE_LATER}"),
         _ => String::new(),
     };
@@ -151,16 +169,21 @@ fn read_words(metres: Option<f64>, units: Units) -> String {
 }
 
 /// The line of the thread a tapped hole's data read back: standard, size, the nominal, tap
-/// drill and minor diameters, the thread's depth and its hand.
+/// drill and minor diameters, whether the thread is modelled, its depth and its hand.
 fn thread_line(thread: &Thread, read: &ThreadRead, units: Units) -> String {
+    let minor = read_words(read.minor, units);
+    let minor = if read.physical {
+        format!("minor diameter {minor}, the thread modelled in the solid (a physical thread)")
+    } else {
+        format!("cut at the minor diameter {minor}")
+    };
     format!(
         "Thread read back: {} from the hole database {}, nominal diameter {}, tap drill \
-         diameter {}, cut at the minor diameter {}; thread depth {}; {}-hand.\n",
+         diameter {}, {minor}; thread depth {}; {}-hand.\n",
         quoted(&read.description),
         quoted(&thread.standard),
         read_words(read.nominal, units),
         read_words(read.tap_drill, units),
-        read_words(read.minor, units),
         thread.depth_words(units),
         thread.hand()
     )

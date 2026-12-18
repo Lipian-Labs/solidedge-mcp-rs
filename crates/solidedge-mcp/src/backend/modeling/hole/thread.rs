@@ -8,6 +8,12 @@
 //! description empty and its nominal diameter zero, and an unknown size falls back to the first
 //! row of the thread table, a different thread. So the description read back must be the size
 //! asked for ([`ThreadRead::check`]). Solid Edge has no call that lists the sizes.
+//!
+//! A thread is cosmetic unless it is asked to be modelled ([`Thread::physical`]). Measured on
+//! Solid Edge 2026: the hole data's `Fit` must be [`FIT_EXACT`] before the size is put, as on a
+//! hole made by hand, and with it a cosmetic hole cuts the same volume as without. A modelled
+//! thread needs a pitch in the size's row of the hole database; without one Solid Edge gives a
+//! cosmetic thread and raises no error, so the hole feature is read back.
 
 use super::{HoleExtent, check_size, in_units};
 use crate::backend::modeling::{TOLERANCE_M, Units};
@@ -22,6 +28,9 @@ pub const TAPPED_ADD_DIAMETER_M: f64 = 0.001;
 pub const TREATMENT_TAPPED: i64 = 37;
 /// `HoleData.SubType` of a hole whose thread comes from the standard's thread table.
 pub const SUBTYPE_STANDARD_THREAD: &str = "Standard Thread";
+/// `HoleData.Fit` of every tapped hole, put before the size: what a hole made by hand has, and
+/// what a modelled thread needs.
+pub const FIT_EXACT: &str = "Exact";
 /// `HoleData.ThreadDepthMethod`: the thread runs the full depth of the hole.
 pub const THREAD_DEPTH_FULL: i64 = 44;
 /// `HoleData.ThreadDepthMethod`: the thread is `ThreadDepth` deep.
@@ -49,6 +58,8 @@ pub struct Thread {
     pub depth: ThreadDepth,
     /// A left-hand thread.
     pub left_handed: bool,
+    /// The thread modelled in the solid (a physical thread) instead of a cosmetic one.
+    pub physical: bool,
 }
 
 impl Thread {
@@ -67,6 +78,12 @@ impl Thread {
     #[must_use]
     pub fn hand(&self) -> &'static str {
         if self.left_handed { "left" } else { "right" }
+    }
+
+    /// `thread`, or `modelled thread` for a physical one.
+    #[must_use]
+    pub fn noun(&self) -> &'static str {
+        if self.physical { "modelled thread" } else { "thread" }
     }
 
     /// The thread's depth in words, in `units`.
@@ -126,8 +143,12 @@ pub struct ThreadRead {
     pub nominal: Option<f64>,
     /// `ThreadTapDrillDiameter`.
     pub tap_drill: Option<f64>,
-    /// `ThreadMinorDiameter`: the diameter the hole is cut at.
+    /// `ThreadMinorDiameter`: the diameter a cosmetic thread's hole is cut at.
     pub minor: Option<f64>,
+    /// The thread is modelled: it was asked to be, and the hole feature's
+    /// `CreatePhysicalThread` read true (a hole whose thread was not modelled is deleted
+    /// again). False for a cosmetic thread, whose feature is not asked.
+    pub physical: bool,
 }
 
 impl ThreadRead {

@@ -1659,11 +1659,14 @@ impl SolidEdgeServer {
     /// `counterbore_depth`, or "countersink" with `countersink_diameter` and
     /// `countersink_angle`, 82 degrees by default) with a `diameter`, or "tapped" with no
     /// diameter but a `standard` (the hole database) and a thread `size` (e.g. "M6" or "1/4-20
-    /// UNC"), an optional `thread_depth` (the full depth by default) and `left_handed`; then
-    /// `depth` (with an optional V `bottom_angle`) or `through_all: true`, into the plane's
-    /// `side` "right" (default) or "left"; lengths in `units`. A tapped hole's sizes come from
-    /// the hole database Solid Edge is set to use, and an unknown size is refused (Solid Edge
-    /// has no list of sizes; a dry run cannot check it). The part must already have a body.
+    /// UNC"), an optional `thread_depth` (the full depth by default), `left_handed` and
+    /// `physical_thread`; then `depth` (with an optional V `bottom_angle`) or `through_all:
+    /// true`, into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
+    /// hole's sizes come from the hole database Solid Edge is set to use, and an unknown size is
+    /// refused (Solid Edge has no list of sizes; a dry run cannot check it). Its thread is
+    /// cosmetic unless `physical_thread: true` models it in the solid, which needs a pitch for
+    /// the size in the hole database: a thread Solid Edge does not model is deleted again with
+    /// its hole and is an error result. The part must already have a body.
     /// Each centre gets its own feature and two driving dimensions from the base axes, whose
     /// variable names are reported for se_variable_set. Reports each hole's name and the
     /// volume it removed, against the calculated volume for a hole with a depth (a tapped hole
