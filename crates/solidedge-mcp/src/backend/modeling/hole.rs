@@ -15,7 +15,8 @@
 //! A tapped hole is a regular hole with a thread treatment ([`thread`]): its diameter is not
 //! given but comes from the thread size in the hole database, and the hole is cut at the
 //! thread's minor diameter ([`HoleShape::cut_at`]). A modelled thread
-//! ([`HoleShape::models_thread`]) removes more than that cylinder.
+//! ([`HoleShape::models_thread`]) removes more than that cylinder. A pipe thread size is in
+//! [`pipe`].
 //!
 //! A counterdrilled hole is in [`counterdrill`] and a tapered one, a regular hole with a taper
 //! treatment whose wall leans, in [`taper`]. What a hole takes beside its kind and extent
@@ -31,6 +32,7 @@ use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
 pub use self::counterdrill::COUNTERDRILL_ANGLE_DEFAULT_DEG;
 pub use self::done::{HoleDone, HoleMade, Located, falls_short};
 pub use self::options::{Chamfer, ChamferAt, CutDiameter, DepthTo, HoleOptions};
+pub use self::pipe::{PipeRead, ThreadFamily};
 pub use self::taper::{DiameterAt, Taper, TaperBy};
 pub use self::thread::{Thread, ThreadDepth, ThreadRead};
 pub use self::tolerance::{
@@ -467,6 +469,7 @@ impl HoleSpec {
 pub mod counterdrill;
 mod done;
 pub mod options;
+pub mod pipe;
 pub mod taper;
 #[cfg(test)]
 mod tests;

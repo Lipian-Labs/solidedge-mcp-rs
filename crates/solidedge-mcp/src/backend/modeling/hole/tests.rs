@@ -9,6 +9,7 @@ use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::VolumeAccuracy;
 
 mod options;
+mod pipe;
 mod taper;
 mod tolerance;
 
@@ -400,7 +401,8 @@ fn bad_threads_are_refused_with_what_was_given() {
 fn read(description: &str, nominal: Option<f64>) -> ThreadRead {
     let description = description.to_owned();
     let (tap_drill, minor) = (Some(0.005_105_4), Some(0.004_975_9));
-    ThreadRead { description, nominal, tap_drill, minor, physical: false }
+    let (physical, family, pipe) = (false, None, None);
+    ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe }
 }
 
 #[test]

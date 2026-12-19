@@ -8,7 +8,8 @@
 //! `standard` names, and only the real call can check that size (Solid Edge has no call that
 //! lists the sizes), so a dry run says it is checked when the hole is made. Its thread is
 //! cosmetic unless `physical_thread` asks for it to be modelled, which only the real call can
-//! confirm too.
+//! confirm too. Whether the size is a pipe thread is known only then as well: the answer names
+//! the family, and a modelled thread on a tapered pipe size is refused by the backend.
 //!
 //! A counterdrill takes the two sizes of a counterbore and the angle of a countersink. A
 //! tapered hole's arguments are in `taper`. The arguments for chamfers and the other options
@@ -119,7 +120,9 @@ pub struct HoleArgs {
     #[schemars(length(min = 1, max = 64))]
     pub standard: Option<String>,
     /// For a tapped hole (required): the thread size exactly as that hole database names it,
-    /// e.g. "M6" or "1/4-20 UNC". A size the database does not have is refused.
+    /// e.g. "M6" or "1/4-20 UNC". A size the database does not have is refused. A pipe size,
+    /// e.g. "1/8-27 NPSM" (straight) or "1/8-27 NPT" (tapered), is taken too: the hole is
+    /// cut as a cylinder, and the answer names the family and the size's pipe data.
     #[schemars(length(min = 1, max = 64))]
     pub size: Option<String>,
     /// For a tapped hole: how deep the thread goes, above zero and not deeper than the hole's
@@ -129,7 +132,8 @@ pub struct HoleArgs {
     pub left_handed: Option<bool>,
     /// For a tapped hole: true to model the thread in the solid (a physical thread) instead of
     /// a cosmetic one (default false). The size needs a pitch in the hole database; a thread
-    /// Solid Edge cannot model is refused and its hole deleted again.
+    /// Solid Edge cannot model is refused and its hole deleted again. Refused for a tapered
+    /// pipe size (e.g. "1/8-27 NPT"): Solid Edge does not model a tapered pipe thread.
     pub physical_thread: Option<bool>,
     /// For a tapped hole whose thread is not modelled: the diameter of the thread the hole is
     /// cut at, "minor" (default), "tap_drill" or "nominal".

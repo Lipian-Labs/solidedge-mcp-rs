@@ -20,8 +20,9 @@
 //! a tapped hole in it, and closes it without saving; see there. The options part
 //! (`live_holes_real/options.rs`) does the same in two more parts for chamfers, a
 //! counterdrill, a depth to the tip, the cut diameter and a thread clearance, the
-//! tolerances part (`live_holes_real/tolerances.rs`) in one more for tolerances, and the
-//! tapered part (`live_holes_real/tapered.rs`) in one more for tapered holes.
+//! tolerances part (`live_holes_real/tolerances.rs`) in one more for tolerances, the
+//! tapered part (`live_holes_real/tapered.rs`) in one more for tapered holes, and the pipe
+//! part (`live_holes_real/pipe.rs`) in one more for pipe thread sizes.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -154,6 +155,9 @@ use support::*;
 #[cfg(test)]
 #[path = "live_holes_real/options.rs"]
 mod options;
+#[cfg(test)]
+#[path = "live_holes_real/pipe.rs"]
+mod pipe;
 #[cfg(test)]
 #[path = "live_holes_real/tapered.rs"]
 mod tapered;
