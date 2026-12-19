@@ -145,7 +145,7 @@ The server starts even before the index exists; the tools then answer with the c
 
 To see how much of the API `se_get` and `se_call` reach, and why the rest is refused, run `solidedge-mcp coverage` (`--out <file>` writes the report to a file). It reads only the index and writes counts per verdict, per refusal reason and per library, and how many writable properties `se_set` writes, never a type or member name; [`docs/coverage.md`](docs/coverage.md) is made with it.
 
-To see how many members of the API types each modeling tool drives it uses, offers as an option or leaves out, run `solidedge-mcp tool-members`; it covers `se_hole`, `se_extrude`, `se_cut_extrude`, `se_revolve` and `se_cut_revolve` so far (`--out <file>` writes the report to a file, `--names` adds the missing member names for local use). It fails when a tool's manifest names a member the index does not have. [`docs/tool-members.md`](docs/tool-members.md) is made with it.
+To see how many members of the API types each modeling tool drives it uses, offers as an option or leaves out, run `solidedge-mcp tool-members`; it covers `se_hole`, `se_extrude`, `se_cut_extrude`, `se_revolve`, `se_cut_revolve`, `se_sweep`, `se_variable_set` and `se_feature_suppress` so far (`--out <file>` writes the report to a file, `--names` adds the missing member names for local use). It fails when a tool's manifest names a member the index does not have. [`docs/tool-members.md`](docs/tool-members.md) is made with it.
 
 ## Alerts
 

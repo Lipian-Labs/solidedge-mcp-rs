@@ -13,11 +13,14 @@ mod checks;
 mod cut_extrude;
 mod cut_revolve;
 mod extrude;
+mod feature_suppress;
 mod hole;
 mod models;
 mod reasons;
 mod revolve;
 mod sketch;
+mod sweep;
+mod variable_set;
 
 /// What a tool does with one member of a type it drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +61,9 @@ pub const TOOLS: &[&ToolManifest] = &[
     &revolve::SE_REVOLVE,
     &cut_revolve::SE_CUT_REVOLVE,
     &sketch::SE_SKETCH,
+    &sweep::SE_SWEEP,
+    &variable_set::SE_VARIABLE_SET,
+    &feature_suppress::SE_FEATURE_SUPPRESS,
 ];
 
 /// The reason given for the members every object of the API has.
