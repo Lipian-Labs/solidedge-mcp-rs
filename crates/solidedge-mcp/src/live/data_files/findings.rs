@@ -42,7 +42,9 @@ impl Kind {
             Self::NotReadable => ("unreadable location", "unreadable locations"),
             Self::TimedOut => ("look that timed out", "looks that timed out"),
             Self::MissingSheet => ("missing sheet", "missing sheets"),
-            Self::SheetOrder => ("workbook with sheets out of order", "workbooks with sheets out of order"),
+            Self::SheetOrder => {
+                ("workbook with sheets out of order", "workbooks with sheets out of order")
+            }
             Self::Units => ("bad units cell", "bad units cells"),
             Self::MisplacedColumns => {
                 ("sheet with misplaced columns", "sheets with misplaced columns")
@@ -53,8 +55,13 @@ impl Kind {
             Self::NoPitch => ("sheet with sizes without pitch", "sheets with sizes without pitch"),
             Self::Workbook => ("unreadable workbook", "unreadable workbooks"),
             Self::Library => ("unreadable material library", "unreadable material libraries"),
-            Self::NoDensity => ("library with materials without density", "libraries with materials without density"),
-            Self::DensityUnread => ("library with unreadable densities", "libraries with unreadable densities"),
+            Self::NoDensity => (
+                "library with materials without density",
+                "libraries with materials without density",
+            ),
+            Self::DensityUnread => {
+                ("library with unreadable densities", "libraries with unreadable densities")
+            }
         };
         format!("{n} {}", if n == 1 { one } else { many })
     }
@@ -172,7 +179,9 @@ fn hole_text(book: &str, found: &HoleFinding) -> (Kind, String) {
             } else {
                 format!("holds {}", quoted(found, MAX_NAME_CHARS))
             };
-            let text = format!("{book}: cell A1 of the sheet \"{UNITS_SHEET}\" {held}; it must be inch or mm.");
+            let text = format!(
+                "{book}: cell A1 of the sheet \"{UNITS_SHEET}\" {held}; it must be inch or mm."
+            );
             (Kind::Units, text)
         }
         HoleFinding::MisplacedColumns { sheet, columns } => {
@@ -187,7 +196,8 @@ fn hole_text(book: &str, found: &HoleFinding) -> (Kind, String) {
             (Kind::ThreadType, text)
         }
         HoleFinding::MissingColumns { sheet, columns } => {
-            let mut text = format!("{book}, sheet \"{sheet}\": missing columns: {}", columns.join(", "));
+            let mut text =
+                format!("{book}, sheet \"{sheet}\": missing columns: {}", columns.join(", "));
             if columns.contains(&PITCH) {
                 text.push_str(&format!(" ({PITCH}: {PITCH_CONSEQUENCE})"));
             }
@@ -283,7 +293,10 @@ pub(super) fn of_materials(materials: &MaterialsRead) -> Vec<Finding> {
     match materials {
         MaterialsRead::Unreadable { reason } => vec![finding(
             Kind::Library,
-            format!("The material libraries cannot be read: {}.", safe_text(reason, MAX_PATH_CHARS)),
+            format!(
+                "The material libraries cannot be read: {}.",
+                safe_text(reason, MAX_PATH_CHARS)
+            ),
         )],
         MaterialsRead::Read { libraries } => libraries.iter().flat_map(library_findings).collect(),
     }
@@ -300,5 +313,9 @@ pub(super) fn summary(findings: &[Finding]) -> String {
         parts.push(kind.counted(n));
         rest = rest.get(n..).unwrap_or_default();
     }
-    if parts.is_empty() { "No findings.".to_owned() } else { format!("Summary: {}.", parts.join(", ")) }
+    if parts.is_empty() {
+        "No findings.".to_owned()
+    } else {
+        format!("Summary: {}.", parts.join(", "))
+    }
 }

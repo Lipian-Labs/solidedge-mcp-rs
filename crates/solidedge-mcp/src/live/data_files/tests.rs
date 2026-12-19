@@ -146,10 +146,13 @@ async fn locations_show_place_and_state_and_a_slow_share_times_out() {
         ),
         "{text}"
     );
-    assert!(text.ends_with(
-        "Summary: 2 network locations, 1 location that does not exist, 1 unreadable location, \
+    assert!(
+        text.ends_with(
+            "Summary: 2 network locations, 1 location that does not exist, 1 unreadable location, \
          1 look that timed out.\n"
-    ), "{text}");
+        ),
+        "{text}"
+    );
     assert!(!text.contains("Hole database:") && !text.contains("Materials:"), "{text}");
 }
 
@@ -196,7 +199,10 @@ async fn an_unset_hole_folder_is_said_and_the_rest_goes_on() {
     let materials = MaterialsRead::Read { libraries: Vec::new() };
     let read = gathered(vec![location(498, LocationValue::NotSet)], Some(materials));
     let text = answer(read, plan(DataCheck::All, None), &disk(FakeFs::default())).await;
-    assert!(text.contains("- Folder: not set in Solid Edge; there is nothing to check.\n"), "{text}");
+    assert!(
+        text.contains("- Folder: not set in Solid Edge; there is nothing to check.\n"),
+        "{text}"
+    );
     assert!(text.contains("Materials:\n- No material libraries.\n"), "{text}");
     assert!(text.ends_with("No findings.\n"), "{text}");
 }
@@ -212,11 +218,19 @@ async fn materials_count_missing_densities_and_cut_the_list() {
         libraries: vec![
             library(
                 "Metals",
-                LibraryRead::Read { materials: 40, without_density: without, unreadable: Vec::new() },
+                LibraryRead::Read {
+                    materials: 40,
+                    without_density: without,
+                    unreadable: Vec::new(),
+                },
             ),
             library(
                 "Empty",
-                LibraryRead::Read { materials: 0, without_density: Vec::new(), unreadable: Vec::new() },
+                LibraryRead::Read {
+                    materials: 0,
+                    without_density: Vec::new(),
+                    unreadable: Vec::new(),
+                },
             ),
             library("Locked", LibraryRead::Unreadable { reason: "refused".into() }),
         ],
@@ -243,7 +257,10 @@ async fn the_limit_cuts_the_list_but_never_the_total() {
     let mut fs = FakeFs::default();
     fs.found.insert("N:\\x".into(), Found::Readable);
     let text = answer(read, plan(DataCheck::Locations, Some(2)), &disk(fs)).await;
-    assert!(text.contains("Findings (3; the first 2 listed, raise `limit` up to 200 for more):\n1. "), "{text}");
+    assert!(
+        text.contains("Findings (3; the first 2 listed, raise `limit` up to 200 for more):\n1. "),
+        "{text}"
+    );
     assert!(text.contains("\n2. ") && !text.contains("\n3. "), "{text}");
     assert!(text.ends_with("Summary: 3 network locations.\n"), "{text}");
 }

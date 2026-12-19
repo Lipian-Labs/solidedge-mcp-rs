@@ -4,9 +4,9 @@
 //! the tests see which constants were sent and that the table is released. Every name and path
 //! is invented.
 
+use se_com::automation::{Access, AutomationError, CallOutputs, Handle};
 use std::collections::HashMap;
 use std::sync::Mutex;
-use se_com::automation::{Access, AutomationError, CallOutputs, Handle};
 
 use super::*;
 use crate::backend::DialogInfo;
@@ -248,7 +248,11 @@ fn libraries_count_materials_without_density_and_an_empty_library_is_empty() {
         reads[1],
         (
             "Empty",
-            &LibraryRead::Read { materials: 0, without_density: Vec::new(), unreadable: Vec::new() }
+            &LibraryRead::Read {
+                materials: 0,
+                without_density: Vec::new(),
+                unreadable: Vec::new()
+            }
         )
     );
     assert!(matches!(

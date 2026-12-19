@@ -68,7 +68,9 @@ fn location_value(answer: Option<&Value>) -> LocationValue {
         Some(Value::Str(_) | Value::Empty | Value::Null | Value::Nothing) | None => {
             LocationValue::NotSet
         }
-        Some(_) => LocationValue::Refused("Solid Edge answered a value that is not text".to_owned()),
+        Some(_) => {
+            LocationValue::Refused("Solid Edge answered a value that is not text".to_owned())
+        }
     }
 }
 
@@ -99,8 +101,7 @@ pub(super) fn read_data_files<A: Automation>(
     for location in request.locations.list() {
         locations.push(read_location(reader, location)?);
     }
-    let materials =
-        if request.materials { Some(materials::read_materials(reader)?) } else { None };
+    let materials = if request.materials { Some(materials::read_materials(reader)?) } else { None };
     Ok(DataFilesRead { locations, materials })
 }
 

@@ -41,7 +41,9 @@ async fn the_tool_answers_with_a_locations_section_from_the_running_solid_edge()
         }
     });
     let client: rmcp::service::RunningService<RoleClient, ()> = ().serve(client_io).await.unwrap();
-    let Value::Object(args) = json!({"check": "all"}) else { panic!("arguments must be an object") };
+    let Value::Object(args) = json!({"check": "all"}) else {
+        panic!("arguments must be an object")
+    };
     let request = CallToolRequestParams::new("se_data_files".to_owned()).with_arguments(args);
     let result = client.call_tool(request).await.unwrap();
     let text: String = result

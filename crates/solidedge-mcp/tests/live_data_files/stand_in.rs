@@ -122,11 +122,7 @@ impl Backend for StandIn {
         none("the bill of materials")
     }
 
-    fn selection(
-        &self,
-        _: &DocumentRef,
-        _: Page,
-    ) -> Result<DocumentRead<Selection>, BackendError> {
+    fn selection(&self, _: &DocumentRef, _: Page) -> Result<DocumentRead<Selection>, BackendError> {
         none("the selection")
     }
 

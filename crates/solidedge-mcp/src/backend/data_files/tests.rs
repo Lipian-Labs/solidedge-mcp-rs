@@ -69,9 +69,10 @@ fn data_sheet(name: &str, rows: &[&[(&str, &str)]]) -> Sheet {
                 .columns
                 .iter()
                 .map(|column| {
-                    cells.iter().find(|(c, _)| c == column).map_or(String::new(), |(_, v)| {
-                        (*v).to_owned()
-                    })
+                    cells
+                        .iter()
+                        .find(|(c, _)| c == column)
+                        .map_or(String::new(), |(_, v)| (*v).to_owned())
                 })
                 .collect(),
         );
@@ -211,10 +212,7 @@ fn sizes_without_pitch_are_counted_and_listed_up_to_ten() {
         threaded.rows.push(cells);
     }
     let examples: Vec<String> = (1..=10).map(|n| format!("M{n}")).collect();
-    assert_eq!(
-        check_workbook(&book),
-        [HoleFinding::NoPitch { empty: 11, sizes: 12, examples }]
-    );
+    assert_eq!(check_workbook(&book), [HoleFinding::NoPitch { empty: 11, sizes: 12, examples }]);
 }
 
 #[test]

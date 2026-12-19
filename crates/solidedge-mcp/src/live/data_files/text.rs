@@ -24,9 +24,9 @@
 
 use std::fmt::Write as _;
 
-use super::{FINDING_LIMIT, MAX_WORKBOOKS, Plan};
 use super::findings::{self, Finding, quoted};
 use super::probe::{BookOutcome, Books, LocationLine, Probed, State};
+use super::{FINDING_LIMIT, MAX_WORKBOOKS, Plan};
 use crate::backend::data_files::locations::HOLE_DATABASE_FOLDER;
 use crate::backend::data_files::{LibraryRead, MaterialsRead};
 use crate::live::{MAX_NAME_CHARS, MAX_PATH_CHARS, safe_text};

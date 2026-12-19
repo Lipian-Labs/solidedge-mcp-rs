@@ -156,7 +156,8 @@ mod support {
                 "<Relationship Id=\"rId{n}\" Type=\"{rel}/worksheet\" \
                  Target=\"worksheets/sheet{n}.xml\"/>"
             ));
-            parts.push((format!("xl/worksheets/sheet{n}.xml"), sheet_xml(main, cells).into_bytes()));
+            parts
+                .push((format!("xl/worksheets/sheet{n}.xml"), sheet_xml(main, cells).into_bytes()));
         }
         let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/></Types>";
         let root_rels = format!(

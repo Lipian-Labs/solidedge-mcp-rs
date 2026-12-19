@@ -1115,9 +1115,8 @@ impl SolidEdgeServer {
         let plan = live::data_files::Plan::new(&args);
         let request = plan.request();
         let drives = Arc::clone(&self.data_disk.drives);
-        let gathered = self
-            .run_live(move |b| live::data_files::read(b, &request, drives.as_ref()))
-            .await;
+        let gathered =
+            self.run_live(move |b| live::data_files::read(b, &request, drives.as_ref())).await;
         match gathered {
             (Ok(gathered), _) => {
                 text_result(live::data_files::answer(gathered, plan, &self.data_disk).await, "")

@@ -38,9 +38,7 @@ fn one_swap(a: &str, b: &str) -> bool {
     let diffs: Vec<usize> =
         a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y).map(|(at, _)| at).collect();
     match diffs.as_slice() {
-        [i, j] if j.checked_sub(*i) == Some(1) => {
-            a.get(*i) == b.get(*j) && a.get(*j) == b.get(*i)
-        }
+        [i, j] if j.checked_sub(*i) == Some(1) => a.get(*i) == b.get(*j) && a.get(*j) == b.get(*i),
         _ => false,
     }
 }
@@ -118,7 +116,7 @@ impl View<'_> {
 
     /// The names of `rows` that `pick`, how many, and the first [`MAX_EXAMPLES`] names.
     fn picked(&self, rows: &[Row<'_>], pick: impl Fn(&[String]) -> bool) -> (usize, Vec<String>) {
-        let picked: Vec<Row<'_>> = rows.iter().copied().filter(|(_, cells)| pick(*cells)).collect();
+        let picked: Vec<Row<'_>> = rows.iter().copied().filter(|(_, cells)| pick(cells)).collect();
         let names = picked.iter().take(MAX_EXAMPLES).map(|row| self.row_name(*row)).collect();
         (picked.len(), names)
     }

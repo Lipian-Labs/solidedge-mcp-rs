@@ -75,8 +75,7 @@ impl Plan {
     #[must_use]
     pub fn new(args: &DataFilesArgs) -> Self {
         let (default, max) = FINDING_LIMIT;
-        let limit =
-            args.limit.map_or(default, |n| usize::try_from(n).unwrap_or(max)).clamp(1, max);
+        let limit = args.limit.map_or(default, |n| usize::try_from(n).unwrap_or(max)).clamp(1, max);
         Self { check: args.check.unwrap_or_default(), limit }
     }
 
