@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! `se_sketch`: a profile on a base reference plane with the checked geometry, its relations
-//! and dimensions, its axis of revolution, then `Profile.End`; registered when that passes. A
-//! sketch that fails, or whose profile `Profile.End` refuses, deletes its profile set again.
+//! `se_sketch`: a profile on a base reference plane, or on a plane `se_plane` made, with the
+//! checked geometry, its relations and dimensions, its axis of revolution, then `Profile.End`;
+//! registered when that passes. A sketch that fails, or whose profile `Profile.End` refuses,
+//! deletes its profile set again.
 
 use se_com::automation::{Handle, Value};
 
@@ -96,6 +97,17 @@ pub(super) fn open_profile<A: Automation>(
     doc: Handle,
     plane: u8,
 ) -> Result<Opened, BackendError> {
+    open_profile_on(reader, doc, (plane, None))
+}
+
+/// As [`open_profile`], on the plane `made` when one is given: the kept handle of a plane
+/// `se_plane` made, parallel to base reference plane `plane`. That handle stays with the
+/// registry and is not released here.
+pub(super) fn open_profile_on<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    doc: Handle,
+    (plane, made): (u8, Option<Handle>),
+) -> Result<Opened, BackendError> {
     let planes = get_object(reader, doc, "RefPlanes", "PartDocument.RefPlanes")?;
     let available = integer(
         &reader.act(Act::Get, planes.into(), "Count", &[], "RefPlanes.Count")?,
@@ -107,7 +119,10 @@ pub(super) fn open_profile<A: Automation>(
             what: format!("reference plane {index} (the document has {available})"),
         });
     }
-    let on = call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?;
+    let on = match made {
+        Some(kept) => kept,
+        None => call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?,
+    };
     let plane_name = reader.string(on.into(), "Name", "RefPlane.Name")?;
     let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
     let set = call_object(reader, sets, "Add", &[], "ProfileSets.Add")?;
@@ -116,7 +131,9 @@ pub(super) fn open_profile<A: Automation>(
         Ok(profile) => profile,
         Err(e) => return Err(abandon(reader, set, e)),
     };
-    reader.release(on);
+    if made.is_none() {
+        reader.release(on);
+    }
     Ok(Opened { planes, available, plane_name, set, profile })
 }
 
@@ -164,7 +181,11 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
         });
     }
     let doc = registry.doc(spec.document, Needs::Part)?;
-    let opened = open_profile(reader, doc, spec.plane)?;
+    let made = match spec.on {
+        Some(id) => Some(registry.plane(id, spec.document)?.handle),
+        None => None,
+    };
+    let opened = open_profile_on(reader, doc, (spec.plane, made))?;
     let built = build(reader, &opened, spec);
     let built = match built.and_then(|b| view::frame(reader, doc).map(|_| b)) {
         Ok(built) => built,

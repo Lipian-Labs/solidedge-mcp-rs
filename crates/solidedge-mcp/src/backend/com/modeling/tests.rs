@@ -30,6 +30,7 @@ mod hole_pipe;
 mod hole_taper;
 mod hole_tolerances;
 mod part;
+mod plane;
 mod registry;
 mod suppress;
 mod sweep;

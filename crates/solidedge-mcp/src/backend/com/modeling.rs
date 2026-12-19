@@ -3,13 +3,13 @@
 //!
 //! # The registry
 //!
-//! The documents `se_part_new` created and the sketches `se_sketch` ended, by id, with the
-//! handles the later calls need (document; profile and axis of revolution). These are the only
-//! handles kept past a call; every other object a call obtains goes through the [`Reader`] and
-//! is released before the call returns, also on error. When a call finds the connection lost
-//! the registry is cleared (the session has dropped every handle by then). Documents the user
-//! closed in Solid Edge are dropped when a cap would refuse and when a call fails on an object
-//! that went away (see `closed`).
+//! The documents `se_part_new` created, the sketches `se_sketch` ended and the reference
+//! planes `se_plane` made, by id, with the handles the later calls need (document; profile and
+//! axis of revolution; plane). These are the only handles kept past a call; every other
+//! object a call obtains goes through the [`Reader`] and is released before the call returns,
+//! also on error. When a call finds the connection lost the registry is cleared (the session
+//! has dropped every handle by then). Documents the user closed in Solid Edge are dropped when
+//! a cap would refuse and when a call fails on an object that went away (see `closed`).
 //!
 //! # Members used
 //!
@@ -48,6 +48,7 @@
 //! - Holes (`se_hole`): the members listed in `hole`.
 //! - Suppression (`se_feature_suppress`): the members listed in `suppress`.
 //! - Sweeps (`se_sweep`): the members listed in `sweep`.
+//! - Reference planes (`se_plane`): the members listed in `plane`.
 //!
 //! # Layout
 //!
@@ -56,7 +57,7 @@
 //! the features in `feature` and `cutout`, the body's volume in `volume`; `se_variable_set` is
 //! in `variable`, and naming a dimension in `naming`. `added` holds what an error says once a
 //! feature may be in the model, `unfinished` the clean-up of a failed sketch and `closed` the
-//! documents closed by hand.
+//! documents closed by hand. `plane` adds the reference planes of `se_plane`.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -70,6 +71,7 @@ pub(super) use closed::{drop_doc, gone};
 pub(super) use cutout::{cut_extrude, cut_revolve};
 pub(super) use feature::{extrude, revolve};
 pub(super) use hole::hole;
+pub(super) use plane::plane;
 pub(super) use registry::{Registry, forget_all};
 pub(super) use sketch::sketch;
 pub(super) use suppress::feature_suppress;
@@ -231,6 +233,7 @@ mod extent;
 mod feature;
 mod hole;
 mod naming;
+mod plane;
 mod registry;
 mod sketch;
 mod suppress;

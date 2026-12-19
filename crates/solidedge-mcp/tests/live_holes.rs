@@ -354,7 +354,7 @@ mod tolerances;
 
 #[tokio::test]
 async fn the_hole_tool_is_listed_only_in_full_mode_and_not_read_only() {
-    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 42)] {
+    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 43)] {
         let client = connect(mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

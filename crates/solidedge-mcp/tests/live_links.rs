@@ -361,7 +361,7 @@ use support::*;
 #[tokio::test]
 async fn se_links_is_read_only_everywhere_and_the_repoint_only_in_full_mode() {
     let dir = folder("list");
-    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 42)] {
+    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 43)] {
         let client = connect(&dir, mode, copied(&dir)).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

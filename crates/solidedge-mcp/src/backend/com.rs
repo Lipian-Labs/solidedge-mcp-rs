@@ -203,6 +203,8 @@ pub struct ComBackend {
     registered: Mutex<Registered>,
     /// The plane and loops of each registered sketch, copied as `registered` is.
     sections: Mutex<Vec<SectionSketch>>,
+    /// The registered reference planes, copied as `registered` is.
+    planes: Mutex<Vec<MadePlane>>,
     /// The handles `se_get` and `se_call` keep; taken only while `calls` is held.
     kept: Mutex<generic::Kept>,
 }
@@ -227,6 +229,7 @@ impl ComBackend {
             registry: Mutex::default(),
             registered: Mutex::default(),
             sections: Mutex::default(),
+            planes: Mutex::default(),
             kept: Mutex::default(),
         }
     }
@@ -342,6 +345,7 @@ impl ComBackend {
     fn publish(&self, registry: &modeling::Registry) {
         *self.registered.lock().unwrap_or_else(PoisonError::into_inner) = registry.view();
         *self.sections.lock().unwrap_or_else(PoisonError::into_inner) = registry.sections();
+        *self.planes.lock().unwrap_or_else(PoisonError::into_inner) = registry.made_planes();
     }
 }
 
@@ -486,6 +490,14 @@ impl Backend for ComBackend {
 
     fn sweep(&self, spec: &SweepSpec) -> Result<SweepDone, BackendError> {
         self.run_model(|reader, registry| modeling::sweep(reader, registry, spec))
+    }
+
+    fn made_planes(&self) -> Vec<MadePlane> {
+        self.planes.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn plane(&self, spec: &PlaneSpec) -> Result<PlaneDone, BackendError> {
+        self.run_model(|reader, registry| modeling::plane(reader, registry, spec))
     }
 
     fn view(&self, spec: &ViewSpec) -> Result<ViewImage, BackendError> {
@@ -1151,6 +1163,7 @@ use super::generic::{
 };
 use super::lifecycle::{CloseSpec, Closed, OpenSpec, Opened, Outcome, SaveSpec, Saved};
 use super::modeling::hole::{HoleDone, HoleSpec};
+use super::modeling::plane::{MadePlane, PlaneDone, PlaneSpec};
 use super::modeling::suppress::{SuppressDone, SuppressSpec};
 use super::modeling::sweep::{SectionSketch, SweepDone, SweepSpec};
 use super::modeling::{
