@@ -42,7 +42,8 @@ fn tapped_blind() -> HoleArgs {
 fn thread_read(minor: Option<f64>) -> ThreadRead {
     let description = "1/4-20 UNC".to_owned();
     let (nominal, tap_drill) = (Some(NOMINAL), Some(TAP_DRILL));
-    ThreadRead { description, nominal, tap_drill, minor, physical: false }
+    let (physical, family, pipe) = (false, None, None);
+    ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe }
 }
 
 /// [`thread_read`] of a thread that was modelled.

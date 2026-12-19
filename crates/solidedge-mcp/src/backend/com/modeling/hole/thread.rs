@@ -30,10 +30,15 @@
 //! so the description and diameters are read back and checked. Refused, the hole data is
 //! deleted again with `HoleData.Delete()` (a method, no arguments), so nothing is left in the
 //! document.
+//!
+//! Once the size is checked, its family is read, and a pipe size gets its own `SubType` label
+//! and its table data read: see `pipe`. A modelled thread on a tapered pipe size is refused
+//! there, and its hole data deleted again here.
 
 use se_com::automation::{Handle, Target, Value};
 
 use super::options::put_options;
+use super::pipe::classify;
 use crate::backend::BackendError;
 use crate::backend::com::modeling::refusal;
 use crate::backend::com::{Act, Automation, Reader};
@@ -56,7 +61,8 @@ pub(super) fn tap<A: Automation>(
     }
 }
 
-/// Put the thread's members and the hole's options, read the thread back and check it.
+/// Put the thread's members and the hole's options, read the thread back and check it, then
+/// read its family (and a pipe size's label and table data: see `pipe`).
 fn set_and_check<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
@@ -67,9 +73,10 @@ fn set_and_check<A: Automation>(
         reader.act(Act::Put, data.into(), member, &[value], &what)?;
     }
     put_options(reader, data, spec)?;
-    let read = read_back(reader, data)?;
+    let mut read = read_back(reader, data)?;
     let nominal = read.check(thread).map_err(|cause| BackendError::Failed { cause })?;
     spec.check_spacing(nominal).map_err(|cause| BackendError::Failed { cause })?;
+    classify(reader, data, (thread, &mut read))?;
     Ok(read)
 }
 
@@ -91,7 +98,7 @@ fn puts(thread: &Thread, extent: HoleExtent) -> Vec<(&'static str, Value)> {
 }
 
 /// The thread's description and diameters as the hole data reads them now; not yet modelled
-/// (that is known only once the hole feature exists).
+/// (that is known only once the hole feature exists), and its family not yet read.
 fn read_back<A: Automation>(
     reader: &mut Reader<'_, A>,
     data: Handle,
@@ -102,7 +109,8 @@ fn read_back<A: Automation>(
     let tap_drill = reader.float(t, "ThreadTapDrillDiameter", "HoleData.ThreadTapDrillDiameter")?;
     let minor = reader.float(t, "ThreadMinorDiameter", "HoleData.ThreadMinorDiameter")?;
     let description = description.unwrap_or_default();
-    Ok(ThreadRead { description, nominal, tap_drill, minor, physical: false })
+    let (physical, family, pipe) = (false, None, None);
+    Ok(ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe })
 }
 
 /// Delete refused hole data again and add to `cause` what became of it. Errors about the

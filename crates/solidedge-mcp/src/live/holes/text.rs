@@ -7,11 +7,13 @@
 //! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
 //! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
 //! The words for chamfers and the other options are in `options`, those for tolerances in
-//! `tolerances`, and those for a tapered hole in `taper`.
+//! `tolerances`, those for a tapered hole in `taper`, and those for a pipe thread size in
+//! `pipe`.
 
 use std::fmt::Write as _;
 
 use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
+use self::pipe::{WIDER_BELOW, cut_wider, pipe_words};
 use self::taper::{other_end_words, taper_words};
 use self::tolerances::tolerance_words;
 use crate::backend::FeatureStatus;
@@ -124,12 +126,17 @@ fn centre_words(centre: Point, units: Units) -> String {
 
 /// What a hole of the spec's shape removes from solid material without its chamfers, in cubic
 /// metres; for a tapped hole, at the diameter it is cut at (the minor diameter unless another
-/// was asked), as `made` read it back.
+/// was asked), as `made` read it back. None for a tapered pipe hole whose thread is shorter
+/// than the hole: Solid Edge cuts it wider than that cylinder.
 fn calculated(spec: &HoleSpec, made: Option<&HoleMade>) -> Option<f64> {
     if !matches!(spec.shape.kind, HoleKind::Tapped(_)) {
         return spec.options.volume(&spec.shape);
     }
-    let cut = spec.options.cut_at(made?.thread.as_ref()?)?;
+    let read = made?.thread.as_ref()?;
+    if cut_wider(spec, read) {
+        return None;
+    }
+    let cut = spec.options.cut_at(read)?;
     spec.options.volume(&spec.shape.cut_at(cut))
 }
 
@@ -146,6 +153,10 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
             "Calculated: {hole} removes {} from solid material.{more}",
             volume_words(volume)
         );
+    }
+    let read = made.and_then(|made| made.thread.as_ref());
+    if read.is_some_and(|read| cut_wider(spec, read)) {
+        return WIDER_BELOW.to_owned();
     }
     let cut = spec.options.cut();
     match (spec.shape.extent, made) {
@@ -186,13 +197,14 @@ fn read_words(metres: Option<f64>, units: Units) -> String {
 
 /// The line of the thread a tapped hole's data read back: standard, size, the nominal, tap
 /// drill and minor diameters, the diameter the hole is cut at or that the thread is modelled,
-/// its depth and its hand.
+/// its depth and its hand, and for a pipe size its family and table data.
 fn thread_line(spec: &HoleSpec, thread: &Thread, read: &ThreadRead) -> String {
     let units = spec.units;
     let minor = cut_words(&spec.options, read, units);
+    let pipe = pipe_words(read, units);
     format!(
         "Thread read back: {} from the hole database {}, nominal diameter {}, tap drill \
-         diameter {}, {minor}; thread depth {}; {}-hand.\n",
+         diameter {}, {minor}; thread depth {}; {}-hand{pipe}.\n",
         quoted(&read.description),
         quoted(&thread.standard),
         read_words(read.nominal, units),
@@ -370,5 +382,6 @@ pub fn hole_text(spec: &HoleSpec, done: &HoleDone) -> Result<String, String> {
 }
 
 mod options;
+mod pipe;
 mod taper;
 mod tolerances;
