@@ -11,8 +11,8 @@ use super::{inches, position, registered, sent, step, table};
 use crate::backend::com::modeling::variable_set;
 use crate::backend::modeling::{DocId, Registered};
 use crate::backend::variable_set::{
-    Change, ExposeBlock, Marks, MarksDone, MarksState, SetResult, VariableRefusal,
-    VariableSetDone, VariableSetSpec,
+    Change, ExposeBlock, Marks, MarksDone, MarksState, SetResult, VariableRefusal, VariableSetDone,
+    VariableSetSpec,
 };
 use crate::backend::{BackendError, ErrorKind};
 

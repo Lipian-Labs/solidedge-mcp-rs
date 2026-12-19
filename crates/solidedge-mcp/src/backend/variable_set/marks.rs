@@ -83,7 +83,6 @@ impl Marks {
     pub fn asks_exposure(&self) -> bool {
         self.expose_name.is_some() || self.expose.is_some()
     }
-
 }
 
 /// The name `expose: true` alone exposes the entry `own` under, from the exposed name it
