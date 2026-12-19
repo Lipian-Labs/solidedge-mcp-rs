@@ -138,7 +138,8 @@ fn a_named_diameter_follows_its_variable_and_a_loop_is_refused() {
     assert!((diameter - width_m).abs() < 1e-9, "TubeOD is {diameter} m");
     let sketch = done.id.unwrap_or_else(|| panic!("Profile.End answered {}", done.status));
 
-    let extrude = ExtrudeSpec { document: doc, sketch, distance: HEIGHT_IN * m, side: Side::Right };
+    let extent = (HEIGHT_IN * m).into();
+    let extrude = ExtrudeSpec { document: doc, sketch, extent, side: Side::Right };
     let feature = timed("extrude", || backend.extrude(&extrude));
     assert_volume("volume at Width 2 in", feature.volume, disc_in3(2.0));
 

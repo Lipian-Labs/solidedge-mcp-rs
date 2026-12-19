@@ -80,7 +80,8 @@ fn a_tool_on_a_document_closed_by_hand_answers_not_found_and_drops_it() {
     let mut registry = sketched(&fake, false);
     fake.fail("doc", "Name", gone);
     fake.fail("doc", "DesignEdgebarFeatures", gone);
-    let spec = ExtrudeSpec { document: DOC, sketch: SKETCH, distance: 0.01, side: Side::Right };
+    let spec =
+        ExtrudeSpec { document: DOC, sketch: SKETCH, extent: 0.01_f64.into(), side: Side::Right };
     let err = step(&fake, &mut registry, |r, g| extrude(r, g, &spec)).unwrap_err();
     let what = "document doc-1: it was closed in Solid Edge and is no longer registered";
     assert_eq!(err, BackendError::NotFound { what: what.to_owned() });
@@ -94,7 +95,8 @@ fn an_object_that_went_away_in_an_open_document_drops_nothing() {
     let mut fake = model();
     let mut registry = sketched(&fake, false);
     fake.fail("feats", "Count", gone);
-    let spec = ExtrudeSpec { document: DOC, sketch: SKETCH, distance: 0.01, side: Side::Right };
+    let spec =
+        ExtrudeSpec { document: DOC, sketch: SKETCH, extent: 0.01_f64.into(), side: Side::Right };
     let err = step(&fake, &mut registry, |r, g| extrude(r, g, &spec)).unwrap_err();
     let BackendError::NotFound { what } = &err else { panic!("{err:?}") };
     assert!(what.contains(OBJECT_WENT_AWAY), "{what}");

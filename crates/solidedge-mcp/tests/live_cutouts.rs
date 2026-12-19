@@ -52,6 +52,8 @@ mod support {
         pub(crate) status: Option<FeatureStatus>,
         /// The part has no body yet.
         pub(crate) no_body: bool,
+        /// What `cut_extrude` answers instead of a cutout, after recording the call.
+        pub(crate) fail: Option<BackendError>,
     }
 
     /// A [`Backend`] that only cuts, in memory.
@@ -85,6 +87,7 @@ mod support {
                 before: Some(2),
                 after: Some(3),
                 feature: Some(feature),
+                extent_type: None,
                 volume,
                 volume_accuracy: VolumeAccuracy::Accurate,
                 shells: Some(1),
@@ -198,11 +201,18 @@ mod support {
 
         fn cut_extrude(&self, spec: &CutExtrudeSpec) -> Result<CutDone, BackendError> {
             self.0.lock().unwrap().extrudes.push(*spec);
-            let method = match spec.extent {
-                CutExtent::Finite(_) => "ExtrudedCutouts.AddFinite",
-                CutExtent::ThroughAll => "ExtrudedCutouts.AddThroughAll",
+            // The extent type is read back only from a through-all or through-next cutout.
+            let (method, extent_type) = match spec.extent {
+                CutExtent::Finite(_) => ("ExtrudedCutouts.AddFinite", None),
+                CutExtent::ThroughAll => ("ExtrudedCutouts.AddThroughAll", Some(16)),
+                CutExtent::ThroughNext => ("ExtrudedCutouts.AddThroughNext", Some(14)),
             };
-            self.cut(("cut_extrude", method, EXTRUDED_CUTOUT))
+            let mut done = self.cut(("cut_extrude", method, EXTRUDED_CUTOUT))?;
+            if let Some(error) = self.0.lock().unwrap().fail.clone() {
+                return Err(error);
+            }
+            done.feature.extent_type = extent_type;
+            Ok(done)
         }
 
         fn cut_revolve(&self, spec: &CutRevolveSpec) -> Result<CutDone, BackendError> {
@@ -304,6 +314,10 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_cutouts/extents.rs"]
+mod extents;
+
 const CUTS: [&str; 2] = ["se_cut_extrude", "se_cut_revolve"];
 
 #[tokio::test]
@@ -366,7 +380,7 @@ async fn bad_extents_sides_ids_and_axes_are_refused_with_nothing_sent() {
     for (args, expected) in [
         (
             cut(json!({"distance": 5, "units": "mm", "through_all": true})),
-            "Give `distance` or `through_all: true`, not both.",
+            "Give only one of `distance`, `through_all: true` and `through_next: true`.",
         ),
         (cut(json!({})), "Give the cut depth as `distance` with `units`"),
         (cut(json!({"distance": 5})), "`units` is needed with `distance`"),

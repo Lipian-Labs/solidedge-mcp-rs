@@ -108,7 +108,7 @@ mod support {
         let block = sketch(backend, "sketch (block)", &spec);
         let height = metres(HEIGHT);
         let (document, distance, side) = (doc, height, Side::Right);
-        let spec = ExtrudeSpec { document, sketch: block, distance, side };
+        let spec = ExtrudeSpec { document, sketch: block, extent: distance.into(), side };
         let done = timed("extrude (block)", || backend.extrude(&spec));
         let volume = done.volume.expect("the block's volume");
         let expected = 4.0 * metres(HALF_X) * metres(HALF_Y) * height;

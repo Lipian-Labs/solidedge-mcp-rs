@@ -82,6 +82,7 @@ fn done(status: FeatureStatus, before: Option<f64>, after: Option<f64>) -> Sweep
         before: Some(1),
         after: Some(2),
         feature: Some(info),
+        extent_type: None,
         volume: after,
         volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),

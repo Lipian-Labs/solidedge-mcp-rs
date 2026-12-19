@@ -16,9 +16,11 @@ use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVIN
 use crate::backend::modeling::{
     DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, MAX_ELEMENTS, Needs,
     NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle,
-    length,
 };
 use crate::backend::{FeatureStatus, ModelingMode};
+
+pub use self::extent::extrude_dry_run;
+pub(super) use self::extent::{ExtentArgs, NEEDS_MATERIAL_AHEAD, chosen_extent};
 
 /// Cubic inches per cubic metre.
 pub(super) const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
@@ -166,11 +168,17 @@ pub struct ExtrudeArgs {
     /// The sketch id se_sketch returned, e.g. "sketch-1".
     #[schemars(length(max = 32))]
     pub sketch: String,
-    /// The extrusion distance, above zero.
-    pub distance: f64,
+    /// The extrusion distance, above zero; give this, `through_all` or `through_next`.
+    pub distance: Option<f64>,
     /// The unit of `distance`: "in" or "mm".
-    pub units: UnitsArg,
-    /// "right" (default), "left" or "symmetric" (half to each side).
+    pub units: Option<UnitsArg>,
+    /// true: extrude through the whole body ahead of the profile, to the "left" or "right"
+    /// side only. Not for the first feature of a part.
+    pub through_all: Option<bool>,
+    /// true: extrude to the next face of the body ahead of the profile, to the "left" or
+    /// "right" side only. Not for the first feature of a part.
+    pub through_next: Option<bool>,
+    /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side).
     pub side: Option<SideArg>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
@@ -314,7 +322,8 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
     SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)?.with_names(names)
 }
 
-/// `se_extrude`'s checks.
+/// `se_extrude`'s checks: exactly one of `distance` (with `units`), `through_all` and
+/// `through_next`, the last two to one side only.
 ///
 /// # Errors
 ///
@@ -322,9 +331,13 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
 pub fn prepare_extrude(args: &ExtrudeArgs, registered: &Registered) -> Result<ExtrudeSpec, String> {
     let document = document_id(&args.document, registered)?;
     let (sketch, _) = sketch_id(&args.sketch, document, registered)?;
-    let distance = length(args.distance, args.units.units(), "distance")?;
+    let (distance, units) = (args.distance, args.units);
+    let (through_all, through_next) = (args.through_all, args.through_next);
+    let asked = ExtentArgs { distance, units, through_all, through_next };
+    let extent = chosen_extent(&asked, "extrusion distance")?;
     let side = args.side.map_or(Side::Right, SideArg::side);
-    Ok(ExtrudeSpec { document, sketch, distance, side })
+    extent.check_side(side, "extrusion")?;
+    Ok(ExtrudeSpec { document, sketch, extent, side })
 }
 
 /// `se_revolve`'s checks; the sketch must have an axis.
@@ -513,6 +526,7 @@ pub fn feature_text(what: &str, document: DocId, done: &FeatureDone) -> Result<S
         count(done.before),
         count(done.after)
     );
+    out.push_str(&extent::extent_line(done));
     let mut ok = true;
     match &done.feature {
         Some(f) => {
@@ -567,6 +581,8 @@ pub fn feature_text(what: &str, document: DocId, done: &FeatureDone) -> Result<S
     }
     if ok { Ok(out) } else { Err(out) }
 }
+
+mod extent;
 
 #[cfg(test)]
 mod tests;

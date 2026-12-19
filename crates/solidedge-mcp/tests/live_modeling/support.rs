@@ -54,6 +54,7 @@ impl StandIn {
                 suppressed: Some(false),
                 mode: Some(ModelingMode::Ordered),
             }),
+            extent_type: None,
             volume: Some(1.196_093 * M3_PER_CUBIC_INCH),
             volume_accuracy: solidedge_mcp::backend::modeling::VolumeAccuracy::Accurate,
             shells: Some(1),
@@ -187,7 +188,13 @@ impl Backend for StandIn {
                 return Err(error);
             }
         }
-        Ok(self.feature("Models.AddFiniteExtrudedProtrusion", "Extrude 1"))
+        // The extent type is read back only from a through-all or through-next feature.
+        let (method, extent_type) = match spec.extent {
+            Extent::Finite(_) => ("Models.AddFiniteExtrudedProtrusion", None),
+            Extent::ThroughAll => ("ExtrudedProtrusions.AddThroughAll", Some(16)),
+            Extent::ThroughNext => ("ExtrudedProtrusions.AddThroughNext", Some(14)),
+        };
+        Ok(FeatureDone { extent_type, ..self.feature(method, "Extrude 1") })
     }
 
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError> {

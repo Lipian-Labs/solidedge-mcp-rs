@@ -9,12 +9,14 @@
 //! 40 x 30 x 20 mm centred on the z axis, with a 10 mm through hole along that axis and a 2 mm
 //! deep ring groove (8 to 10 mm radius) revolved around it in the top face. Each volume is
 //! compared with the calculated one. Last it cuts a small circle through all to the left, away
-//! from the block, and checks that the miss is seen: a failed status and the same volume. It
-//! leaves that one new, unsaved part open in Solid Edge; close it without saving. Each COM call
-//! times out after 30 s; on any error the test stops at once without retrying. When Solid Edge
-//! is not running it says so and passes.
+//! from the block, and checks that the miss is seen: Solid Edge makes the cutout with a failed
+//! status and no error, and the backend deletes it again and answers an error. It leaves that
+//! one new, unsaved part open in Solid Edge; close it without saving. Each COM call times out
+//! after 30 s; on any error the test stops at once without retrying. When Solid Edge is not
+//! running it says so and passes. The through-next cuts are in `live_cutouts_real/extents.rs`.
 
 use std::f64::consts::PI;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::modeling::angle;
@@ -25,6 +27,14 @@ use solidedge_mcp::backend::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// Held by the one test that is driving Solid Edge: each makes its own part and works on the
+/// active document, so two at once would take each other's.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Wait for this test's turn with Solid Edge; a test that failed before does not block it.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 /// The block: half its length and width, and its height (millimetres).
 const HALF_X: f64 = 20.0;
 const HALF_Y: f64 = 15.0;
@@ -127,9 +137,14 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_cutouts_real/extents.rs"]
+mod extents;
+
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and leaves it open, unsaved"]
 fn a_block_gets_a_through_hole_and_a_revolved_groove_and_a_miss_is_seen() {
+    let _turn = one_at_a_time();
     let backend = ComBackend::solid_edge(TIMEOUT);
     let part = match backend.part_new() {
         Ok(part) => part,
@@ -146,7 +161,8 @@ fn a_block_gets_a_through_hole_and_a_revolved_groove_and_a_miss_is_seen() {
     let spec = SketchSpec::new(doc, 1, outline, None).unwrap();
     let block = sketch(&backend, "sketch 1 (block)", &spec);
     let height = metres(HEIGHT);
-    let spec = ExtrudeSpec { document: doc, sketch: block, distance: height, side: Side::Right };
+    let spec =
+        ExtrudeSpec { document: doc, sketch: block, extent: height.into(), side: Side::Right };
     let done = timed("extrude (block)", || backend.extrude(&spec));
     let volume = done.volume.expect("the block's volume");
     let expected = cubic_metres(4.0 * HALF_X * HALF_Y * HEIGHT);
@@ -171,15 +187,17 @@ fn a_block_gets_a_through_hole_and_a_revolved_groove_and_a_miss_is_seen() {
     let ring = PI * (GROOVE_OUT * GROOVE_OUT - GROOVE_IN * GROOVE_IN) * GROOVE_DEPTH;
     check_cut("groove", &done, ring);
 
-    // A miss: a small circle cut through all to the left, away from the block.
+    // A miss: a small circle cut through all to the left, away from the block. Solid Edge
+    // makes the cutout with a failed status and no error; the backend deletes it again.
     let small = vec![Element::Circle { centre: mm(15.0, 10.0), radius: metres(2.0) }];
     let miss = sketch(&backend, "sketch 4 (miss)", &SketchSpec::new(doc, 1, small, None).unwrap());
     let spec = through_all(doc, miss, Side::Left);
-    let done = timed("cut through all (away from the block)", || backend.cut_extrude(&spec));
-    let status = done.feature.feature.as_ref().and_then(|f| f.status);
-    println!("  status {status:?}, volume {:?} -> {:?}", done.volume_before, done.feature.volume);
-    assert_eq!(done.removed_material(), Some(false), "the miss removed material");
-    assert_eq!(status, Some(FeatureStatus::Failed));
+    let error = backend.cut_extrude(&spec).expect_err("a cut away from the block");
+    println!("cut through all (away from the block): {error}");
+    assert_eq!(error.kind(), ErrorKind::Failed);
+    let text = error.to_string();
+    assert!(text.contains("Solid Edge made the through all cutout with no error"), "{text}");
+    assert!(text.contains("so it was deleted again"), "{text}");
     // Kept by the registry: the document, four profiles and the groove's axis.
     assert_eq!(backend.live_handles().unwrap(), Some(6));
 }
