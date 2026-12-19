@@ -27,8 +27,8 @@ use crate::backend::modeling::{Point, Registered, Side, Units, length};
 
 use self::options::hole_options;
 pub use self::options::{ChamferArg, CutDiameterArg, DepthToArg};
-use self::taper::{taper_sizes, tapered_kind};
 pub use self::taper::{DiameterAtArg, TaperArg};
+use self::taper::{taper_sizes, tapered_kind};
 pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
 pub use self::tolerances::{ToleranceArg, TolerancesArg};

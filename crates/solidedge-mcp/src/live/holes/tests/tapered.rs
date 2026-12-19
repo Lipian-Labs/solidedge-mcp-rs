@@ -93,10 +93,7 @@ fn a_bad_tapered_hole_is_refused_with_what_to_give() {
             HoleArgs { depth: None, through_next: Some(true), ..tapered() },
             "A tapered hole needs a `depth`".to_owned(),
         ),
-        (
-            HoleArgs { taper: by_angle(90.0), ..tapered() },
-            "`taper.angle` is 90 degrees".to_owned(),
-        ),
+        (HoleArgs { taper: by_angle(90.0), ..tapered() }, "`taper.angle` is 90 degrees".to_owned()),
         (HoleArgs { taper: by_ratio(0.0), ..tapered() }, "`taper.ratio` is 0;".to_owned()),
         (
             HoleArgs { taper: by_angle(20.0), ..narrowing() },
