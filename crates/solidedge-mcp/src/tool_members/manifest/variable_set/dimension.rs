@@ -6,10 +6,11 @@
 //! nothing to do with its value. They are marked not applicable in four groups: how it is
 //! drawn, what it measures, PMI and drawing views, and what any 2D element has. `Value` and
 //! `Formula` are offered and `UnitsType`, `DisplayName` and `Name` used, as the tool's module
-//! says.
+//! says; `Expose`, `ExposeName` and `SetComment` are offered and `GetComment` used, as on a
+//! variable.
 //!
-//! Left unlisted, so they count as missing: renaming (`VariableTableName`), exposure, limits,
-//! ranges and discrete values, comments, the read only flag, the other ways to read and set a
+//! Left unlisted, so they count as missing: renaming (`VariableTableName`), limits, ranges
+//! and discrete values, the read only flag, the other ways to read and set a
 //! value (`AutoScaleSketch` and `SetValueAndUpdateCache` among them), whether the dimension
 //! drives (`Constraint`) and its status, the tolerances and fit classes with the display type
 //! that shows them, the second value of a chamfer dimension, and `True3DSketchDimension`.
@@ -38,6 +39,10 @@ pub(super) const DIMENSION: TypeManifest = TypeManifest {
         ("Formula", Offered("formula")),
         ("Value", Offered("value")),
         ("UnitsType", Used),
+        ("Expose", Offered("expose")),
+        ("ExposeName", Offered("expose_name")),
+        ("SetComment", Offered("comment")),
+        ("GetComment", Used),
         ("DisplayName", Used),
         ("Name", Used),
         ("Type", NotApplicable(ENTRY_KIND)),

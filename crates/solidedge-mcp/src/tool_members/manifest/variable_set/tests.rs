@@ -7,10 +7,11 @@ use crate::tool_members::manifest::checks::{
     Pairs, compare_named, shape_flaws, struct_body, unknown_arguments,
 };
 
-/// The COM source of `se_variable_set`: the tool, and the reader of `se_variables`, whose
-/// query arguments and entry name it uses.
-const SOURCES: [&str; 2] = [
+/// The COM source of `se_variable_set`: the tool, its exposure and comment, and the reader of
+/// `se_variables`, whose query arguments, entry name and exposure read it uses.
+const SOURCES: [&str; 3] = [
     include_str!("../../../backend/com/modeling/variable.rs"),
+    include_str!("../../../backend/com/modeling/variable/marks.rs"),
     include_str!("../../../backend/com/variables.rs"),
 ];
 
@@ -19,8 +20,9 @@ const SOURCES: [&str; 2] = [
 const NAMES: [(&str, &str); 3] =
     [("Variable", "variable"), ("Variable", "Dimension"), ("Variables", "VariableList")];
 
-/// What `se_variables` reads of an entry in `variables.rs`, and this tool does not.
-const OF_SE_VARIABLES: [&str; 3] = ["expose", "exposename", "type"];
+/// What `se_variables` reads of an entry in `variables.rs`, and this tool does not: the
+/// entry's kind. `Expose` and `ExposeName`, which that file reads too, are offered here.
+const OF_SE_VARIABLES: [&str; 1] = ["type"];
 
 /// The members of `Variables` this tool calls, which the labels shared with the list name for
 /// the list too; `Count` and `Item` are the list's own.
