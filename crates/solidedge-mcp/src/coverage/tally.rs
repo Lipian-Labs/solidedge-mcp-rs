@@ -110,6 +110,17 @@ impl Provenance {
             built_on: value(META_BUILT_AT).map(date),
         }
     }
+
+    /// The line under a report's title: the index's version and build date.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match (&self.solid_edge_version, &self.built_on) {
+            (Some(version), Some(date)) => format!("Index: Solid Edge {version}, built {date}."),
+            (Some(version), None) => format!("Index: Solid Edge {version}."),
+            (None, Some(date)) => format!("Index built {date}."),
+            (None, None) => "The index records no version or build date.".to_owned(),
+        }
+    }
 }
 
 /// Everything the coverage report counts.

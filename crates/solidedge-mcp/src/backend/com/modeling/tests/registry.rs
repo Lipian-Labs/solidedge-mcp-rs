@@ -29,7 +29,8 @@ fn an_opened_assembly_keeps_its_kind_and_a_part_tool_refuses_it_before_sending()
     assert_eq!(registry.view().opened, [(DocId(2), DocumentKind::Assembly)]);
     assert_eq!(registry.view().kind(DocId(1)), Some(DocumentKind::Part));
     fake.clear_log();
-    let spec = ExtrudeSpec { document: id, sketch: SKETCH, distance: 0.01, side: Side::Right };
+    let spec =
+        ExtrudeSpec { document: id, sketch: SKETCH, extent: 0.01_f64.into(), side: Side::Right };
     let err = step(&fake, &mut registry, |r, g| extrude(r, g, &spec)).unwrap_err();
     assert_eq!(
         err,

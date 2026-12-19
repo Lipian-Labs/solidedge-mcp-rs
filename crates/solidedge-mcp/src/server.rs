@@ -1560,11 +1560,15 @@ impl SolidEdgeServer {
         live_result(answer)
     }
 
-    /// Extrude a sketch se_sketch ended into a finite protrusion: `distance` in `units`,
-    /// `side` "right" (default), "left" or "symmetric". The first feature of a part creates
-    /// its model. Re-reads the feature list and reports the new entry's name, type and status
-    /// (an error when it is not OK) and the body volume. `dry_run: true` checks only. `full`
-    /// mode only.
+    /// Extrude a sketch se_sketch ended into a protrusion: `distance` in `units`, or
+    /// `through_next: true` (to the next face of the body ahead of the profile), or
+    /// `through_all: true` (through the whole body); `side` "right" (default), "left" or, for a
+    /// `distance` only, "symmetric". The first feature of a part creates its model and needs a
+    /// `distance`. Re-reads the feature list and reports the new entry's name, type and status
+    /// (an error when it is not OK) and the body volume. A through-next or through-all
+    /// protrusion with nothing ahead of the profile fails in Solid Edge with no error: it is
+    /// deleted again and is an error result (try the other side). `dry_run: true` checks only.
+    /// `full` mode only.
     #[tool(annotations(
         title = "Extrude a sketch in a Solid Edge part",
         read_only_hint = false,
@@ -1581,14 +1585,7 @@ impl SolidEdgeServer {
             Err(text) => return error_result(text),
         };
         if args.dry_run == Some(true) {
-            let what = format!(
-                "{} would be extruded {} m to the {} side in {}.",
-                spec.sketch,
-                spec.distance,
-                spec.side.label(),
-                spec.document
-            );
-            return text_result(live::modeling::dry_run_text(&what), "");
+            return text_result(live::modeling::extrude_dry_run(&spec), "");
         }
         let answer = self
             .run_live(move |b| {
@@ -1639,10 +1636,12 @@ impl SolidEdgeServer {
     }
 
     /// Cut material from a part's body with a sketch se_sketch ended: `distance` in `units`,
-    /// or `through_all: true`; `side` "right" (default), "left" or, for a `distance` only,
-    /// "symmetric". The part must already have a body. Reads the body volume before and after
-    /// and reports the volume removed; a cut that removes nothing or gets a failed status is an
-    /// error result (the cutout stays in the feature list: try the other side). `dry_run: true`
+    /// or `through_all: true` (through the whole body), or `through_next: true` (to the next
+    /// face of the body ahead of the profile); `side` "right" (default), "left" or, for a
+    /// `distance` only, "symmetric". The part must already have a body. Reads the body volume
+    /// before and after and reports the volume removed; a cut that removes nothing or gets a
+    /// failed status is an error result: try the other side. A finite cutout stays in the
+    /// feature list then; a through-all or through-next one is deleted again. `dry_run: true`
     /// checks only. `full` mode only.
     #[tool(annotations(
         title = "Cut an extruded sketch from a Solid Edge part",
@@ -1709,14 +1708,45 @@ impl SolidEdgeServer {
     /// sizes stay editable: 1 to 16 centres `at` on base reference `plane` 1, 2 or 3, all of
     /// one `kind` ("simple" by default, "counterbore" with `counterbore_diameter` and
     /// `counterbore_depth`, or "countersink" with `countersink_diameter` and
-    /// `countersink_angle`, 82 degrees by default), `diameter`, and `depth` (with an optional
-    /// V `bottom_angle`) or `through_all: true`, into the plane's `side` "right" (default) or
-    /// "left"; lengths in `units`. The part must already have a body. Each centre gets its
-    /// own feature and two driving dimensions from the base axes, whose variable names are
-    /// reported for se_variable_set. Reports each hole's name and the volume it removed,
-    /// against the calculated volume for a hole with a depth. A hole that removes nothing
-    /// (centre off the part, wrong side, sizes that do not fit) is deleted again and is an
-    /// error result that names the holes added before it. Tapped holes are not offered yet.
+    /// `countersink_angle`, 82 degrees by default) with a `diameter`, or "tapped" with no
+    /// diameter but a `standard` (the hole database) and a thread `size` (e.g. "M6" or "1/4-20
+    /// UNC"), an optional `thread_depth` (the full depth by default), `left_handed` and
+    /// `physical_thread`; then one of `depth` (with an optional V `bottom_angle`),
+    /// `through_all: true` and `through_next: true` (to the next face of the body),
+    /// into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
+    /// hole's sizes come from the hole database Solid Edge is set to use, and
+    /// an unknown size is refused (Solid Edge has no list of sizes; a dry run cannot check it).
+    /// Its thread is
+    /// cosmetic unless `physical_thread: true` models it in the solid, which needs a pitch for
+    /// the size in the hole database: a thread Solid Edge does not model is deleted again with
+    /// its hole and is an error result. A pipe size such as "1/8-27 NPT" is taken, labelled
+    /// as a pipe thread and its pipe data reported (table data: the hole is a cylinder);
+    /// a tapered pipe thread cannot be modelled, so `physical_thread` is refused for it.
+    /// The part must already have a body.
+    /// More kinds and options: "counterdrill" (`counterbore_diameter`, `counterbore_depth` and
+    /// the cone's `countersink_angle`, 118 degrees by default); the chamfers `start_chamfer`,
+    /// `end_chamfer` (only on a hole that goes through) and `neck_chamfer` (counterbore only),
+    /// each {"setback": length, "angle": degrees, 45 by default}; `depth_to: "tip"` measures
+    /// the depth of a hole with a `bottom_angle` to the cone's tip; a tapped hole takes
+    /// `cut_diameter` ("minor" by default, "tap_drill" or "nominal") or, with
+    /// `physical_thread: true`, a `thread_clearance`.
+    /// "tapered" (a leaning wall) takes `diameter`, a `depth` (no through hole) and
+    /// `taper`: {"angle": degrees between wall and axis} or {"ratio": radius per depth};
+    /// `diameter_at` "bottom" (default) or "top" is the end the diameter is at. It takes no
+    /// chamfer, `depth_to` or diameter tolerance, and a `bottom_angle` only at "bottom".
+    /// `tolerances` stores a tolerance on sizes of the hole, one key per size: `diameter`
+    /// (not tapped), `depth`, `counterbore_diameter`, `counterbore_depth` and
+    /// `countersink_diameter`, each {"upper": length, "lower": length}, signed deviations;
+    /// `diameter` takes {"fit": "H7"} instead, with an optional "shaft", and its limits are
+    /// read back (a fit class Solid Edge does not know is refused). A tolerance
+    /// does not change the solid.
+    /// Each centre gets its own feature and two driving dimensions from the base axes, whose
+    /// variable names are reported for se_variable_set. Reports each hole's name and the
+    /// volume it removed, against the calculated volume for a hole with a depth (a tapped hole
+    /// at the thread's minor diameter, read back with its nominal and tap drill diameters). A
+    /// hole that removes nothing (centre off the part, wrong side, sizes that do not fit) is
+    /// deleted again and is an error result that names the holes added before it.
+    /// A chamfer adds to the calculated volume, so only a removal below it is reported.
     /// `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
         title = "Place holes in a Solid Edge part",

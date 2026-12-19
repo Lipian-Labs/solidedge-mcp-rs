@@ -221,6 +221,7 @@ fn done(had_body: bool, before: Option<f64>, after: Option<f64>) -> SweepDone {
         before: Some(1),
         after: Some(2),
         feature: None,
+        extent_type: None,
         volume: after,
         volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),

@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [workspace]
 resolver = "3"
-members = ["crates/se-index", "crates/se-com", "crates/solidedge-mcp"]
+members = ["crates/se-index", "crates/se-com", "crates/solidedge-mcp", "crates/xtask"]
+# A development tool with GPUI, a workspace of its own with its own lockfile: as a member, its
+# dependencies would switch features on in the ones the server shares with it.
+exclude = ["crates/se-index-browser"]
 
 [workspace.package]
 version = "0.1.0"

@@ -22,12 +22,19 @@ use crate::backend::{BackendError, DocumentKind, ErrorKind};
 mod added;
 mod closed;
 mod cutout;
+mod extent;
 pub(in crate::backend::com) mod fake;
 mod hole;
+mod hole_options;
+mod hole_pipe;
+mod hole_taper;
+mod hole_tolerances;
 mod part;
 mod registry;
 mod suppress;
 mod sweep;
+mod tapped;
+mod through_next;
 mod unfinished;
 mod variable;
 mod volume;
@@ -172,7 +179,7 @@ fn revolve_quarter(fake: &Fake, registry: &mut Registry) -> Result<FeatureDone, 
 }
 
 fn extrude_inch(fake: &Fake, registry: &mut Registry) -> Result<FeatureDone, BackendError> {
-    let spec = ExtrudeSpec { document: DOC, sketch: SKETCH, distance: IN, side: Side::Right };
+    let spec = ExtrudeSpec { document: DOC, sketch: SKETCH, extent: IN.into(), side: Side::Right };
     step(fake, registry, |r, g| extrude(r, g, &spec))
 }
 
@@ -428,8 +435,12 @@ fn a_sketch_of_another_document_is_not_found() {
     let mut registry = sketched(&fake, false);
     step(&fake, &mut registry, part_new).unwrap();
     fake.clear_log();
-    let spec =
-        ExtrudeSpec { document: DocId(2), sketch: SketchId(1), distance: IN, side: Side::Left };
+    let spec = ExtrudeSpec {
+        document: DocId(2),
+        sketch: SketchId(1),
+        extent: IN.into(),
+        side: Side::Left,
+    };
     let err = step(&fake, &mut registry, |r, g| extrude(r, g, &spec)).unwrap_err();
     let expected = "sketch sketch-1 in doc-2 (it belongs to doc-1)".to_owned();
     assert_eq!(err, BackendError::NotFound { what: expected });

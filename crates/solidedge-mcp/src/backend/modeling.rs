@@ -33,6 +33,10 @@ use super::features::FeatureInfo;
 pub use self::cutout::{
     CUT_VOLUME_TOLERANCE, CutCheck, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec,
 };
+pub use self::extent::{
+    EXTENT_FINITE, EXTENT_FROM_TO, EXTENT_THROUGH_ALL, EXTENT_THROUGH_NEXT, Extent, ExtrudeSpec,
+    extent_type_words,
+};
 pub use self::leftover::Leftover;
 pub use self::volume::VolumeAccuracy;
 
@@ -347,19 +351,6 @@ impl SketchSpec {
     }
 }
 
-/// A finite extruded protrusion to create.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ExtrudeSpec {
-    /// The document.
-    pub document: DocId,
-    /// The sketch.
-    pub sketch: SketchId,
-    /// The distance, in metres, positive.
-    pub distance: f64,
-    /// The side of the profile plane.
-    pub side: Side,
-}
-
 /// A finite revolved protrusion to create.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RevolveSpec {
@@ -449,6 +440,9 @@ pub struct FeatureDone {
     pub after: Option<usize>,
     /// The last entry of the list after the change.
     pub feature: Option<FeatureInfo>,
+    /// The made feature's `ExtentType`, read back for a through-all or through-next extrusion
+    /// ([`extent_type_words`]); `None` for every other feature.
+    pub extent_type: Option<i64>,
     /// The model body's volume afterwards, in cubic metres.
     pub volume: Option<f64>,
     /// How `volume` was read.
@@ -561,6 +555,7 @@ pub fn kind_refusal(doc: DocId, kind: DocumentKind, needs: Needs) -> String {
 }
 
 mod cutout;
+mod extent;
 mod geometry;
 pub mod hole;
 mod leftover;

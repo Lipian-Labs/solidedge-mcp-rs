@@ -4,10 +4,18 @@
 use std::f64::consts::PI;
 
 use super::*;
-use crate::backend::modeling::hole::HoleMade;
+use crate::backend::FeatureStatus;
+use crate::backend::modeling::hole::{HoleDone, HoleMade, Located};
 use crate::backend::modeling::{DocId, VolumeAccuracy};
 
-fn reg() -> Registered {
+mod next;
+mod options;
+mod pipe;
+mod tapered;
+mod tapped;
+mod tolerances;
+
+pub(super) fn reg() -> Registered {
     Registered { documents: vec![DocId(1)], ..Registered::default() }
 }
 
@@ -16,28 +24,43 @@ fn centre(x: f64, y: f64) -> CentreArg {
 }
 
 /// A simple 6 mm hole through all at (10, 5) mm on plane 1 of doc-1.
-fn args() -> HoleArgs {
+pub(super) fn args() -> HoleArgs {
     HoleArgs {
         document: "doc-1".into(),
         plane: 1,
         units: UnitsArg::Mm,
         at: vec![centre(10.0, 5.0)],
         kind: None,
-        diameter: 6.0,
+        diameter: Some(6.0),
+        taper: None,
+        diameter_at: None,
         counterbore_diameter: None,
         counterbore_depth: None,
         countersink_diameter: None,
         countersink_angle: None,
+        standard: None,
+        size: None,
+        thread_depth: None,
+        left_handed: None,
+        physical_thread: None,
+        cut_diameter: None,
+        thread_clearance: None,
         depth: None,
         through_all: Some(true),
+        through_next: None,
         bottom_angle: None,
+        depth_to: None,
+        start_chamfer: None,
+        end_chamfer: None,
+        neck_chamfer: None,
+        tolerances: None,
         side: None,
         dry_run: None,
     }
 }
 
 /// [`args`] with a depth of 10 mm in place of through all.
-fn blind() -> HoleArgs {
+pub(super) fn blind() -> HoleArgs {
     HoleArgs { depth: Some(10.0), through_all: None, ..args() }
 }
 
@@ -54,7 +77,7 @@ fn countersunk() -> HoleArgs {
     HoleArgs { kind: Some("countersink".into()), countersink_diameter: Some(12.0), ..args() }
 }
 
-fn refusal(args: &HoleArgs) -> String {
+pub(super) fn refusal(args: &HoleArgs) -> String {
     prepare_hole(args, &reg()).unwrap_err()
 }
 
@@ -67,6 +90,8 @@ fn made(x: Located, y: Located, volume_after: f64) -> HoleMade {
         y,
         depth: None,
         volume_after: Some(volume_after),
+        thread: None,
+        fit: None,
     }
 }
 
@@ -75,7 +100,7 @@ fn driven(variable: &str, value: f64) -> Located {
 }
 
 /// One hole that lowered the body's volume from 2e-5 m^3 to `after`.
-fn done(after: f64) -> HoleDone {
+pub(super) fn done(after: f64) -> HoleDone {
     HoleDone {
         plane_name: Some("Top".to_owned()),
         volume_before: Some(2.0e-5),
@@ -142,24 +167,16 @@ fn a_bottom_angle_of_zero_is_a_flat_bottom() {
 }
 
 #[test]
-fn a_tapped_hole_is_refused_with_the_reason() {
-    for word in ["tapped", "Threaded", "thread", " tap "] {
-        let err = refusal(&HoleArgs { kind: Some(word.into()), ..args() });
-        assert!(err.contains("Tapped holes are not offered yet"), "{word}: {err}");
-        assert!(err.contains("thread tables of the installed hole database"), "{word}: {err}");
-    }
-}
-
-#[test]
 fn bad_arguments_are_refused_with_what_was_given() {
     let kind = |word: &str| Some(word.to_owned());
     for (bad, expected) in [
         (HoleArgs { document: "doc-9".into(), ..args() }, "No document doc-9 was created"),
         (HoleArgs { at: Vec::new(), ..args() }, "`at` holds 0 centres; give 1 to 16"),
         (HoleArgs { at: vec![centre(0.0, 0.0); 17], ..args() }, "holds 17 centres"),
-        (HoleArgs { diameter: 0.0, ..args() }, "`diameter` is 0 mm; give a length above zero"),
+        (HoleArgs { diameter: Some(0.0), ..args() }, "`diameter` is 0 mm; give a length above"),
+        (HoleArgs { diameter: None, ..args() }, "Give the hole's `diameter` (only a tapped hole"),
         (HoleArgs { kind: kind("slot"), ..args() }, "`kind` is \"slot\"; give \"simple\""),
-        (HoleArgs { depth: Some(10.0), ..args() }, "Give `depth` or `through_all: true`, not both"),
+        (HoleArgs { depth: Some(10.0), ..args() }, "Give only one of `depth`, `through_all"),
         (HoleArgs { through_all: None, ..args() }, "Give the hole's depth as `depth`, or"),
         (HoleArgs { through_all: Some(false), ..args() }, "Give the hole's depth as `depth`, or"),
         (HoleArgs { depth: Some(-2.0), ..blind() }, "`depth` is -2 mm"),

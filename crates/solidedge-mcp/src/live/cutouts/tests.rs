@@ -21,9 +21,15 @@ fn args(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>)
         distance,
         units: Some(UnitsArg::Mm),
         through_all,
+        through_next: None,
         side,
         dry_run: None,
     }
+}
+
+/// [`args`] of a cut to the next face.
+fn next(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>) -> CutExtrudeArgs {
+    CutExtrudeArgs { through_next: Some(true), ..args(distance, through_all, side) }
 }
 
 fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {
@@ -44,6 +50,7 @@ fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {
             before: Some(2),
             after: Some(3),
             feature: Some(feature),
+            extent_type: None,
             volume: Some(after),
             volume_accuracy: VolumeAccuracy::Accurate,
             shells: Some(1),
@@ -84,12 +91,35 @@ fn through_all_needs_no_depth_and_goes_to_one_side() {
 }
 
 #[test]
+fn through_next_needs_no_depth_and_goes_to_one_side() {
+    let mut through = next(None, None, Some(SideArg::Left));
+    through.units = None;
+    let spec = prepare_cut_extrude(&through, &reg()).unwrap();
+    assert_eq!((spec.extent, spec.side), (CutExtent::ThroughNext, Side::Left));
+    let symmetric = next(None, Some(false), Some(SideArg::Symmetric));
+    let err = prepare_cut_extrude(&symmetric, &reg()).unwrap_err();
+    assert!(err.starts_with("A through-next cut goes to one side only"), "{err}");
+    assert!(err.contains("finite symmetric cut"), "{err}");
+}
+
+#[test]
 fn exactly_one_extent_is_taken() {
-    let both = prepare_cut_extrude(&args(Some(5.0), Some(true), None), &reg()).unwrap_err();
-    assert!(both.contains("not both"), "{both}");
-    for neither in [args(None, None, None), args(None, Some(false), None)] {
+    let several = "Give only one of `distance`, `through_all: true` and `through_next: true`.";
+    for more in [
+        args(Some(5.0), Some(true), None),
+        next(Some(5.0), None, None),
+        next(None, Some(true), None),
+        next(Some(5.0), Some(true), None),
+    ] {
+        assert_eq!(prepare_cut_extrude(&more, &reg()).unwrap_err(), several, "{more:?}");
+    }
+    let mut unasked = args(None, Some(false), None);
+    unasked.through_next = Some(false);
+    for neither in [args(None, None, None), args(None, Some(false), None), unasked] {
         let err = prepare_cut_extrude(&neither, &reg()).unwrap_err();
-        assert!(err.contains("`distance` with `units`, or `through_all: true`"), "{err}");
+        let said = "Give the cut depth as `distance` with `units`, or `through_all: true`, or \
+                    `through_next: true`.";
+        assert_eq!(err, said);
     }
 }
 
@@ -113,10 +143,33 @@ fn ids_are_checked_as_for_the_protrusions() {
 
 #[test]
 fn dry_runs_name_the_extent() {
-    let spec = prepare_cut_extrude(&args(None, Some(true), None), &reg()).unwrap();
-    let text = cut_extrude_dry_run(&spec);
-    let expected = "Dry run: sketch-2 would cut through all to the right side in doc-1.";
-    assert!(text.starts_with(expected), "{text}");
+    let ahead = "Material must lie ahead of the profile on that side; a dry run cannot check that.";
+    for (asked, extent, noted) in [
+        (args(Some(5.0), None, None), "0.005 m deep", false),
+        (args(None, Some(true), None), "through all", true),
+        (next(None, None, None), "through next", true),
+    ] {
+        let spec = prepare_cut_extrude(&asked, &reg()).unwrap();
+        let text = cut_extrude_dry_run(&spec);
+        let expected = format!("Dry run: sketch-2 would cut {extent} to the right side in doc-1.");
+        assert!(text.starts_with(&expected), "{text}");
+        assert_eq!(text.contains(ahead), noted, "{text}");
+        assert!(text.ends_with("Nothing was sent to Solid Edge and nothing changed.\n"), "{text}");
+    }
+}
+
+#[test]
+fn a_through_cut_names_the_extent_read_back() {
+    for (raw, said) in [(16, "through all"), (14, "through next")] {
+        let mut cut = done(FeatureStatus::Ok, 2.0e-5, 1.5e-5);
+        cut.feature.extent_type = Some(raw);
+        let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();
+        let line = format!("Extent: {said} (ExtentType {raw} read back).\n");
+        assert!(text.contains(&line), "{text}");
+        assert!(text.contains("Volume removed: 5.000000e-6 m^3"), "{text}");
+    }
+    let finite = cut_text("Extruded cutout", DocId(1), &done(FeatureStatus::Ok, 2.0e-5, 1.5e-5));
+    assert!(!finite.unwrap().contains("Extent:"));
 }
 
 #[test]

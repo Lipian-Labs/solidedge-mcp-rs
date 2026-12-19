@@ -91,7 +91,7 @@ fn a_block_gets_a_drawing_with_four_views_dimensions_a_picture_and_a_pdf() {
     let done = timed("sketch (block)", || backend.sketch(&spec));
     let sketch = done.id.unwrap_or_else(|| panic!("Profile.End answered {}", done.status));
     let distance = Units::Inch.metres();
-    let spec = ExtrudeSpec { document: doc, sketch, distance, side: Side::Right };
+    let spec = ExtrudeSpec { document: doc, sketch, extent: distance.into(), side: Side::Right };
     timed("extrude (block)", || backend.extrude(&spec));
 
     let dir = run_folder();

@@ -63,16 +63,20 @@ pub use lifecycle::{
     CloseSpec, Closed, DocumentRefusal, OpenSpec, Opened, Outcome, SaveSpec, Saved,
 };
 pub use links::{LinkTree, LinksRequest, RepointDone, RepointSpec};
-pub use modeling::hole::{HoleDone, HoleExtent, HoleKind, HoleMade, HoleShape, HoleSpec, Located};
+pub use modeling::hole::{
+    Chamfer, ClassName, CutDiameter, DepthTo, Deviations, DiameterAt, Fit, FitRead, HoleDone,
+    HoleExtent, HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, PipeRead, Taper,
+    TaperBy, Thread, ThreadDepth, ThreadFamily, ThreadRead, Tolerance, Tolerances,
+};
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,
 };
 pub use modeling::sweep::{PathInput, PathJoint, SectionSketch, SweepDone, SweepSpec};
 pub use modeling::{
-    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, ExtrudeSpec, FeatureDone,
-    Leftover, Needs, NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId,
-    SketchSpec, Units,
+    CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Element, Extent, ExtrudeSpec,
+    FeatureDone, Leftover, Needs, NewPart, Point, Registered, RevolveSpec, Side, SketchDone,
+    SketchId, SketchSpec, Units,
 };
 pub use occurrences::{
     ASSEMBLY_KINDS, Bom, BomLevels, BomOptions, BomRow, BomTally, MAX_BOM_LEVELS, OccurrenceInfo,
@@ -617,11 +621,14 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::part_new`]; [`ErrorKind::NotFound`] for an id not registered.
     fn sketch(&self, spec: &SketchSpec) -> Result<SketchDone, BackendError>;
 
-    /// A finite extruded protrusion from a registered sketch, then the feature list re-read.
+    /// An extruded protrusion (a distance, through all or through next) from a registered
+    /// sketch, then the feature list re-read. A through-all or through-next one that failed is
+    /// deleted again and is an error.
     ///
     /// # Errors
     ///
-    /// As [`Backend::sketch`].
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet and
+    /// the extent is not a distance.
     fn extrude(&self, spec: &ExtrudeSpec) -> Result<FeatureDone, BackendError>;
 
     /// A finite revolved protrusion from a registered sketch with an axis, then the feature
@@ -632,8 +639,10 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::sketch`].
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError>;
 
-    /// An extruded cutout (finite or through all) from a registered sketch into the part's
-    /// body, with the body's volume read before and after. A cut that misses is still added.
+    /// An extruded cutout (finite, through all or through next) from a registered sketch into
+    /// the part's body, with the body's volume read before and after. A finite cut that misses
+    /// is still added; a through-all or through-next one that failed is deleted again and is an
+    /// error.
     ///
     /// # Errors
     ///

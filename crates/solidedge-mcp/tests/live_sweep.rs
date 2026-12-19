@@ -187,6 +187,7 @@ mod support {
                 before: Some(0),
                 after: Some(1),
                 feature: Some(info),
+                extent_type: None,
                 volume: Some(SWEPT),
                 volume_accuracy: VolumeAccuracy::Accurate,
                 shells: Some(1),

@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "se-index-browser"
+description = "A development-only desktop window for browsing the Solid Edge API index: libraries, types, members and enumeration values, with a search box. Not part of the server, the installer or a release."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+authors = ["The solidedge-mcp-rs contributors"]
+repository = "https://github.com/Lipian-Labs/solidedge-mcp-rs"
+publish = false
+
+# A workspace of its own, left out of the repository's (see the root Cargo.toml): GPUI brings in
+# several hundred crates, and in one workspace with the server they would switch features on in
+# the dependencies both share. Build and check it from this folder.
+[workspace]
+
+[[bin]]
+name = "se-index-browser"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI with its component kit (tables, inputs, theme) and the icons they draw: Apache-2.0. Pinned,
+# as GPUI's crates move together.
+gpui-kit = "=0.13.0"
+# The index and its queries.
+se-index = { path = "../se-index" }
+
+# The repository's lints (root Cargo.toml), repeated because this crate is its own workspace.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.dev.package."*"]
+debug = "line-tables-only"
