@@ -68,6 +68,7 @@ pub use modeling::hole::{
     HoleExtent, HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, PipeRead, Taper,
     TaperBy, Thread, ThreadDepth, ThreadFamily, ThreadRead, Tolerance, Tolerances,
 };
+pub use modeling::plane::{MadePlane, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec};
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,
@@ -708,6 +709,27 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// and for a sweep that made no body.
     fn sweep(&self, _spec: &SweepSpec) -> Result<SweepDone, BackendError> {
         Err(BackendError::Unsupported { what: "sweeping".to_owned() })
+    }
+
+    /// The reference planes `se_plane` made in this session, each with its document and the
+    /// base plane it is parallel to, for the checks of `se_plane` and `se_sketch`. Answers at
+    /// once, without Solid Edge, as [`Backend::modeling_registry`] does. The default knows
+    /// none.
+    fn made_planes(&self) -> Vec<MadePlane> {
+        Vec::new()
+    }
+
+    /// Add a reference plane to a registered part, parallel to a base plane or to a plane
+    /// this made before, at the offset of `spec`; read it back, name it when asked, and
+    /// register it. A plane that does not read back as a real one (global, with an OK status)
+    /// is deleted again and gets no id. The default answers that this backend cannot add
+    /// reference planes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Backend::sketch`]. An error after the add says that the plane is in the document.
+    fn plane(&self, _spec: &PlaneSpec) -> Result<PlaneDone, BackendError> {
+        Err(BackendError::Unsupported { what: "adding reference planes".to_owned() })
     }
 
     /// Show a registered document from the named view of `spec`, fit the model in its window,

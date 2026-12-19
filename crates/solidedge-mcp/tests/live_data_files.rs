@@ -213,7 +213,7 @@ use support::*;
 
 #[tokio::test]
 async fn se_data_files_is_a_read_tool_in_every_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 42)] {
+    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 43)] {
         let client = connect(mode, stand_in(settings())).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

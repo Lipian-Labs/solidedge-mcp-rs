@@ -8,12 +8,13 @@
 //! document and the backend keeps its handle in a small session registry under an id
 //! (`doc-1`, `doc-2`, ...); every other modeling tool names a document by that id, so there is
 //! no way to name a document the server did not create. Sketches are kept the same way
-//! (`sketch-1`, ...). This is the one exception to "release every handle before each call
-//! returns": a document never saved has no path, so its identity could not be proven by name
-//! on a later call. The registry is capped ([`MAX_DOCUMENTS`], [`MAX_SKETCHES`]), cleared when
-//! the connection to Solid Edge is lost (the handles are stale then) and gone with the server.
-//! A document the user closed in Solid Edge is dropped, with its sketches, when a cap would
-//! refuse or when a tool finds it gone (issue 60).
+//! (`sketch-1`, ...), and so are the reference planes `se_plane` made (`plane-1`, ...). This
+//! is the one exception to "release every handle before each call returns": a document never
+//! saved has no path, so its identity could not be proven by name on a later call. The
+//! registry is capped ([`MAX_DOCUMENTS`], [`MAX_SKETCHES`], [`plane::MAX_PLANES`]), cleared
+//! when the connection to Solid Edge is lost (the handles are stale then) and gone with the
+//! server. A document the user closed in Solid Edge is dropped, with its sketches and planes,
+//! when a cap would refuse or when a tool finds it gone (issue 60).
 //!
 //! # Units and geometry
 //!
@@ -267,8 +268,12 @@ impl SketchId {
 pub struct SketchSpec {
     /// The document.
     pub document: DocId,
-    /// The base reference plane, 1 to 3 (`RefPlanes.Item`).
+    /// The base reference plane, 1 to 3 (`RefPlanes.Item`): the plane the sketch is on, or the
+    /// one its made plane is parallel to.
     pub plane: u8,
+    /// The plane `se_plane` made that the sketch is on, when it is not on a base plane
+    /// ([`SketchSpec::on_made`]).
+    pub on: Option<plane::PlaneId>,
     /// The elements, in metres.
     pub elements: Vec<Element>,
     /// The axis of revolution (two points), when given.
@@ -309,8 +314,8 @@ impl SketchSpec {
                 return Err("The axis is degenerate: its two points are the same.".to_owned());
             }
         }
-        let (equal, names) = (Vec::new(), Vec::new());
-        Ok(Self { document, plane, elements, axis, joints, loops, loop_of, equal, names })
+        let (equal, names, on) = (Vec::new(), Vec::new(), None);
+        Ok(Self { document, plane, on, elements, axis, joints, loops, loop_of, equal, names })
     }
 
     /// The sketch with `pairs` of elements (1-based, as the caller numbers them) made equal:
@@ -559,6 +564,7 @@ mod extent;
 mod geometry;
 pub mod hole;
 mod leftover;
+pub mod plane;
 pub mod suppress;
 pub mod sweep;
 mod volume;
