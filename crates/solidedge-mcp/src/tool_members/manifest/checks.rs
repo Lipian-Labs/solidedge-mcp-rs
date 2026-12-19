@@ -120,3 +120,28 @@ pub(super) fn unknown_arguments(manifest: &ToolManifest, fields: &str) -> Vec<St
     }
     out
 }
+
+/// `manifest` against the source `files` of its tool, for a tool whose labels name a type by
+/// another word than the index does (an entry of the variable table is labelled `Variable`
+/// whatever it is). Each `(label, type)` of `names` counts the members the source labels
+/// `"label.Member"` as members of the manifest type `type`; one label may stand for several
+/// types.
+pub(super) fn compare_named(
+    manifest: &ToolManifest,
+    files: &[&str],
+    names: &[(&str, &str)],
+) -> Sides {
+    let types: Vec<&str> = manifest.types.iter().map(|t| t.type_name).collect();
+    let mut named = found(files, &types).labels;
+    for (label, type_name) in names {
+        let key = type_name.to_ascii_lowercase();
+        for (_, member) in found(files, &[label]).labels {
+            named.insert((key.clone(), member));
+        }
+    }
+    let driven = driven(manifest);
+    Sides {
+        undriven: named.difference(&driven).cloned().collect(),
+        unnamed: driven.difference(&named).cloned().collect(),
+    }
+}

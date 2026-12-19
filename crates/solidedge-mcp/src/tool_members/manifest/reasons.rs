@@ -24,3 +24,5 @@ pub(super) const DEPTH_GIVEN: &str =
 /// The reason given for the angle of a made revolved feature.
 pub(super) const ANGLE_GIVEN: &str =
     "the angle of the made feature; `angle_deg` gives it to the add call";
+/// The reason given for the member that tells one kind of variable table entry from another.
+pub(super) const ENTRY_KIND: &str = "the kind of table entry; se_variables reads it";
