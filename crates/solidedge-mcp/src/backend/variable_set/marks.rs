@@ -7,7 +7,8 @@
 //! or 1, and putting 1 gives the entry its own name as exposed name when it has none; putting
 //! `ExposeName` also sets `Expose` to 1, and putting `Expose` back to 0 keeps the name. An
 //! exposed name another exposed entry has is refused with a message box, so it is never sent:
-//! the other entries' exposed names are read first. An empty comment clears the comment.
+//! the other entries' exposed names are read first, before anything is changed
+//! ([`ExposeBlock`]). An empty comment clears the comment.
 
 use super::formula::MAX_NAME_CHARS;
 
@@ -83,18 +84,15 @@ impl Marks {
         self.expose_name.is_some() || self.expose.is_some()
     }
 
-    /// The name the entry `own` would be exposed under: the one asked for, else the exposed
-    /// name it holds already, else its own name.
-    #[must_use]
-    pub fn name_wanted(&self, before: &MarksState, own: &str) -> String {
-        if let Some(name) = &self.expose_name {
-            return name.clone();
-        }
-        match before.expose_name.as_deref().map(str::trim) {
-            Some(held) if !held.is_empty() => held.to_owned(),
-            _ => own.to_owned(),
-        }
-    }
+}
+
+/// The name `expose: true` alone exposes the entry `own` under, from the exposed name it
+/// holds as read (`held`): that name when it has one, its own name when the read confirms it
+/// has none. `None` when the read was not answered, so the name is not known.
+#[must_use]
+pub fn implicit_name(held: Option<&str>, own: &str) -> Option<String> {
+    let held = held?.trim();
+    Some(if held.is_empty() { own.to_owned() } else { held.to_owned() })
 }
 
 /// Whether two exposed names are the same: trimmed, ignoring case.
@@ -124,24 +122,32 @@ pub struct MarksState {
     pub comment: Option<String>,
 }
 
-/// How setting the exposure and comment went.
+/// Why an entry cannot be exposed; found before anything is sent, so nothing changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MarksDone {
-    /// Another exposed entry has the name; nothing was put.
+pub enum ExposeBlock {
+    /// Another exposed entry has the name.
     Taken {
         /// The exposed name the entry would get.
         name: String,
         /// The entry that has it.
         by: String,
     },
-    /// The other entries' exposed names could not all be read, so a duplicate could not be
-    /// ruled out; nothing was put.
+    /// The other entries' exposure or exposed names could not all be read, so a duplicate
+    /// could not be ruled out.
     Unchecked {
         /// How many entries were read.
         read: usize,
         /// How many the table has, when known.
         total: Option<usize>,
     },
+    /// `expose: true` came without a name and the entry's present exposed name was not
+    /// answered, so the name it would be exposed under is not known.
+    OwnNameUnread,
+}
+
+/// How setting the exposure and comment went, after the value or formula step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarksDone {
     /// The entry was not found again after the change; nothing was put.
     NotFound,
     /// What was asked was put.
@@ -204,15 +210,16 @@ mod tests {
     }
 
     #[test]
-    fn the_name_wanted_is_the_asked_the_held_or_the_own() {
-        let held =
-            |name: &str| MarksState { expose_name: Some(name.to_owned()), ..MarksState::default() };
-        let asked = Marks { expose_name: Some("OD".to_owned()), ..Marks::default() };
-        let only = Marks { expose: Some(true), ..Marks::default() };
-        assert_eq!(asked.name_wanted(&held("Old"), "Width"), "OD");
-        assert_eq!(only.name_wanted(&held(" Old "), "Width"), "Old");
-        assert_eq!(only.name_wanted(&held(""), "Width"), "Width");
-        assert_eq!(only.name_wanted(&MarksState::default(), "Width"), "Width");
+    fn the_implicit_name_is_the_held_or_the_own_and_unknown_when_not_read() {
+        let cases = [
+            (Some(" Old "), Some("Old")),
+            (Some(""), Some("Width")),
+            (Some("  "), Some("Width")),
+            (None, None),
+        ];
+        for (held, expected) in cases {
+            assert_eq!(implicit_name(held, "Width").as_deref(), expected, "{held:?}");
+        }
     }
 
     #[test]

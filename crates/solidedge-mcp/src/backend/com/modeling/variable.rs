@@ -75,7 +75,8 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
     Ok(VariableSetDone { name, action, scan, outcome })
 }
 
-/// Check, send, and re-read; then set the exposure and comment asked for.
+/// Check (the exposure asked for too, before anything is sent), send, and re-read; then set
+/// the exposure and comment asked for.
 fn change<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
@@ -86,6 +87,9 @@ fn change<A: Automation>(
     }
     if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
+    }
+    if let Some(block) = marks::preflight(reader, at, &spec.marks)? {
+        return Ok(Err(VariableRefusal::Exposure(block)));
     }
     let before = body_volume(reader, at.doc)?;
     let (member, what) = match at.entry {

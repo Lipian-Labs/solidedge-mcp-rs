@@ -1897,10 +1897,10 @@ impl SolidEdgeServer {
     /// that has a formula takes no value. Re-reads the variable, what follows it directly, the
     /// body volume before and after, and any failed feature (an error then). `expose: true`
     /// exposes the entry as a custom property of the file and `expose: false` stops that;
-    /// `expose_name` sets the name it is exposed under (refused when another exposed entry
-    /// has it); `comment` sets its comment ("" clears it). These three are read back, and
-    /// they alone are enough for an existing variable or named dimension, with no `formula`
-    /// or `value`. `dry_run: true` checks only. `full` mode only.
+    /// `expose_name` sets the name it is exposed under (refused, with nothing changed, when
+    /// another exposed entry has it); `comment` sets its comment ("" clears it). These three
+    /// are read back, and they alone are enough for an existing variable or named dimension,
+    /// with no `formula` or `value`. `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
         title = "Set a variable in a Solid Edge part",
         read_only_hint = false,

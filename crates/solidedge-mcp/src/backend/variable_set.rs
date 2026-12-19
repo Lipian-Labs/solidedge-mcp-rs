@@ -28,7 +28,7 @@ use super::modeling::{
 
 pub mod marks;
 
-pub use marks::{Marks, MarksDone, MarksState};
+pub use marks::{ExposeBlock, Marks, MarksDone, MarksState};
 
 /// The most entries of the variable table read for the loop check.
 pub const MAX_SCAN: usize = 1000;
@@ -275,6 +275,8 @@ pub enum VariableRefusal {
     /// The table has no entry of the name, and no formula or value was given to add one
     /// ([`Change::Keep`]).
     NotThere,
+    /// The entry cannot be exposed as asked (found by this server; nothing was sent).
+    Exposure(ExposeBlock),
 }
 
 /// What followed a change.

@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::formula::FormulaRefusal;
 use solidedge_mcp::backend::variable_set::{
-    Change, DimensionName, Marks, MarksDone, MarksState, NameKind, SetAction, SetResult,
-    ValueUnits, VariableRefusal,
+    Change, DimensionName, ExposeBlock, Marks, MarksDone, MarksState, NameKind, SetAction,
+    SetResult, ValueUnits, VariableRefusal,
 };
 use solidedge_mcp::backend::{
     Backend, BackendError, CloseSpec, ComBackend, DialogInfo, DocId, Element, ErrorKind,
@@ -95,16 +95,26 @@ mod support {
         result
     }
 
+    /// Ask for only the exposure and comment of `name` in `doc`.
+    pub(crate) fn mark_outcome(
+        backend: &ComBackend,
+        doc: DocId,
+        (name, marks): (&str, Marks),
+    ) -> Result<SetResult, VariableRefusal> {
+        let spec = VariableSetSpec::new(doc, name, Change::Keep).unwrap().with_marks(marks);
+        let done = timed(&format!("mark {name}"), || backend.variable_set(&spec));
+        println!("  outcome {:?}", done.outcome);
+        done.outcome
+    }
+
     /// Set only the exposure and comment of `name` in `doc`, and how that went.
     pub(crate) fn mark(
         backend: &ComBackend,
         doc: DocId,
         (name, marks): (&str, Marks),
     ) -> MarksDone {
-        let spec = VariableSetSpec::new(doc, name, Change::Keep).unwrap().with_marks(marks);
-        let done = timed(&format!("mark {name}"), || backend.variable_set(&spec));
-        println!("  outcome {:?}", done.outcome);
-        let result = done.outcome.unwrap_or_else(|r| panic!("mark {name}: refused {r:?}"));
+        let outcome = mark_outcome(backend, doc, (name, marks));
+        let result = outcome.unwrap_or_else(|r| panic!("mark {name}: refused {r:?}"));
         result.marks.unwrap_or_else(|| panic!("mark {name}: nothing reported"))
     }
 
@@ -251,9 +261,9 @@ fn a_variable_is_exposed_and_commented_and_a_name_in_use_is_refused() {
 
     // The same exposed name for Height is refused by the tool, so Solid Edge never sees it.
     let same = Marks::new(None, Some(" tube od "), None).unwrap();
-    let refused = mark(&backend, doc, ("Height", same));
-    let taken = MarksDone::Taken { name: "tube od".to_owned(), by: "Width".to_owned() };
-    assert_eq!(refused, taken);
+    let refused = mark_outcome(&backend, doc, ("Height", same));
+    let taken = ExposeBlock::Taken { name: "tube od".to_owned(), by: "Width".to_owned() };
+    assert_eq!(refused, Err(VariableRefusal::Exposure(taken)));
     let dialog = backend.dialog();
     assert!(matches!(dialog, DialogInfo::None), "a dialog is open: {dialog:?}");
 

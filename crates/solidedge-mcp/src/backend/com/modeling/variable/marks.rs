@@ -12,8 +12,10 @@
 //! Measured on Solid Edge 2026: putting `ExposeName` also sets `Expose` to 1; putting
 //! `Expose` to 1 gives an entry without an exposed name its own name, and putting it back to 0
 //! keeps the name; an empty comment clears the comment. An exposed name that another exposed
-//! entry has is refused with a MESSAGE BOX, so it is never sent: the other entries are read
-//! first, and when they cannot all be read nothing is put either.
+//! entry has is refused with a MESSAGE BOX, so it is never sent: `preflight` reads the other
+//! entries before the value or formula step, and the call is refused with nothing changed
+//! when one of them has the name, or when one of them does not answer whether it is exposed
+//! or under which name. The puts follow the value or formula step.
 
 use se_com::automation::{Handle, Target, Value};
 
@@ -24,9 +26,10 @@ use crate::backend::com::properties::{call_value, count, item};
 use crate::backend::com::variables::{entry_name, exposed, query_args};
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::formula::same;
-use crate::backend::variable_set::marks::same_exposed;
+use crate::backend::variable_set::marks::{implicit_name, same_exposed};
 use crate::backend::variable_set::{
-    MAX_SCAN, Marks, MarksDone, MarksState, SetResult, VariableRefusal, VariableSetSpec,
+    ExposeBlock, MAX_SCAN, Marks, MarksDone, MarksState, SetResult, VariableRefusal,
+    VariableSetSpec,
 };
 
 /// What an entry without a name is called in a refusal.
@@ -42,13 +45,41 @@ pub(super) fn keep<A: Automation>(
     if at.entry.is_none() {
         return Ok(Err(VariableRefusal::NotThere));
     }
+    if let Some(block) = preflight(reader, at, &spec.marks)? {
+        return Ok(Err(VariableRefusal::Exposure(block)));
+    }
     let marks = set(reader, at, &spec.marks)?;
     let entry = read_entry(reader, at.variables, at.name)?;
     Ok(Ok(SetResult { entry, marks, ..SetResult::default() }))
 }
 
-/// Set the exposure and comment `marks` asks for on the entry of the place; `None` when it
-/// asks for none.
+/// Why the entry of the place cannot be exposed as `marks` asks; `None` when it can, or when
+/// `marks` does not expose it. Run before anything is sent: it only reads. A new variable has
+/// no entry yet; without an asked name it would be exposed under its own name.
+pub(super) fn preflight<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    at: &Place<'_>,
+    marks: &Marks,
+) -> Result<Option<ExposeBlock>, BackendError> {
+    if !marks.exposes() {
+        return Ok(None);
+    }
+    let wanted = match (&marks.expose_name, at.entry) {
+        (Some(name), _) => Some(name.clone()),
+        (None, None) => Some(at.name.to_owned()),
+        (None, Some(entry)) => {
+            let held = reader.string(entry.into(), "ExposeName", "Variable.ExposeName")?;
+            implicit_name(held.as_deref(), at.name)
+        }
+    };
+    match wanted {
+        Some(wanted) => blocked(reader, at, &wanted),
+        None => Ok(Some(ExposeBlock::OwnNameUnread)),
+    }
+}
+
+/// Put the exposure and comment `marks` asks for on the entry of the place and read them
+/// back; `None` when it asks for none. [`preflight`] ran before.
 pub(super) fn set<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
@@ -60,25 +91,19 @@ pub(super) fn set<A: Automation>(
     let Some(entry) = translate(reader, at.variables, at.name)? else {
         return Ok(Some(MarksDone::NotFound));
     };
-    let done = set_on(reader, at, (entry, marks));
+    let done = set_on(reader, (entry, at.name), marks);
     reader.release(entry);
     done.map(Some)
 }
 
-/// Read, check the exposed name against the other entries, put, and read back.
+/// Read, put, and read back.
 fn set_on<A: Automation>(
     reader: &mut Reader<'_, A>,
-    at: &Place<'_>,
-    (entry, marks): (Handle, &Marks),
+    (entry, own): (Handle, &str),
+    marks: &Marks,
 ) -> Result<MarksDone, BackendError> {
     let before = state(reader, entry)?;
-    if marks.exposes() {
-        let wanted = marks.name_wanted(&before, at.name);
-        if let Some(blocked) = blocked(reader, at, &wanted)? {
-            return Ok(blocked);
-        }
-    }
-    let refused = put_all(reader, (entry, at.name), marks)?;
+    let refused = put_all(reader, (entry, own), marks)?;
     let after = state(reader, entry)?;
     Ok(MarksDone::Put { before, after, refused })
 }
@@ -105,53 +130,70 @@ fn blocked<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
     wanted: &str,
-) -> Result<Option<MarksDone>, BackendError> {
+) -> Result<Option<ExposeBlock>, BackendError> {
     let args = query_args();
     let query = call_value(reader, at.variables.into(), "Query", &args, "Variables.Query")?;
     // Without the query only the variables are listed, so the dimensions stay unread.
     let Some(Value::Object(list)) = query else {
-        return Ok(Some(MarksDone::Unchecked { read: 0, total: None }));
+        return Ok(Some(ExposeBlock::Unchecked { read: 0, total: None }));
     };
     let total = count(reader, list, "Variables.Count")?;
     let mut read = 0usize;
     let mut by = None;
     for position in 0..total.unwrap_or(0).min(MAX_SCAN) {
         let Some(var) = item(reader, list, position, "Variables.Item")? else { continue };
-        by = holder(reader, var, (at.name, wanted))?;
+        let other = other(reader, var, (at.name, wanted))?;
         reader.release(var);
-        read = read.saturating_add(1);
-        if by.is_some() {
-            break;
+        match other {
+            Other::Free => read = read.saturating_add(1),
+            Other::Unread => {}
+            Other::Holds(name) => {
+                by = Some(name);
+                break;
+            }
         }
     }
     reader.release(list);
     Ok(match by {
-        Some(by) => Some(MarksDone::Taken { name: wanted.to_owned(), by }),
-        None if total != Some(read) => Some(MarksDone::Unchecked { read, total }),
+        Some(by) => Some(ExposeBlock::Taken { name: wanted.to_owned(), by }),
+        None if total != Some(read) => Some(ExposeBlock::Unchecked { read, total }),
         None => None,
     })
 }
 
-/// The name of the entry `var` when it is another entry than `own` and is exposed as
-/// `wanted`.
-fn holder<A: Automation>(
+/// What one entry of the table means for an exposed name.
+enum Other {
+    /// It is the entry itself, is not exposed, or is exposed under another name.
+    Free,
+    /// It is exposed under the name; this is its own name.
+    Holds(String),
+    /// Whether it is exposed, or its exposed name, was not answered.
+    Unread,
+}
+
+/// What the entry `var` means for exposing the entry `own` as `wanted`.
+fn other<A: Automation>(
     reader: &mut Reader<'_, A>,
     var: Handle,
     (own, wanted): (&str, &str),
-) -> Result<Option<String>, BackendError> {
+) -> Result<Other, BackendError> {
     let name = entry_name(reader, var)?.map(|n| n.text);
     if name.as_deref().is_some_and(|n| same(n, own)) {
-        return Ok(None);
+        return Ok(Other::Free);
     }
     let t = Target::from(var);
-    if exposed(reader, t)? != Some(true) {
-        return Ok(None);
+    match exposed(reader, t)? {
+        Some(false) => return Ok(Other::Free),
+        None => return Ok(Other::Unread),
+        Some(true) => {}
     }
-    let held = reader.string(t, "ExposeName", "Variable.ExposeName")?;
-    if held.is_some_and(|h| same_exposed(&h, wanted)) {
-        return Ok(Some(name.unwrap_or_else(|| UNNAMED.to_owned())));
-    }
-    Ok(None)
+    Ok(match reader.string(t, "ExposeName", "Variable.ExposeName")? {
+        None => Other::Unread,
+        Some(held) if same_exposed(&held, wanted) => {
+            Other::Holds(name.unwrap_or_else(|| UNNAMED.to_owned()))
+        }
+        Some(_) => Other::Free,
+    })
 }
 
 /// Put the exposed name, or else the exposure, and the comment; what Solid Edge refused, in

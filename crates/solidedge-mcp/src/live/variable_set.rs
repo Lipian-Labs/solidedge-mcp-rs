@@ -219,7 +219,9 @@ pub fn set_text(spec: &VariableSetSpec, done: &VariableSetDone) -> Result<String
         out.push_str(&scan_note(&done.scan));
     }
     let fine = match &done.outcome {
-        Ok(result) => marks::append(&mut out, spec, result) && result.failed.is_empty(),
+        Ok(result) => {
+            marks::append(&mut out, (spec, &done.name), result) && result.failed.is_empty()
+        }
         Err(_) => false,
     };
     if fine { Ok(out) } else { Err(out) }
@@ -279,6 +281,7 @@ fn refusal_text(
             }
         ),
         VariableRefusal::NotThere => marks::not_there_text(spec, name),
+        VariableRefusal::Exposure(block) => marks::blocked_text(block, name),
     }
 }
 

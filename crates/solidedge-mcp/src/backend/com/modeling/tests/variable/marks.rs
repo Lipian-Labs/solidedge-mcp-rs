@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The exposure and comment of `se_variable_set` against the scripted object model: the reads
-//! before, the other entries' exposed names, the refusal of a name in use with nothing put,
-//! each put and the read-back, and that no handle is left. Names and texts are invented.
+//! before, the other entries' exposed names, the refusal of a name in use or of entries that
+//! do not answer before anything is sent (also with a value in the same call), each put and
+//! the read-back, and that no handle is left. Names and texts are invented.
 
 use se_com::automation::Value;
 
@@ -10,8 +11,8 @@ use super::{inches, position, registered, sent, step, table};
 use crate::backend::com::modeling::variable_set;
 use crate::backend::modeling::{DocId, Registered};
 use crate::backend::variable_set::{
-    Change, Marks, MarksDone, MarksState, SetResult, VariableRefusal, VariableSetDone,
-    VariableSetSpec,
+    Change, ExposeBlock, Marks, MarksDone, MarksState, SetResult, VariableRefusal,
+    VariableSetDone, VariableSetSpec,
 };
 use crate::backend::{BackendError, ErrorKind};
 
@@ -37,6 +38,7 @@ fn plain(f: &mut Fake, entry: &str) {
 fn exposable(held: &str) -> Fake {
     let mut f = table();
     plain(&mut f, "width");
+    f.val("e1", "Expose", Value::Int(0));
     f.val("e2", "Expose", Value::Int(1));
     f.val("e2", "ExposeName", text(held));
     f
@@ -58,6 +60,21 @@ fn run(fake: &Fake, name: &str, marks: Marks) -> Result<VariableSetDone, Backend
 
 fn result(fake: &Fake, marks: Marks) -> SetResult {
     run(fake, "Width", marks).unwrap().outcome.unwrap()
+}
+
+/// Why the exposure of `name` was refused, with `change` in the same call.
+fn block(fake: &Fake, (name, change): (&str, Change), marks: Marks) -> ExposeBlock {
+    let mut registry = registered(fake);
+    let spec = VariableSetSpec::new(DocId(1), name, change).unwrap().with_marks(marks);
+    let done = step(fake, &mut registry, |r, g| variable_set(r, g, &spec)).unwrap();
+    match done.outcome {
+        Err(VariableRefusal::Exposure(block)) => block,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn taken(name: &str) -> ExposeBlock {
+    ExposeBlock::Taken { name: name.to_owned(), by: "TubeOD".to_owned() }
 }
 
 fn state(exposed: bool, name: &str, comment: &str) -> MarksState {
@@ -101,12 +118,66 @@ fn a_name_another_exposed_entry_has_is_refused_and_nothing_is_put() {
     ];
     for (marks, held, wanted) in cases {
         let fake = exposable(held);
-        let result = result(&fake, marks);
-        let taken = MarksDone::Taken { name: wanted.to_owned(), by: "TubeOD".to_owned() };
-        assert_eq!(result.marks, Some(taken), "{held}");
+        let block = block(&fake, ("Width", Change::Keep), marks);
+        assert_eq!(block, taken(wanted), "{held}");
         assert!(!put(&fake), "{:?}", fake.log());
         assert_eq!(fake.live_names(), ["doc"], "{held}");
     }
+}
+
+#[test]
+fn a_name_in_use_is_refused_before_a_value_is_sent() {
+    let cases = [
+        // An existing variable, a new one, and a new one that would be exposed as itself.
+        ("Width", named("tube od"), "Tube OD", "tube od"),
+        ("Height", named("Tube OD"), "Tube OD", "Tube OD"),
+        ("Height", exposing(true), "HEIGHT", "Height"),
+    ];
+    for (name, marks, held, wanted) in cases {
+        let fake = exposable(held);
+        let block = block(&fake, (name, inches(3.0)), marks);
+        assert_eq!(block, taken(wanted), "{name} {held}");
+        assert!(!sent(&fake) && !put(&fake), "{:?}", fake.log());
+        assert!(!fake.log().contains(&"call view.Fit".to_owned()), "{:?}", fake.log());
+        assert_eq!(fake.live_names(), ["doc"], "{name} {held}");
+    }
+}
+
+#[test]
+fn another_entry_that_does_not_answer_stops_the_exposure() {
+    let mut no_expose = exposable("Tube OD");
+    no_expose.unset("e2", "Expose");
+    let mut no_name = exposable("Tube OD");
+    no_name.unset("e2", "ExposeName");
+    for (fake, what) in [(no_expose, "Expose"), (no_name, "ExposeName")] {
+        // Width itself is passed over; TubeOD is not counted as read.
+        let block = block(&fake, ("Width", inches(3.0)), named("Width OD"));
+        assert_eq!(block, ExposeBlock::Unchecked { read: 1, total: Some(2) }, "{what}");
+        assert!(!sent(&fake) && !put(&fake), "{what}: {:?}", fake.log());
+        assert_eq!(fake.live_names(), ["doc"], "{what}");
+    }
+}
+
+#[test]
+fn expose_alone_needs_the_present_exposed_name_to_be_read() {
+    let mut fake = exposable("Tube OD");
+    fake.unset("width", "ExposeName");
+    let block = block(&fake, ("Width", Change::Keep), exposing(true));
+    assert_eq!(block, ExposeBlock::OwnNameUnread);
+    assert!(!put(&fake), "{:?}", fake.log());
+    // The other entries were not read either: the name to look for is not known.
+    let scans = fake.log().iter().filter(|l| l.starts_with("call vars.Query")).count();
+    assert_eq!(scans, 1, "{:?}", fake.log());
+    assert_eq!(fake.live_names(), ["doc"]);
+}
+
+#[test]
+fn expose_alone_looks_for_the_exposed_name_the_entry_holds() {
+    let mut fake = exposable("old name");
+    fake.val("width", "ExposeName", text("Old Name"));
+    let block = block(&fake, ("Width", Change::Keep), exposing(true));
+    assert_eq!(block, taken("Old Name"));
+    assert!(!put(&fake), "{:?}", fake.log());
 }
 
 #[test]
@@ -172,6 +243,8 @@ fn the_marks_follow_a_value_step() {
     assert_eq!(result.marks, Some(expected));
     assert_eq!(result.volume_after, Some(5.0e-6));
     let log = fake.log();
+    // The other entries are read before the edit, the puts follow it.
+    assert!(position(&log, "get e2.ExposeName") < position(&log, "call vars.Edit(Width,3 in)"));
     let edited = position(&log, "call vars.Edit(Width,3 in)");
     let named = position(&log, "put width.ExposeName=Width OD");
     let commented = position(&log, "call width.SetComment(Outer size)");
@@ -232,12 +305,12 @@ fn entries_that_cannot_all_be_read_stop_an_exposed_name() {
     let mut short = exposable("Tube OD");
     short.val("list", "Count", Value::Int(3));
     let cases = [
-        (no_query, MarksDone::Unchecked { read: 0, total: None }),
-        (short, MarksDone::Unchecked { read: 2, total: Some(3) }),
+        (no_query, ExposeBlock::Unchecked { read: 0, total: None }),
+        (short, ExposeBlock::Unchecked { read: 2, total: Some(3) }),
     ];
     for (fake, expected) in cases {
-        let result = result(&fake, named("Width OD"));
-        assert_eq!(result.marks, Some(expected));
+        let block = block(&fake, ("Width", Change::Keep), named("Width OD"));
+        assert_eq!(block, expected);
         assert!(!put(&fake), "{:?}", fake.log());
         assert_eq!(fake.live_names(), ["doc"]);
     }

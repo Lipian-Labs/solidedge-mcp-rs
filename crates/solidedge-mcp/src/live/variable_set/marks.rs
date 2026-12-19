@@ -5,8 +5,9 @@
 use std::fmt::Write as _;
 
 use super::{SHOWN_FORMULA, VariableSetArgs, entry_line};
+use crate::backend::variable_set::marks::implicit_name;
 use crate::backend::variable_set::{
-    Marks, MarksDone, MarksState, SetResult, VariableSetDone, VariableSetSpec,
+    ExposeBlock, Marks, MarksDone, MarksState, SetResult, VariableSetDone, VariableSetSpec,
 };
 use crate::live::safe_text;
 
@@ -45,8 +46,8 @@ pub(super) fn summary(marks: &Marks) -> String {
     }
     if marks.exposes() {
         out.push_str(
-            "; first the exposed names of the other entries are read, and a name one of them \
-             has is refused.",
+            "; before anything is changed, the exposed names of the other entries are read, and \
+             a name one of them has is refused.",
         );
     }
     match marks.comment.as_deref() {
@@ -97,14 +98,26 @@ pub(super) fn not_there_text(spec: &VariableSetSpec, name: &str) -> String {
 }
 
 /// Add the lines of the exposure and comment to `out`; false when what was asked did not
-/// come out, which makes the answer an error.
-pub(super) fn append(out: &mut String, spec: &VariableSetSpec, result: &SetResult) -> bool {
+/// come out, which makes the answer an error. `own` is the entry's name.
+pub(super) fn append(
+    out: &mut String,
+    (spec, own): (&VariableSetSpec, &str),
+    result: &SetResult,
+) -> bool {
     if spec.marks.is_empty() {
         return true;
     }
     let (text, fine) = match &result.marks {
-        Some(MarksDone::Put { after, refused, .. }) => put_text(&spec.marks, after, refused),
-        Some(blocked) => (blocked_text(blocked), false),
+        Some(MarksDone::Put { before, after, refused }) => {
+            let (mut lines, kept) = put_lines(&spec.marks, (before, after), own);
+            for why in refused.iter().rev() {
+                lines.insert(0, format!("Solid Edge refused: {}.", safe_text(why, SHOWN_FORMULA)));
+            }
+            (lines.join("\n"), kept && refused.is_empty())
+        }
+        Some(MarksDone::NotFound) => {
+            (format!("The entry could not be found again after the change. {NOTHING_PUT}"), false)
+        }
         None => (format!("The exposure and the comment were not reported. {NOTHING_PUT}"), false),
     };
     out.push_str(&text);
@@ -112,39 +125,45 @@ pub(super) fn append(out: &mut String, spec: &VariableSetSpec, result: &SetResul
     fine
 }
 
-/// Why nothing was put.
-fn blocked_text(done: &MarksDone) -> String {
-    match done {
-        MarksDone::Taken { name, by } => format!(
-            "Refused: {} is already the exposed name of {}, and Solid Edge takes an exposed \
-             name once. {NOTHING_PUT} Give another `expose_name`.",
-            quoted(name),
+/// Why the entry `name` cannot be exposed as asked; nothing was sent.
+pub(super) fn blocked_text(block: &ExposeBlock, name: &str) -> String {
+    let why = match block {
+        ExposeBlock::Taken { name: wanted, by } => format!(
+            "{} is already the exposed name of {}, and Solid Edge takes an exposed name once. \
+             Give another `expose_name`.",
+            quoted(wanted),
             safe_text(by, 100)
         ),
-        MarksDone::Unchecked { read, total } => {
-            let total = total.map_or_else(|| "an unknown number".to_owned(), |t| t.to_string());
-            format!(
-                "Refused: only {read} of {total} entries of the variable table could be read, so \
-                 an exposed name that is in use could not be ruled out, and Solid Edge shows a \
-                 message box for one. {NOTHING_PUT}"
-            )
-        }
-        MarksDone::NotFound => {
-            format!("The entry could not be found again after the change. {NOTHING_PUT}")
-        }
-        MarksDone::Put { .. } => String::new(),
-    }
+        ExposeBlock::Unchecked { read, total: Some(total) } => format!(
+            "{read} of the {total} entries of the variable table answered whether they are \
+             exposed and under which name, so a name that is in use could not be ruled out, and \
+             Solid Edge shows a message box for one."
+        ),
+        ExposeBlock::Unchecked { total: None, .. } => "the entries of the variable table could \
+             not be listed, so an exposed name that is in use could not be ruled out, and Solid \
+             Edge shows a message box for one."
+            .to_owned(),
+        ExposeBlock::OwnNameUnread => format!(
+            "the exposed name {name} has now could not be read, so the name `expose: true` \
+             would expose it under is not known. Give `expose_name`."
+        ),
+    };
+    format!("Refused: {why} Nothing was sent to Solid Edge and nothing changed.\n")
 }
 
-/// The lines of what was put, from the read-back, and whether it is what was asked.
-fn put_text(marks: &Marks, after: &MarksState, refused: &[String]) -> (String, bool) {
+/// The lines of what was put, from the read-back, and whether it is what was asked. `own` is
+/// the entry's name.
+fn put_lines(
+    marks: &Marks,
+    (before, after): (&MarksState, &MarksState),
+    own: &str,
+) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
-    let mut fine = refused.is_empty();
-    for why in refused {
-        lines.push(format!("Solid Edge refused: {}.", safe_text(why, SHOWN_FORMULA)));
-    }
+    let mut fine = true;
     if marks.asks_exposure() {
-        let (line, kept) = exposure_line(marks, after);
+        let implicit = implicit_name(before.expose_name.as_deref(), own);
+        let asked = marks.expose_name.clone().or(implicit);
+        let (line, kept) = exposure_line(marks.exposes(), asked.as_deref(), after);
         lines.push(line);
         fine &= kept;
     }
@@ -153,21 +172,24 @@ fn put_text(marks: &Marks, after: &MarksState, refused: &[String]) -> (String, b
         lines.push(line);
         fine &= kept;
     }
-    (lines.join("\n"), fine)
+    (lines, fine)
 }
 
-/// The exposed name read back, in quotes; "no name" when it is empty or was not answered.
+/// The exposed name read back, in quotes; in words when it is empty or was not answered.
 fn held_name(after: &MarksState) -> String {
     match after.expose_name.as_deref() {
-        Some(name) if !name.is_empty() => quoted(name),
-        _ => "no name".to_owned(),
+        Some("") => "an empty name".to_owned(),
+        Some(name) => quoted(name),
+        None => "a name that could not be read back".to_owned(),
     }
 }
 
-/// The exposure read back, and whether it is what was asked.
-fn exposure_line(marks: &Marks, after: &MarksState) -> (String, bool) {
+/// The exposure read back, and whether it is what was asked: exposed or not (`exposes`), and
+/// under `name`, the name asked for or the one `expose: true` alone gives; `None` when that
+/// name is not known.
+fn exposure_line(exposes: bool, name: Option<&str>, after: &MarksState) -> (String, bool) {
     let held = held_name(after);
-    if !marks.exposes() {
+    if !exposes {
         return match after.exposed {
             Some(false) if after.expose_name.as_deref().is_some_and(|n| !n.is_empty()) => {
                 (format!("No longer exposed; its exposed name {held} is kept."), true)
@@ -183,13 +205,21 @@ fn exposure_line(marks: &Marks, after: &MarksState) -> (String, bool) {
         );
         return (line, false);
     }
-    match marks.expose_name.as_deref() {
-        Some(asked) if after.expose_name.as_deref() != Some(asked) => {
+    let read = after.expose_name.as_deref().map(str::trim);
+    match name {
+        Some(name) if read == Some(name) => (format!("Exposed as {held}."), true),
+        Some(name) => {
             let line =
-                format!("Not as asked: Solid Edge exposes it as {held}, not as {}.", quoted(asked));
+                format!("Not as asked: Solid Edge exposes it as {held}, not as {}.", quoted(name));
             (line, false)
         }
-        _ => (format!("Exposed as {held}."), true),
+        None => {
+            let line = format!(
+                "Exposed, but the exposed name it had before could not be read, so the name \
+                 could not be checked; Solid Edge exposes it as {held}."
+            );
+            (line, false)
+        }
     }
 }
 

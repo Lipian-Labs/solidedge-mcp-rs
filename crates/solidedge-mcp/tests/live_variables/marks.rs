@@ -4,7 +4,7 @@
 //! sent), the request as checked data, and the texts of what was put, of a name in use and of
 //! a read-back that differs. Every name is invented; expected text is written by hand.
 
-use solidedge_mcp::backend::variable_set::{Marks, MarksDone, MarksState};
+use solidedge_mcp::backend::variable_set::{ExposeBlock, Marks, MarksDone, MarksState};
 
 use super::*;
 
@@ -106,16 +106,23 @@ async fn a_name_in_use_a_differing_read_back_and_a_missing_name_are_error_result
     let backend = seeded();
     let client = connect("marks-err", Mode::Full, Arc::clone(&backend) as Arc<dyn Backend>).await;
     let args = json!({"document": "doc-1", "name": "Width", "expose_name": "Tube OD"});
-    let taken = MarksDone::Taken { name: "Tube OD".to_owned(), by: "TubeOD".to_owned() };
-    let unchecked = MarksDone::Unchecked { read: 1000, total: Some(1200) };
+    let taken = ExposeBlock::Taken { name: "Tube OD".to_owned(), by: "TubeOD".to_owned() };
+    let unchecked = ExposeBlock::Unchecked { read: 1000, total: Some(1200) };
     let cases = [
         (
-            Ok(SetResult { marks: Some(taken), ..edited() }),
-            "Refused: \"Tube OD\" is already the exposed name of TubeOD",
+            Err(VariableRefusal::Exposure(taken)),
+            "Refused: \"Tube OD\" is already the exposed name of TubeOD, and Solid Edge takes an \
+             exposed name once. Give another `expose_name`. Nothing was sent to Solid Edge and \
+             nothing changed.",
         ),
         (
-            Ok(SetResult { marks: Some(unchecked), ..edited() }),
-            "only 1000 of 1200 entries of the variable table could be read",
+            Err(VariableRefusal::Exposure(unchecked)),
+            "Refused: 1000 of the 1200 entries of the variable table answered whether they are \
+             exposed",
+        ),
+        (
+            Err(VariableRefusal::Exposure(ExposeBlock::OwnNameUnread)),
+            "Refused: the exposed name Width has now could not be read",
         ),
         (
             Ok(put(state(true, "Tube", ""))),

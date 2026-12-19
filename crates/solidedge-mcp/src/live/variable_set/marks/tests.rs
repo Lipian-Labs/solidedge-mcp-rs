@@ -5,7 +5,9 @@
 
 use super::*;
 use crate::backend::modeling::{DocId, Registered};
-use crate::backend::variable_set::{Change, EntryState, Scan, SetAction, VariableRefusal};
+use crate::backend::variable_set::{
+    Change, EntryState, Scan, SetAction, ValueUnits, VariableRefusal,
+};
 use crate::live::variable_set::{ValueUnitsArg, prepare_variable_set, set_summary, set_text};
 
 fn reg() -> Registered {
@@ -57,8 +59,26 @@ fn answer(marks: Marks, done: MarksDone) -> Result<String, String> {
     set_text(&spec(Change::Keep, marks), &done)
 }
 
+/// A put on an entry that was not exposed and had no exposed name or comment before.
 fn put(after: MarksState) -> MarksDone {
-    MarksDone::Put { before: MarksState::default(), after, refused: Vec::new() }
+    put_on(state(false, "", ""), after)
+}
+
+fn put_on(before: MarksState, after: MarksState) -> MarksDone {
+    MarksDone::Put { before, after, refused: Vec::new() }
+}
+
+/// The answer when the exposure check refused with `block`, for a value with an exposed name.
+fn blocked(block: ExposeBlock) -> String {
+    let marks = Marks::new(None, Some("Tube OD"), None).unwrap();
+    let change = Change::Value { value: 3.0, units: ValueUnits::Inch };
+    let done = VariableSetDone {
+        name: "Width".to_owned(),
+        action: SetAction::Edited,
+        scan: Scan { read: 2, total: Some(2), dimensions: true },
+        outcome: Err(VariableRefusal::Exposure(block)),
+    };
+    set_text(&spec(change, marks), &done).unwrap_err()
 }
 
 #[test]
@@ -114,8 +134,9 @@ fn the_dry_run_says_what_would_be_put() {
     for part in [
         "Width in doc-1 would keep its value and formula; it must be an existing variable or \
          named dimension.",
-        " `ExposeName` would be put to \"Tube OD\", which exposes it; first the exposed names \
-         of the other entries are read, and a name one of them has is refused.",
+        " `ExposeName` would be put to \"Tube OD\", which exposes it; before anything is \
+         changed, the exposed names of the other entries are read, and a name one of them has \
+         is refused.",
         " Its comment would be set to \"Outer size\".",
     ] {
         assert!(text.contains(part), "{part}: {text}");
@@ -220,25 +241,81 @@ fn a_refused_put_is_an_error_even_when_the_read_back_agrees() {
 }
 
 #[test]
-fn nothing_put_is_an_error_that_says_why() {
+fn an_exposure_that_cannot_be_checked_or_is_taken_is_refused_with_nothing_changed() {
     let cases = [
         (
-            MarksDone::Taken { name: "Tube OD".to_owned(), by: "TubeOD".to_owned() },
+            ExposeBlock::Taken { name: "Tube OD".to_owned(), by: "TubeOD".to_owned() },
             "Refused: \"Tube OD\" is already the exposed name of TubeOD, and Solid Edge takes an \
-             exposed name once. Nothing was put for the exposure or the comment. Give another \
-             `expose_name`.",
+             exposed name once. Give another `expose_name`. Nothing was sent to Solid Edge and \
+             nothing changed.\n",
         ),
         (
-            MarksDone::Unchecked { read: 1000, total: Some(1500) },
-            "Refused: only 1000 of 1500 entries of the variable table could be read",
+            ExposeBlock::Unchecked { read: 1000, total: Some(1500) },
+            "Refused: 1000 of the 1500 entries of the variable table answered whether they are \
+             exposed and under which name, so a name that is in use could not be ruled out, and \
+             Solid Edge shows a message box for one. Nothing was sent to Solid Edge and nothing \
+             changed.\n",
         ),
-        (MarksDone::Unchecked { read: 0, total: None }, "only 0 of an unknown number entries"),
-        (MarksDone::NotFound, "The entry could not be found again after the change."),
+        (
+            ExposeBlock::Unchecked { read: 0, total: None },
+            "Refused: the entries of the variable table could not be listed, so an exposed name \
+             that is in use could not be ruled out",
+        ),
+        (
+            ExposeBlock::OwnNameUnread,
+            "Refused: the exposed name Width has now could not be read, so the name `expose: \
+             true` would expose it under is not known. Give `expose_name`. Nothing was sent",
+        ),
     ];
-    for (done, expected) in cases {
-        let marks = Marks::new(None, Some("Tube OD"), None).unwrap();
-        let text = answer(marks, done).unwrap_err();
-        assert!(text.contains(expected), "{expected}: {text}");
+    for (block, expected) in cases {
+        let text = blocked(block);
+        assert!(text.starts_with(expected), "{expected}: {text}");
+        assert!(!text.contains("Edited"), "{text}");
+    }
+}
+
+#[test]
+fn an_entry_not_found_again_is_an_error() {
+    let marks = Marks::new(None, Some("Tube OD"), None).unwrap();
+    let text = answer(marks, MarksDone::NotFound).unwrap_err();
+    assert!(text.contains("The entry could not be found again after the change."), "{text}");
+}
+
+#[test]
+fn expose_alone_must_read_back_the_name_it_implies() {
+    let unread = |exposed| MarksState { exposed: Some(exposed), ..MarksState::default() };
+    let cases = [
+        (state(false, "Old", ""), state(true, "Old", ""), Ok("Exposed as \"Old\".\n")),
+        (state(false, "", ""), state(true, "Width", ""), Ok("Exposed as \"Width\".\n")),
+        (
+            state(false, "", ""),
+            state(true, "", ""),
+            Err("Not as asked: Solid Edge exposes it as an empty name, not as \"Width\"."),
+        ),
+        (
+            state(false, "", ""),
+            unread(true),
+            Err("Solid Edge exposes it as a name that could not be read back, not as \"Width\"."),
+        ),
+        (
+            state(false, "Old", ""),
+            state(true, "Width", ""),
+            Err("Not as asked: Solid Edge exposes it as \"Width\", not as \"Old\"."),
+        ),
+        (
+            unread(false),
+            state(true, "Width", ""),
+            Err("the exposed name it had before could not be read, so the name could not be \
+                 checked; Solid Edge exposes it as \"Width\"."),
+        ),
+    ];
+    for (before, after, expected) in cases {
+        let marks = Marks::new(Some(true), None, None).unwrap();
+        let text = answer(marks, put_on(before, after));
+        match expected {
+            Ok(line) => assert!(text.clone().unwrap().ends_with(line), "{line}: {text:?}"),
+            Err(line) => assert!(text.clone().unwrap_err().contains(line), "{line}: {text:?}"),
+        }
     }
 }
 
