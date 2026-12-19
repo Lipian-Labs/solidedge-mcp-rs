@@ -22,10 +22,11 @@ use solidedge_mcp::backend::view::PNG_SIGNATURE;
 use solidedge_mcp::backend::{
     AppStatus, Backend, BackendError, Bom, BomOptions, CutDone, CutExtrudeSpec, CutRevolveSpec,
     DialogInfo, DocId, DocumentInfo, DocumentKind, DocumentList, DocumentRead, DocumentRef,
-    Element, ExtrudeSpec, FeatureDone, FeatureInfo, FeatureList, FeatureStatus, ListOptions,
-    ModelingMode, NamedView, NewPart, OccurrenceOptions, OccurrenceTree, Page, PropertySetList,
-    Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchId, SketchSpec, Text,
-    VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage, ViewSpec,
+    Element, Extent, ExtrudeSpec, FeatureDone, FeatureInfo, FeatureList, FeatureStatus,
+    ListOptions, ModelingMode, NamedView, NewPart, OccurrenceOptions, OccurrenceTree, Page,
+    PropertySetList, Registered, RevolveSpec, Selection, SetLookup, Side, SketchDone, SketchId,
+    SketchSpec, Text, VariableQuery, VariableSetDone, VariableSetSpec, VariableTable, ViewImage,
+    ViewSpec,
 };
 use solidedge_mcp::mode::Mode;
 use solidedge_mcp::server::{MODELING_TOOLS, SdkSettings, ServerOptions, SolidEdgeServer};
@@ -39,6 +40,10 @@ const M3_PER_CUBIC_INCH: f64 = 1.0 / 61_023.744_094_732_3;
 mod support;
 
 use support::*;
+
+#[cfg(test)]
+#[path = "live_modeling/extents.rs"]
+mod extents;
 
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
@@ -203,7 +208,8 @@ async fn lengths_arrive_in_metres_and_angles_in_radians() {
         assert!((revolve.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", revolve.angle);
         let extrude = &s.extrudes[0];
         assert_eq!((extrude.sketch, extrude.side), (SketchId(2), Side::Symmetric));
-        assert!((extrude.distance - 0.025).abs() < 1e-12, "{}", extrude.distance);
+        let Extent::Finite(distance) = extrude.extent else { panic!("{extrude:?}") };
+        assert!((distance - 0.025).abs() < 1e-12, "{distance}");
     }
     client.cancel().await.unwrap();
 }

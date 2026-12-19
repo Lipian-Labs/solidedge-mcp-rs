@@ -69,7 +69,7 @@ fn block(backend: &ComBackend, doc: DocId) {
     let sketched = timed("sketch (block)", || backend.sketch(&spec));
     let sketch = sketched.id.expect("the block's profile");
     let distance = HEIGHT * Units::Millimetre.metres();
-    let spec = ExtrudeSpec { document: doc, sketch, distance, side: Side::Right };
+    let spec = ExtrudeSpec { document: doc, sketch, extent: distance.into(), side: Side::Right };
     let extruded = timed("extrude (block)", || backend.extrude(&spec));
     assert!(extruded.volume.is_some_and(|v| v > 0.0), "{:?}", extruded.volume);
 }

@@ -6,28 +6,19 @@
 //! 2026). So the body's volume is read before and after, and a cut that did not lower it by more
 //! than [`CUT_VOLUME_TOLERANCE`] of the volume is reported as a miss ([`CutDone::check`]). An
 //! approximate volume (issue 63) is too coarse to tell a small cut from none, so with one a cut
-//! whose feature status is OK is not reported as a miss on its volume alone.
+//! whose feature status is OK is not reported as a miss on its volume alone. A through-all or
+//! through-next cut that failed is not left in the model: the backend deletes it again and
+//! answers an error (see `extent`).
 
-use super::{DocId, FeatureDone, RevolveSpec, Side, SketchId, VolumeAccuracy};
+use super::{DocId, Extent, FeatureDone, RevolveSpec, Side, SketchId, VolumeAccuracy};
 use crate::backend::features::FeatureStatus;
 
 /// The share of the body's volume a cut must remove to count as removing material: far above
 /// the rounding of a recomputed volume, far below any real cut.
 pub const CUT_VOLUME_TOLERANCE: f64 = 1e-9;
 
-/// Why a symmetric through-all cut is refused.
-const THROUGH_ALL_ONE_SIDE: &str = "A through-all cut goes to one side only: give `side` \
-    \"left\" or \"right\". For a cut to both sides use a finite symmetric cut: `distance` \
-    with `side` \"symmetric\".";
-
-/// How far an extruded cutout goes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CutExtent {
-    /// A depth, in metres, positive.
-    Finite(f64),
-    /// Through the whole body.
-    ThroughAll,
-}
+/// How far an extruded cutout goes: a depth, through all, or to the next face.
+pub type CutExtent = Extent;
 
 /// An extruded cutout to create: checked by [`CutExtrudeSpec::new`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,27 +27,26 @@ pub struct CutExtrudeSpec {
     pub document: DocId,
     /// The sketch.
     pub sketch: SketchId,
-    /// The depth, or through all.
+    /// The depth, through all, or through next.
     pub extent: CutExtent,
     /// The side of the profile plane.
     pub side: Side,
 }
 
 impl CutExtrudeSpec {
-    /// A checked extruded cutout: through all goes to one side only.
+    /// A checked extruded cutout: through all and through next go to one side only.
     ///
     /// # Errors
     ///
-    /// A sentence, for a symmetric through-all cut (measured: it removes nothing and fails).
+    /// A sentence, for a symmetric through-all or through-next cut (measured: it removes
+    /// nothing and fails).
     pub fn new(
         document: DocId,
         sketch: SketchId,
         extent: CutExtent,
         side: Side,
     ) -> Result<Self, String> {
-        if extent == CutExtent::ThroughAll && side == Side::Symmetric {
-            return Err(THROUGH_ALL_ONE_SIDE.to_owned());
-        }
+        extent.check_side(side, "cut")?;
         Ok(Self { document, sketch, extent, side })
     }
 }
@@ -138,6 +128,7 @@ mod tests {
             before: Some(1),
             after: Some(2),
             feature: None,
+            extent_type: None,
             volume: after,
             volume_accuracy: VolumeAccuracy::Accurate,
             shells: Some(1),
@@ -158,12 +149,14 @@ mod tests {
     }
 
     #[test]
-    fn through_all_is_one_sided() {
-        let spec = |side| CutExtrudeSpec::new(DocId(1), SketchId(2), CutExtent::ThroughAll, side);
-        assert!(spec(Side::Left).is_ok());
-        assert!(spec(Side::Right).is_ok());
-        let err = spec(Side::Symmetric).unwrap_err();
-        assert!(err.contains("finite symmetric cut"), "{err}");
+    fn through_all_and_through_next_are_one_sided() {
+        for extent in [CutExtent::ThroughAll, CutExtent::ThroughNext] {
+            let spec = |side| CutExtrudeSpec::new(DocId(1), SketchId(2), extent, side);
+            assert!(spec(Side::Left).is_ok());
+            assert!(spec(Side::Right).is_ok());
+            let err = spec(Side::Symmetric).unwrap_err();
+            assert!(err.contains("finite symmetric cut"), "{err}");
+        }
         let finite = CutExtent::Finite(0.01);
         let symmetric = CutExtrudeSpec::new(DocId(1), SketchId(2), finite, Side::Symmetric);
         assert_eq!(symmetric.unwrap().extent, finite);

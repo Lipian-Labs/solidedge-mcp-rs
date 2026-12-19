@@ -2,11 +2,13 @@
 //! `se_extrude` and `se_revolve`: a finite protrusion from a registered sketch, then the
 //! feature list and the body re-read. The steps around the add ([`open_part`],
 //! [`add_to_model`], [`finish`]) are shared with the cutouts. An error of the add call or of a
-//! step after it says whether the feature is in the model (see `added`).
+//! step after it says whether the feature is in the model (see `added`). A through-all or
+//! through-next extrusion is added and checked in `extent`.
 
 use se_com::automation::{Handle, Value};
 
 use super::added::{after_add, sent};
+use super::extent::protrusion;
 use super::registry::Registry;
 use super::volume::body_facts;
 use super::{call_object, get_object, integer, refusal};
@@ -15,7 +17,9 @@ use crate::backend::com::features::feature_info;
 use crate::backend::com::properties::{count, item};
 use crate::backend::com::{Act, Automation, Object, Reader, view};
 use crate::backend::features::FeatureInfo;
-use crate::backend::modeling::{DocId, ExtrudeSpec, FeatureDone, Needs, RevolveSpec, SketchId};
+use crate::backend::modeling::{
+    DocId, Extent, ExtrudeSpec, FeatureDone, Needs, RevolveSpec, Side, SketchId,
+};
 
 /// The profile side `AddFinite` gets (`igLeft`, as in the SDK's samples).
 pub(super) const PROFILE_SIDE: i64 = 1;
@@ -27,14 +31,14 @@ enum Feature<'a> {
     Revolve(&'a RevolveSpec),
 }
 
-/// The feature to add, with the axis a revolve needs.
+/// The finite feature to add: an extrusion's side and distance, or a revolve with its axis.
 #[derive(Clone, Copy)]
 enum Shape<'a> {
-    Extrude(&'a ExtrudeSpec),
+    Extrude(Side, f64),
     Revolve(&'a RevolveSpec, Handle),
 }
 
-/// A finite extruded protrusion from a registered sketch.
+/// An extruded protrusion from a registered sketch: finite, through all or through next.
 pub(in crate::backend::com) fn extrude<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
@@ -62,7 +66,12 @@ fn add_feature<A: Automation>(
     let doc = registry.doc(document, Needs::Part)?;
     let entry = registry.sketch(sketch, document)?;
     let shape = match (*feature, entry.axis) {
-        (Feature::Extrude(s), _) => Shape::Extrude(s),
+        (Feature::Extrude(s), _) => match s.extent {
+            Extent::Finite(distance) => Shape::Extrude(s.side, distance),
+            Extent::ThroughAll | Extent::ThroughNext => {
+                return protrusion(reader, (doc, entry.profile), s);
+            }
+        },
         (Feature::Revolve(s), Some(axis)) => Shape::Revolve(s, axis),
         (Feature::Revolve(_), None) => {
             return Err(BackendError::NotFound {
@@ -90,9 +99,9 @@ fn first_feature<A: Automation>(
 ) -> Result<&'static str, BackendError> {
     let profiles = Value::ObjectArray(vec![profile]);
     let (method, args) = match shape {
-        Shape::Extrude(s) => (
+        Shape::Extrude(side, distance) => (
             "Models.AddFiniteExtrudedProtrusion",
-            vec![Value::Int(1), profiles, Value::Int(s.side.constant()), Value::Float(s.distance)],
+            vec![Value::Int(1), profiles, Value::Int(side.constant()), Value::Float(distance)],
         ),
         Shape::Revolve(s, axis) => (
             "Models.AddFiniteRevolvedProtrusion",
@@ -117,15 +126,15 @@ fn first_feature<A: Automation>(
 fn later_feature(profile: Handle, shape: Shape<'_>) -> ModelCall {
     let profile = Value::Object(profile);
     match shape {
-        Shape::Extrude(s) => ModelCall {
+        Shape::Extrude(side, distance) => ModelCall {
             collection: "ExtrudedProtrusions",
             member: "AddFinite",
             method: "ExtrudedProtrusions.AddFinite",
             args: vec![
                 profile,
                 Value::Int(PROFILE_SIDE),
-                Value::Int(s.side.constant()),
-                Value::Float(s.distance),
+                Value::Int(side.constant()),
+                Value::Float(distance),
             ],
         },
         Shape::Revolve(s, axis) => ModelCall {
@@ -187,16 +196,29 @@ pub(super) fn add_to_model<A: Automation>(
     models: Handle,
     call: &ModelCall,
 ) -> Result<(), BackendError> {
+    if let Some(feature) = added_to_model(reader, models, call)? {
+        reader.release(feature);
+    }
+    Ok(())
+}
+
+/// As [`add_to_model`], and the feature the add answered, for the caller to read and release;
+/// `None` when it answered no object.
+pub(super) fn added_to_model<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    models: Handle,
+    call: &ModelCall,
+) -> Result<Option<Handle>, BackendError> {
     let model = call_object(reader, models, "Item", &[Value::Int(1)], "Models.Item")?;
     let collection = call.collection;
     let features = get_object(reader, model, collection, &format!("Model.{collection}"))?;
     reader.release(model);
     let added = sent(reader.act(Act::Call, features.into(), call.member, &call.args, call.method))?;
-    if let Value::Object(h) = added {
-        reader.release(h);
-    }
     reader.release(features);
-    Ok(())
+    Ok(match added {
+        Value::Object(feature) => Some(feature),
+        _ => None,
+    })
 }
 
 /// After a feature was added: hide its profile, frame the window, re-read the feature list and
@@ -236,6 +258,7 @@ fn reread<A: Automation>(
         before: part.before,
         after,
         feature: last,
+        extent_type: None,
         volume: facts.volume.volume,
         volume_accuracy: facts.volume.accuracy,
         shells: facts.shells,

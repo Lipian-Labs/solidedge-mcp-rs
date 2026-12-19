@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::backend::features::FeatureInfo;
-use crate::backend::modeling::VolumeAccuracy;
+use crate::backend::modeling::{Extent, VolumeAccuracy};
+
+mod extents;
 
 fn reg() -> Registered {
     Registered {
@@ -72,13 +74,16 @@ fn features_check_sketch_ownership_axes_and_ranges() {
     let ex = |doc: &str, sketch: &str, distance: f64| ExtrudeArgs {
         document: doc.into(),
         sketch: sketch.into(),
-        distance,
-        units: UnitsArg::Mm,
+        distance: Some(distance),
+        units: Some(UnitsArg::Mm),
+        through_all: None,
+        through_next: None,
         side: None,
         dry_run: None,
     };
     let spec = prepare_extrude(&ex("doc-1", "sketch-2", 10.0), &reg()).unwrap();
-    assert!((spec.distance - 0.01).abs() < 1e-12);
+    let Extent::Finite(distance) = spec.extent else { panic!("{spec:?}") };
+    assert!((distance - 0.01).abs() < 1e-12);
     assert_eq!(spec.side, Side::Right);
     assert!(
         prepare_extrude(&ex("doc-2", "sketch-1", 1.0), &reg())
@@ -161,6 +166,7 @@ fn a_feature_that_is_not_ok_is_an_error() {
         before: Some(before),
         after: Some(after),
         feature: Some(feature(status)),
+        extent_type: None,
         volume: Some(1.0e-5),
         volume_accuracy: VolumeAccuracy::Accurate,
         shells: Some(1),

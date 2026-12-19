@@ -8,10 +8,11 @@ use crate::tool_members::manifest::checks::{
 use crate::tool_members::manifest::cut_revolve::SE_CUT_REVOLVE;
 
 /// The COM source of `se_cut_extrude`: the add, the steps shared with the protrusions, the
-/// body read and the feature list re-read.
-const SOURCES: [&str; 4] = [
+/// check after a through-all or through-next add, the body read and the feature list re-read.
+const SOURCES: [&str; 5] = [
     include_str!("../../../backend/com/modeling/cutout.rs"),
     include_str!("../../../backend/com/modeling/feature.rs"),
+    include_str!("../../../backend/com/modeling/extent.rs"),
     include_str!("../../../backend/com/modeling/volume.rs"),
     include_str!("../../../backend/com/features.rs"),
 ];

@@ -1508,11 +1508,15 @@ impl SolidEdgeServer {
         live_result(answer)
     }
 
-    /// Extrude a sketch se_sketch ended into a finite protrusion: `distance` in `units`,
-    /// `side` "right" (default), "left" or "symmetric". The first feature of a part creates
-    /// its model. Re-reads the feature list and reports the new entry's name, type and status
-    /// (an error when it is not OK) and the body volume. `dry_run: true` checks only. `full`
-    /// mode only.
+    /// Extrude a sketch se_sketch ended into a protrusion: `distance` in `units`, or
+    /// `through_next: true` (to the next face of the body ahead of the profile), or
+    /// `through_all: true` (through the whole body); `side` "right" (default), "left" or, for a
+    /// `distance` only, "symmetric". The first feature of a part creates its model and needs a
+    /// `distance`. Re-reads the feature list and reports the new entry's name, type and status
+    /// (an error when it is not OK) and the body volume. A through-next or through-all
+    /// protrusion with nothing ahead of the profile fails in Solid Edge with no error: it is
+    /// deleted again and is an error result (try the other side). `dry_run: true` checks only.
+    /// `full` mode only.
     #[tool(annotations(
         title = "Extrude a sketch in a Solid Edge part",
         read_only_hint = false,
@@ -1529,14 +1533,7 @@ impl SolidEdgeServer {
             Err(text) => return error_result(text),
         };
         if args.dry_run == Some(true) {
-            let what = format!(
-                "{} would be extruded {} m to the {} side in {}.",
-                spec.sketch,
-                spec.distance,
-                spec.side.label(),
-                spec.document
-            );
-            return text_result(live::modeling::dry_run_text(&what), "");
+            return text_result(live::modeling::extrude_dry_run(&spec), "");
         }
         let answer = self
             .run_live(move |b| {
@@ -1587,10 +1584,12 @@ impl SolidEdgeServer {
     }
 
     /// Cut material from a part's body with a sketch se_sketch ended: `distance` in `units`,
-    /// or `through_all: true`; `side` "right" (default), "left" or, for a `distance` only,
-    /// "symmetric". The part must already have a body. Reads the body volume before and after
-    /// and reports the volume removed; a cut that removes nothing or gets a failed status is an
-    /// error result (the cutout stays in the feature list: try the other side). `dry_run: true`
+    /// or `through_all: true` (through the whole body), or `through_next: true` (to the next
+    /// face of the body ahead of the profile); `side` "right" (default), "left" or, for a
+    /// `distance` only, "symmetric". The part must already have a body. Reads the body volume
+    /// before and after and reports the volume removed; a cut that removes nothing or gets a
+    /// failed status is an error result: try the other side. A finite cutout stays in the
+    /// feature list then; a through-all or through-next one is deleted again. `dry_run: true`
     /// checks only. `full` mode only.
     #[tool(annotations(
         title = "Cut an extruded sketch from a Solid Edge part",

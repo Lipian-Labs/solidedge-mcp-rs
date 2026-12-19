@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_cut_extrude`, from `backend/com/modeling/cutout.rs` (the add), the steps
-//! of `feature.rs` it shares with the protrusions, the `volume` module (the body read before
-//! and after) and `backend/com/features.rs` (the feature list re-read), and the arguments of
-//! `live/cutouts.rs` (`CutExtrudeArgs`).
+//! of `feature.rs` it shares with the protrusions, the `extent` module (the check after a
+//! through-all or through-next add), the `volume` module (the body read before and after) and
+//! `backend/com/features.rs` (the feature list re-read), and the arguments of `live/cutouts.rs`
+//! (`CutExtrudeArgs`).
 //!
-//! `ExtrudedCutouts.AddFinite` and `ExtrudedCutouts.AddThroughAll` are chosen by `distance`
-//! and `through_all`; both take the plane side of `side`. The made feature is not kept: the
-//! tool reads the last entry of the ordered feature list, which is that feature, so the five
-//! members the list's reader reads are used on `ExtrudedCutout`.
+//! `ExtrudedCutouts.AddFinite`, `ExtrudedCutouts.AddThroughAll` and
+//! `ExtrudedCutouts.AddThroughNext` are chosen by `distance`, `through_all` and `through_next`;
+//! all take the plane side of `side`. The made feature is not kept: the tool reads the last
+//! entry of the ordered feature list, which is that feature, so the five members the list's
+//! reader reads are used on `ExtrudedCutout`. After a through-all or through-next add the tool
+//! also reads `Status` and `ExtentType` from the feature the add answered, and calls `Delete`
+//! on one that failed.
 //!
 //! Not applicable: the adds that take several bodies, and on the made feature what any feature
 //! offers (topology, display, the feature tree, editing) and `Depth`, which `distance` gives
 //! to the add call.
 //!
-//! Left unlisted, so they count as missing: the other extents (from and to, through next, to a
-//! key point, a second direction), offsets from a face, draft and crown treatments, several
-//! profiles at once, the profile side (the tool always cuts the inside of the profile) and the
-//! extent side and type of the made feature.
+//! Left unlisted, so they count as missing: the other extents (from and to, to a key point, a
+//! second direction), offsets from a face, draft and crown treatments, several profiles at
+//! once, the profile side (the tool always cuts the inside of the profile) and the extent side
+//! of the made feature.
 //!
 //! Types left out though the code touches them, since every feature tool shares them and
 //! `se_hole` leaves them out too: the part document (`Models`, `DesignEdgebarFeatures`),
@@ -40,6 +44,7 @@ const EXTRUDED_CUTOUTS: TypeManifest = TypeManifest {
     members: &[
         ("AddFinite", Offered("distance")),
         ("AddThroughAll", Offered("through_all")),
+        ("AddThroughNext", Offered("through_next")),
         ("AddFiniteMultiBody", NotApplicable(MULTI_BODY)),
         ("AddFromToMultiBody", NotApplicable(MULTI_BODY)),
         ("AddThroughAllMultiBody", NotApplicable(MULTI_BODY)),
@@ -63,6 +68,8 @@ const EXTRUDED_CUTOUT: TypeManifest = TypeManifest {
         ("Status", Used),
         ("Suppress", Used),
         ("ModelingModeType", Used),
+        ("ExtentType", Used),
+        ("Delete", Used),
         ("Depth", NotApplicable(DEPTH_GIVEN)),
         ("GetStatusEx", NotApplicable(FEATURE_QUERY)),
         ("Edges", NotApplicable(TOPOLOGY)),
@@ -81,7 +88,6 @@ const EXTRUDED_CUTOUT: TypeManifest = TypeManifest {
         ("GetStyle", NotApplicable(DISPLAY)),
         ("Reorder", NotApplicable(TREE_EDIT)),
         ("RollToFeature", NotApplicable(TREE_EDIT)),
-        ("Delete", NotApplicable(EDITING)),
         ("Profile", NotApplicable(EDITING)),
         ("GetProfiles", NotApplicable(EDITING)),
         ("SetProfiles", NotApplicable(EDITING)),

@@ -11,21 +11,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::modeling::{
-    CUBIC_INCHES_PER_M3, RevolveArgs, SideArg, UnitsArg, document_id, dry_run_text, feature_text,
-    sketch_id,
+    CUBIC_INCHES_PER_M3, ExtentArgs, NEEDS_MATERIAL_AHEAD, RevolveArgs, SideArg, UnitsArg,
+    chosen_extent, document_id, dry_run_text, feature_text, sketch_id,
 };
 use crate::backend::FeatureStatus;
 use crate::backend::modeling::{
     CutCheck, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Registered, Side, angle,
-    length,
 };
-
-/// Refusals of `se_cut_extrude`'s extent.
-const BOTH_EXTENTS: &str = "Give `distance` or `through_all: true`, not both.";
-/// See [`BOTH_EXTENTS`].
-const NO_EXTENT: &str = "Give the cut depth as `distance` with `units`, or `through_all: true`.";
-/// See [`BOTH_EXTENTS`].
-const NO_UNITS: &str = "`units` is needed with `distance`: \"in\" or \"mm\".";
 
 /// Input of `se_cut_extrude`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -36,12 +28,15 @@ pub struct CutExtrudeArgs {
     /// The sketch id se_sketch returned, e.g. "sketch-1".
     #[schemars(length(max = 32))]
     pub sketch: String,
-    /// The cut depth, above zero; give this or `through_all`.
+    /// The cut depth, above zero; give this, `through_all` or `through_next`.
     pub distance: Option<f64>,
     /// The unit of `distance`: "in" or "mm".
     pub units: Option<UnitsArg>,
     /// true: cut through the whole body, to the "left" or "right" side only.
     pub through_all: Option<bool>,
+    /// true: cut to the next face of the body ahead of the profile (the first place the cut
+    /// leaves the material), to the "left" or "right" side only.
+    pub through_next: Option<bool>,
     /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side).
     pub side: Option<SideArg>,
     /// Check only; send nothing.
@@ -51,7 +46,8 @@ pub struct CutExtrudeArgs {
 /// Input of `se_cut_revolve`: as `se_revolve`'s.
 pub type CutRevolveArgs = RevolveArgs;
 
-/// `se_cut_extrude`'s checks: exactly one of `distance` (with `units`) and `through_all`.
+/// `se_cut_extrude`'s checks: exactly one of `distance` (with `units`), `through_all` and
+/// `through_next`, the last two to one side only.
 ///
 /// # Errors
 ///
@@ -62,17 +58,10 @@ pub fn prepare_cut_extrude(
 ) -> Result<CutExtrudeSpec, String> {
     let document = document_id(&args.document, registered)?;
     let (sketch, _) = sketch_id(&args.sketch, document, registered)?;
-    let extent = match (args.distance, args.through_all == Some(true)) {
-        (Some(_), true) => return Err(BOTH_EXTENTS.to_owned()),
-        (None, false) => return Err(NO_EXTENT.to_owned()),
-        (Some(distance), false) => {
-            let Some(units) = args.units else {
-                return Err(NO_UNITS.to_owned());
-            };
-            CutExtent::Finite(length(distance, units.units(), "distance")?)
-        }
-        (None, true) => CutExtent::ThroughAll,
-    };
+    let (distance, units) = (args.distance, args.units);
+    let (through_all, through_next) = (args.through_all, args.through_next);
+    let asked = ExtentArgs { distance, units, through_all, through_next };
+    let extent = chosen_extent(&asked, "cut depth")?;
     let side = args.side.map_or(Side::Right, SideArg::side);
     CutExtrudeSpec::new(document, sketch, extent, side)
 }
@@ -102,12 +91,15 @@ pub fn prepare_cut_revolve(
 /// The text of an extruded cut's dry run.
 #[must_use]
 pub fn cut_extrude_dry_run(spec: &CutExtrudeSpec) -> String {
-    let extent = match spec.extent {
-        CutExtent::Finite(depth) => format!("{depth} m deep"),
-        CutExtent::ThroughAll => "through all".to_owned(),
+    let (extent, note) = match spec.extent {
+        CutExtent::Finite(depth) => (format!("{depth} m deep"), String::new()),
+        CutExtent::ThroughAll | CutExtent::ThroughNext => {
+            let words = spec.extent.words().unwrap_or_default();
+            (words.to_owned(), format!(" {NEEDS_MATERIAL_AHEAD}"))
+        }
     };
     dry_run_text(&format!(
-        "{} would cut {extent} to the {} side in {}.",
+        "{} would cut {extent} to the {} side in {}.{note}",
         spec.sketch,
         spec.side.label(),
         spec.document
