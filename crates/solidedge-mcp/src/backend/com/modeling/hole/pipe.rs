@@ -12,8 +12,12 @@
 //!   whatever `SubType` says. An answer that is none of the three, or none at all, leaves the
 //!   family unknown and the hole is made as a standard one;
 //! - `SubType` (put, for a pipe size only): `Straight Pipe Thread` or `Tapered Pipe Thread`.
-//!   It is only a label: put after the size it changes nothing else, and without it a pipe
-//!   size keeps the label `Standard Thread` that was put before the size;
+//!   Without it a pipe size keeps the label `Standard Thread` that was put before the size.
+//!   Putting it after the size is not harmless: the cosmetic hole stays the same, but a
+//!   straight pipe thread is then no longer modelled, and `Standard Thread` put after a pipe
+//!   size resets the size's data. So `ThreadDataByDescription` is put once more right after
+//!   the label, which restores the size (`1/8-27 NPSM` through 20 mm is then modelled and
+//!   removes about 1488 mm^3; the cosmetic volumes are unchanged);
 //! - for a pipe size only, read: `InternalThreadDescription` (text), `ThreadExternalDiameter`,
 //!   `OutsideEffectiveThreadLength`, `InsideEffectiveThreadLength`, `ThreadHeight` and
 //!   `ThreadOffset` (metres), `ThreadLocation` (a long, read-only; 4 is an internal thread)
@@ -37,8 +41,11 @@ use crate::backend::modeling::hole::thread::MAX_THREAD_TEXT;
 use crate::backend::modeling::hole::{PipeRead, Thread, ThreadFamily, ThreadRead};
 use crate::live::safe_text;
 
+/// The member the thread size is put through; put again after a pipe label.
+const SIZE_MEMBER: &str = "ThreadDataByDescription";
+
 /// Read the family of the size on the hole data `data` into `read`; for a pipe size, put its
-/// label and read its table data too. A modelled thread asked on a tapered pipe size is
+/// label, the size again and read its table data too. A modelled thread asked on a tapered pipe size is
 /// refused, with nothing put.
 pub(super) fn classify<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -56,6 +63,8 @@ pub(super) fn classify<A: Automation>(
     }
     let label = [Value::Str(label.to_owned())];
     reader.act(Act::Put, t, "SubType", &label, "HoleData.SubType (put)")?;
+    let size = [Value::Str(thread.size.clone())];
+    reader.act(Act::Put, t, SIZE_MEMBER, &size, "HoleData.ThreadDataByDescription (put again)")?;
     read.pipe = Some(read_pipe(reader, data)?);
     Ok(())
 }

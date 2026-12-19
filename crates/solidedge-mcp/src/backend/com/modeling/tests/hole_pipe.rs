@@ -130,7 +130,15 @@ fn the_family_is_read_after_the_size_and_only_a_pipe_size_gets_a_label_and_table
         assert!(minor < read && read < profile, "{setting:?}: {:?}", fake.log());
         let expected: Vec<&str> = [STANDARD_LABEL].into_iter().chain(label).collect();
         assert_eq!(labels(&fake), expected, "{setting:?}: {:?}", fake.log());
+        // The label resets part of the size, so the size is put again right after it.
+        let sizes = format!("put data.ThreadDataByDescription={NPT}");
+        assert_eq!(count(&fake, &sizes), 1 + usize::from(label.is_some()), "{setting:?}");
         let mut last = label.map_or(read, |label| once(&fake, label));
+        if label.is_some() {
+            let again = fake.log().iter().rposition(|line| *line == sizes).unwrap();
+            assert_eq!(again, last + 1, "{setting:?}: {:?}", fake.log());
+            last = again;
+        }
         assert!(read <= last, "{setting:?}: {:?}", fake.log());
         for member in TABLE {
             let line = format!("get data.{member}");

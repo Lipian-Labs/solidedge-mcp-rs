@@ -17,7 +17,9 @@
 //! out after 30 s; on any error the test stops at once without retrying (the part may then
 //! stay open; close it without saving). When Solid Edge is not running it says so and passes.
 
-use solidedge_mcp::backend::{CutDiameter, HoleOptions, PipeRead, Thread, ThreadDepth, ThreadFamily};
+use solidedge_mcp::backend::{
+    CutDiameter, HoleOptions, PipeRead, Thread, ThreadDepth, ThreadFamily,
+};
 
 use super::options::{M3_PER_MM3, check_modelled, close_discarding, new_block, none};
 use super::*;

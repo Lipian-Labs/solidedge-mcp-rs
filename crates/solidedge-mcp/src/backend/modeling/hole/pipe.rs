@@ -4,8 +4,8 @@
 //! Measured on Solid Edge 2026 with the hole database "ANSI Inch". A hole database has three
 //! thread families: standard, straight pipe (e.g. `1/8-27 NPSM`) and tapered pipe (e.g.
 //! `1/8-27 NPT`). The family comes from the size: once the size is put, `ThreadSetting` reads
-//! 164, 165 or 166, whatever `SubType` says. `SubType` is only a label, so a pipe size gets its
-//! family's label after the size.
+//! 164, 165 or 166, whatever `SubType` says. A pipe size gets its family's label after the size, and
+//! then the size once more, because the label put alone undoes part of the size.
 //!
 //! A cosmetic pipe hole is a cylinder at the diameter it is cut at, as a standard one, also for
 //! a tapered pipe size (`1/8-27 NPT` through 20 mm removed 1288.695 mm^3, a cylinder of its
