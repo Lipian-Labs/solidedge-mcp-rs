@@ -2,7 +2,7 @@
 //! `se_variable_set`'s arguments, checks and text (offered only in `full` mode), and the
 //! `dimension_names` `se_sketch` takes. Everything here runs without Solid Edge: the server
 //! calls [`prepare_variable_set`] first (a dry run stops after it) and renders the backend's
-//! answer with [`set_text`].
+//! answer with [`set_text`]. The exposure and the comment are in `marks`.
 
 use std::fmt::Write as _;
 
@@ -20,6 +20,8 @@ use crate::backend::variable_set::{
     unplanned,
 };
 use crate::backend::variables::units_label;
+
+mod marks;
 
 /// Metres per inch.
 const INCH_M: f64 = 0.0254;
@@ -65,7 +67,8 @@ pub struct VariableSetArgs {
     #[schemars(length(max = 64))]
     pub name: String,
     /// A formula, e.g. "Width/2", "2 in" or "IF(Width > 2 in, 1 in, 0.5 in)", using names of
-    /// this document only. Give this or `value`.
+    /// this document only. Give this or `value`; neither is needed when only `expose`,
+    /// `expose_name` or `comment` of an existing entry is set.
     #[schemars(length(max = 256))]
     pub formula: Option<String>,
     /// A value in `units`. Give this or `formula`; an entry that has a formula takes no value.
@@ -74,6 +77,16 @@ pub struct VariableSetArgs {
     /// variable is: give "deg" for an angle and "none" for a count or a switch; without it a new
     /// variable is a distance.
     pub units: Option<ValueUnitsArg>,
+    /// true exposes the entry as a custom property of the file, under the exposed name it has
+    /// or else its own name; false stops exposing it and keeps the exposed name.
+    pub expose: Option<bool>,
+    /// The name to expose the entry under, e.g. "Tube OD" (at most 64 characters); it exposes
+    /// the entry too. A name another exposed entry has is refused before anything is sent.
+    #[schemars(length(max = 64))]
+    pub expose_name: Option<String>,
+    /// The entry's comment (at most 256 characters, one line); "" clears it.
+    #[schemars(length(max = 256))]
+    pub comment: Option<String>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
 }
@@ -130,8 +143,9 @@ pub fn dimension_names(args: Option<&[DimensionNameArg]>) -> Result<Vec<Dimensio
     Ok(out)
 }
 
-/// `se_variable_set`'s checks: the id, exactly one of formula or value, the name, the formula
-/// or the value with its unit.
+/// `se_variable_set`'s checks: the id, the exposure and comment, exactly one of formula or
+/// value (or neither when an exposure or a comment is given), the name, the formula or the
+/// value with its unit.
 ///
 /// # Errors
 ///
@@ -141,6 +155,7 @@ pub fn prepare_variable_set(
     registered: &Registered,
 ) -> Result<VariableSetSpec, String> {
     let document = document_id_for(&args.document, registered, Needs::Model)?;
+    let marks = marks::marks_of(args)?;
     let change = match (args.formula.as_deref(), args.value, args.units) {
         (Some(f), None, _) => Change::Formula(f.to_owned()),
         (None, Some(value), Some(units)) => Change::Value { value, units: units.units() },
@@ -148,11 +163,19 @@ pub fn prepare_variable_set(
         (None, Some(_), None) => {
             return Err("`value` needs `units`: \"in\", \"mm\", \"deg\" or \"none\".".to_owned());
         }
+        (None, None, None) if !marks.is_empty() => Change::Keep,
+        (None, None, Some(_)) if !marks.is_empty() => {
+            return Err("`units` goes with `formula` or `value`; leave it out to set only the \
+                        exposure or the comment."
+                .to_owned());
+        }
         (None, None, _) => {
-            return Err("Give `formula` (like \"Width/2\") or `value` with `units`.".to_owned());
+            return Err("Give `formula` (like \"Width/2\") or `value` with `units`; or, for a \
+                        variable that exists, `expose`, `expose_name` or `comment`."
+                .to_owned());
         }
     };
-    let spec = VariableSetSpec::new(document, &args.name, change)?;
+    let spec = VariableSetSpec::new(document, &args.name, change)?.with_marks(marks);
     Ok(spec.with_units(args.units.map(ValueUnitsArg::units)))
 }
 
@@ -161,22 +184,28 @@ fn change_words(change: &Change) -> String {
     match change {
         Change::Formula(f) => format!("the formula \"{}\"", safe_text(f.trim(), SHOWN_FORMULA)),
         Change::Value { value, units } => format!("the value {}", units.text(*value)),
+        Change::Keep => "no new value or formula".to_owned(),
     }
 }
 
 /// The dry-run summary of a change.
 #[must_use]
 pub fn set_summary(spec: &VariableSetSpec) -> String {
+    if matches!(spec.change, Change::Keep) {
+        return marks::kept_summary(spec);
+    }
     format!(
         "{} in {} would get {}: added when the name is new, otherwise edited after a check for \
-         loops between formulas.",
+         loops between formulas.{}",
         spec.name,
         spec.document,
-        change_words(&spec.change)
+        change_words(&spec.change),
+        marks::summary(&spec.marks)
     )
 }
 
-/// `se_variable_set`'s text: an error when the change was refused or a feature failed.
+/// `se_variable_set`'s text: an error when the change was refused, a feature failed, or the
+/// exposure or comment did not come out as asked.
 ///
 /// # Errors
 ///
@@ -186,8 +215,15 @@ pub fn set_text(spec: &VariableSetSpec, done: &VariableSetDone) -> Result<String
         Err(refusal) => refusal_text(spec, done, refusal),
         Ok(result) => result_text(spec, done, result),
     };
-    out.push_str(&scan_note(&done.scan));
-    let fine = matches!(&done.outcome, Ok(r) if r.failed.is_empty());
+    if !matches!(spec.change, Change::Keep) {
+        out.push_str(&scan_note(&done.scan));
+    }
+    let fine = match &done.outcome {
+        Ok(result) => {
+            marks::append(&mut out, (spec, &done.name), result) && result.failed.is_empty()
+        }
+        Err(_) => false,
+    };
     if fine { Ok(out) } else { Err(out) }
 }
 
@@ -244,10 +280,15 @@ fn refusal_text(
                 "It keeps the old formula."
             }
         ),
+        VariableRefusal::NotThere => marks::not_there_text(spec, name),
+        VariableRefusal::Exposure(block) => marks::blocked_text(block, name),
     }
 }
 
 fn result_text(spec: &VariableSetSpec, done: &VariableSetDone, result: &SetResult) -> String {
+    if matches!(spec.change, Change::Keep) {
+        return marks::kept_text(spec, done, result);
+    }
     let action = if done.action == SetAction::Added { "Added" } else { "Edited" };
     let mut out = format!(
         "{action} {} in {} with {}.\n",

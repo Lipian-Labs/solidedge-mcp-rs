@@ -11,7 +11,8 @@
 //! `Edit(name, formula)` (methods). An entry: `Formula`, `Value`, `UnitsType` (gets).
 //! Afterwards `Models` -> `Count`, `Item(1)` and the body's volume (see `volume`), and
 //! `DesignEdgebarFeatures` -> `Count`, `Item` -> `Status`, `Name` (gets and methods as
-//! `se_features` reads them), and the window is framed.
+//! `se_features` reads them), and the window is framed. The exposure and the comment of an
+//! entry are set in `marks`, after the change or alone.
 //!
 //! Measured on Solid Edge 2026: `Add("Width", "2 in")` gives the value 0.0508 m and an empty
 //! formula; Solid Edge reformats a formula's text (`Width/2` reads back `Width /2`); a refused
@@ -35,6 +36,8 @@ use crate::backend::variable_set::{
     Change, EntryState, MAX_DEPENDENTS, MAX_FEATURES_CHECKED, MAX_SCAN, Scan, SetAction, SetResult,
     VariableRefusal, VariableSetDone, VariableSetSpec,
 };
+
+mod marks;
 
 /// Where a change goes.
 struct Place<'a> {
@@ -72,14 +75,21 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
     Ok(VariableSetDone { name, action, scan, outcome })
 }
 
-/// Check, send, and re-read.
+/// Check (the exposure asked for too, before anything is sent), send, and re-read; then set
+/// the exposure and comment asked for.
 fn change<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
     spec: &VariableSetSpec,
 ) -> Result<Result<SetResult, VariableRefusal>, BackendError> {
+    if matches!(spec.change, Change::Keep) {
+        return marks::keep(reader, at, spec);
+    }
     if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
+    }
+    if let Some(block) = marks::preflight(reader, at, &spec.marks)? {
+        return Ok(Err(VariableRefusal::Exposure(block)));
     }
     let before = body_volume(reader, at.doc)?;
     let (member, what) = match at.entry {
@@ -100,6 +110,7 @@ fn change<A: Automation>(
     let mut result = after(reader, at)?;
     result.volume_before = before.volume;
     result.volume_accuracy = result.volume_accuracy.with(before.accuracy);
+    result.marks = marks::set(reader, at, &spec.marks)?;
     Ok(Ok(result))
 }
 

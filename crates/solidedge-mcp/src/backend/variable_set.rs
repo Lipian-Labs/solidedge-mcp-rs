@@ -10,7 +10,8 @@
 //! measured with; a value for an entry that has a formula is refused, because Solid Edge
 //! accepts it and changes nothing. Before a formula is sent, the table's names and formulas are
 //! read (at most [`MAX_SCAN`] entries) and a loop is refused with its path
-//! ([`formula::find_loop`]).
+//! ([`formula::find_loop`]). The exposure and the comment of an existing entry are in
+//! [`marks`]; a request may set only those ([`Change::Keep`]).
 //!
 //! # Naming dimensions
 //!
@@ -24,6 +25,10 @@ use super::formula::{self, FormulaRefusal};
 use super::modeling::{
     DocId, Element, MAX_COORDINATE_M, MAX_ELEMENTS, SketchSpec, Units, VolumeAccuracy,
 };
+
+pub mod marks;
+
+pub use marks::{ExposeBlock, Marks, MarksDone, MarksState};
 
 /// The most entries of the variable table read for the loop check.
 pub const MAX_SCAN: usize = 1000;
@@ -119,15 +124,19 @@ pub enum Change {
         /// Its unit.
         units: ValueUnits,
     },
+    /// Neither: the value and formula stay, and only the [`Marks`] are set.
+    Keep,
 }
 
 impl Change {
-    /// The text sent to `Variables.Add` or `Variables.Edit`.
+    /// The text sent to `Variables.Add` or `Variables.Edit`; empty for [`Change::Keep`], which
+    /// sends none.
     #[must_use]
     pub fn text(&self) -> String {
         match self {
             Self::Formula(f) => f.trim().to_owned(),
             Self::Value { value, units } => units.text(*value),
+            Self::Keep => String::new(),
         }
     }
 }
@@ -143,6 +152,8 @@ pub struct VariableSetSpec {
     pub change: Change,
     /// What the variable is, when said: a value's unit, or the one given with a formula.
     pub units: Option<ValueUnits>,
+    /// The exposure and comment to set after the change; empty when none is asked.
+    pub marks: Marks,
 }
 
 impl VariableSetSpec {
@@ -165,12 +176,20 @@ impl VariableSetSpec {
                 }
             }
             Change::Value { value, units } => check_value(*value, *units)?,
+            Change::Keep => {}
         }
         let units = match &change {
-            Change::Formula(_) => None,
+            Change::Formula(_) | Change::Keep => None,
             Change::Value { units, .. } => Some(*units),
         };
-        Ok(Self { document, name: name.to_owned(), change, units })
+        Ok(Self { document, name: name.to_owned(), change, units, marks: Marks::default() })
+    }
+
+    /// The same request, also setting the exposure and comment of `marks`.
+    #[must_use]
+    pub fn with_marks(mut self, marks: Marks) -> Self {
+        self.marks = marks;
+        self
     }
 
     /// The same request, its formula giving a variable in `units`.
@@ -253,6 +272,11 @@ pub enum VariableRefusal {
     Units(i64),
     /// Solid Edge refused; it keeps the old formula.
     SolidEdge(FormulaRefusal),
+    /// The table has no entry of the name, and no formula or value was given to add one
+    /// ([`Change::Keep`]).
+    NotThere,
+    /// The entry cannot be exposed as asked (found by this server; nothing was sent).
+    Exposure(ExposeBlock),
 }
 
 /// What followed a change.
@@ -274,6 +298,8 @@ pub struct SetResult {
     pub failed: Vec<String>,
     /// Whether the feature list was read.
     pub features_read: bool,
+    /// How setting the exposure and comment went; `None` when none was asked.
+    pub marks: Option<MarksDone>,
 }
 
 /// What `se_variable_set` did.

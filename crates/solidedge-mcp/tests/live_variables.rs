@@ -79,6 +79,7 @@ mod support {
             volume_accuracy: VolumeAccuracy::Accurate,
             failed: Vec::new(),
             features_read: true,
+            marks: None,
         }
     }
 
@@ -330,6 +331,10 @@ mod support {
 }
 
 use support::*;
+
+#[cfg(test)]
+#[path = "live_variables/marks.rs"]
+mod marks;
 
 #[tokio::test]
 async fn the_tool_is_listed_only_in_full_mode_and_is_idempotent() {

@@ -44,6 +44,19 @@ pub(super) fn entry_name<A: Automation>(
     }
 }
 
+/// Whether an entry is exposed as a custom property (`Expose`, a number or a boolean); `None`
+/// when not answered.
+pub(super) fn exposed<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    target: Target,
+) -> Result<Option<bool>, BackendError> {
+    Ok(match reader.value(target, "Expose", &[], "Variable.Expose")? {
+        Some(Value::Int(n)) => Some(n != 0),
+        Some(Value::Bool(b)) => Some(b),
+        _ => None,
+    })
+}
+
 /// One entry; `name` when it was read already.
 fn entry<A: Automation>(
     reader: &mut Reader<'_, A>,
@@ -60,11 +73,7 @@ fn entry<A: Automation>(
     let value = field(reader, target, "Value", "Variable.Value")?;
     let units = reader.integer(target, "UnitsType", "Variable.UnitsType")?;
     let formula = text(reader, target, "Formula", "Variable.Formula")?;
-    let exposed = match reader.value(target, "Expose", &[], "Variable.Expose")? {
-        Some(Value::Int(n)) => Some(n != 0),
-        Some(Value::Bool(b)) => Some(b),
-        _ => None,
-    };
+    let exposed = exposed(reader, target)?;
     let expose_name = if exposed == Some(true) {
         text(reader, target, "ExposeName", "Variable.ExposeName")?
     } else {

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The manifest of `se_variable_set`, from `backend/com/modeling/variable.rs` and the two
-//! helpers of `backend/com/variables.rs` it calls (the query's arguments and an entry's name),
-//! and the arguments of `live/variable_set.rs` (`VariableSetArgs`).
+//! The manifest of `se_variable_set`, from `backend/com/modeling/variable.rs`, its part
+//! `variable/marks.rs` (exposure and comment) and the helpers of `backend/com/variables.rs`
+//! they call (the query's arguments, an entry's name and whether it is exposed), and the
+//! arguments of `live/variable_set.rs` (`VariableSetArgs`).
 //!
 //! # The types, as the index has them
 //!
@@ -18,23 +19,29 @@
 //!
 //! # The marks
 //!
-//! The tool puts nothing on an entry. A new name goes through `Variables.Add(name, formula,
-//! units type)`, so `Add` is offered by `name`; an existing one through `Variables.Edit(name,
-//! formula)`, offered by `formula` (a `value` is sent as formula text too, such as `2 in`). On
-//! the entry, `Formula` and `Value` are what `formula` and `value` set and are read back, so
-//! they are offered, as `se_hole` offers a size through the member that holds it. `UnitsType`
-//! of a new variable is what `units` gives to `Add`, so it is offered on `variable`; a
-//! dimension is never added here, so on `Dimension` it is only read (to refuse units that do
-//! not suit). `DisplayName` and `Name` are read for every entry's name.
+//! A value or a formula is never put on an entry. A new name goes through `Variables.Add(name,
+//! formula, units type)`, so `Add` is offered by `name`; an existing one through
+//! `Variables.Edit(name, formula)`, offered by `formula` (a `value` is sent as formula text too,
+//! such as `2 in`). On the entry, `Formula` and `Value` are what `formula` and `value` set and are
+//! read back, so they are offered, as `se_hole` offers a size through the member that holds it.
+//! `UnitsType` of a new variable is what `units` gives to `Add`, so it is offered on `variable`; a
+//! dimension is never added here, so on `Dimension` it is only read (to refuse units that do not
+//! suit). `DisplayName` and `Name` are read for every entry's name.
+//!
+//! What is put on an entry, a variable or a dimension alike: `Expose` by `expose`,
+//! `ExposeName` by `expose_name`, and `SetComment` is called by `comment`, so the three are
+//! offered. `GetComment` reads the comment back and is used. `Expose` and `ExposeName` are
+//! also read on the other entries before an exposed name is put, since Solid Edge raises a
+//! message box for a name that is in use.
 //!
 //! Not applicable: what every object and collection has, the member that tells the kinds of
 //! entry apart, and `IsSuppressVariable`.
 //!
 //! Left unlisted, so they count as missing: on `Variables`, the clipboard members (a link to
 //! another document is pasted), renaming (`PutName`) and the look-ups by object or name; on
-//! the list, `Add` and `Remove`; on `variable`, renaming (`VariableTableName`), exposure,
-//! limits, ranges and discrete values, comments, links to other documents, deleting, the read
-//! only flag, and the other ways to read and set a value.
+//! the list, `Add` and `Remove`; on `variable`, renaming (`VariableTableName`), limits,
+//! ranges and discrete values, links to other documents, deleting, the read only flag, and
+//! the other ways to read and set a value.
 //!
 //! Types left out though the code touches them: the document (`Variables`, `Models`,
 //! `DesignEdgebarFeatures`), and what the re-read after a change reads, as for the feature
@@ -83,6 +90,10 @@ const VARIABLE: TypeManifest = TypeManifest {
         ("Formula", Offered("formula")),
         ("Value", Offered("value")),
         ("UnitsType", Offered("units")),
+        ("Expose", Offered("expose")),
+        ("ExposeName", Offered("expose_name")),
+        ("SetComment", Offered("comment")),
+        ("GetComment", Used),
         ("DisplayName", Used),
         ("Name", Used),
         ("Type", NotApplicable(ENTRY_KIND)),

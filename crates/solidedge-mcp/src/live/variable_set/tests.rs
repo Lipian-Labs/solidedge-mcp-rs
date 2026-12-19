@@ -22,6 +22,9 @@ fn args(
         formula: formula.map(str::to_owned),
         value,
         units,
+        expose: None,
+        expose_name: None,
+        comment: None,
         dry_run: None,
     }
 }

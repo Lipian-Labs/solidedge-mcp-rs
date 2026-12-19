@@ -13,17 +13,23 @@
 //! unsaved part open; close it without saving. Each COM call times out after 30 s; on any error
 //! the test stops at once without retrying. When Solid Edge is not running it says so and
 //! passes.
+//!
+//! The exposure test makes its own part with two variables, exposes one under a name with a
+//! comment, checks that the other is refused the same exposed name before anything is sent
+//! (so no message box is left), stops exposing, clears the comment, and closes its part
+//! without saving.
 
 use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::formula::FormulaRefusal;
 use solidedge_mcp::backend::variable_set::{
-    Change, DimensionName, NameKind, SetAction, SetResult, ValueUnits, VariableRefusal,
+    Change, DimensionName, ExposeBlock, Marks, MarksDone, MarksState, NameKind, SetAction,
+    SetResult, ValueUnits, VariableRefusal,
 };
 use solidedge_mcp::backend::{
-    Backend, BackendError, ComBackend, DocId, Element, ErrorKind, ExtrudeSpec, Point, Side,
-    SketchSpec, Units, VariableSetDone, VariableSetSpec,
+    Backend, BackendError, CloseSpec, ComBackend, DialogInfo, DocId, Element, ErrorKind,
+    ExtrudeSpec, Point, Side, SketchSpec, Units, VariableSetDone, VariableSetSpec,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -87,6 +93,37 @@ mod support {
         let result = done.outcome.unwrap_or_else(|r| panic!("{label}: refused {r:?}"));
         assert!(result.failed.is_empty(), "{label}: failed {:?}", result.failed);
         result
+    }
+
+    /// Ask for only the exposure and comment of `name` in `doc`.
+    pub(crate) fn mark_outcome(
+        backend: &ComBackend,
+        doc: DocId,
+        (name, marks): (&str, Marks),
+    ) -> Result<SetResult, VariableRefusal> {
+        let spec = VariableSetSpec::new(doc, name, Change::Keep).unwrap().with_marks(marks);
+        let done = timed(&format!("mark {name}"), || backend.variable_set(&spec));
+        println!("  outcome {:?}", done.outcome);
+        done.outcome
+    }
+
+    /// Set only the exposure and comment of `name` in `doc`, and how that went.
+    pub(crate) fn mark(
+        backend: &ComBackend,
+        doc: DocId,
+        (name, marks): (&str, Marks),
+    ) -> MarksDone {
+        let outcome = mark_outcome(backend, doc, (name, marks));
+        let result = outcome.unwrap_or_else(|r| panic!("mark {name}: refused {r:?}"));
+        result.marks.unwrap_or_else(|| panic!("mark {name}: nothing reported"))
+    }
+
+    /// What was read back after a put that Solid Edge did not refuse.
+    pub(crate) fn read_back(label: &str, done: MarksDone) -> MarksState {
+        match done {
+            MarksDone::Put { after, refused, .. } if refused.is_empty() => after,
+            other => panic!("{label}: {other:?}"),
+        }
     }
 
     pub(crate) fn assert_volume(label: &str, cubic_metres: Option<f64>, expected_in3: f64) {
@@ -194,4 +231,48 @@ fn angles_and_counts_are_not_taken_for_distances() {
         println!("  {name} = {read} (expected {expected})");
         assert!((read - expected).abs() < 1e-9, "{name} is {read}");
     }
+}
+
+#[test]
+#[ignore = "needs a running Solid Edge; creates one new part and closes it without saving"]
+fn a_variable_is_exposed_and_commented_and_a_name_in_use_is_refused() {
+    let backend = ComBackend::solid_edge(TIMEOUT);
+    let part = match backend.part_new() {
+        Ok(part) => part,
+        Err(e) if e.kind() == ErrorKind::NotRunning => {
+            println!("part_new: Solid Edge not running; nothing is created");
+            return;
+        }
+        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    };
+    let doc = part.id;
+    for name in ["Width", "Height"] {
+        changed(name, set(&backend, doc, name, inches(2.0)));
+    }
+    let state = |exposed: bool, name: &str, comment: &str| MarksState {
+        exposed: Some(exposed),
+        expose_name: Some(name.to_owned()),
+        comment: Some(comment.to_owned()),
+    };
+
+    let asked = Marks::new(None, Some("Tube OD"), Some("Outer size")).unwrap();
+    let exposed = read_back("expose Width", mark(&backend, doc, ("Width", asked)));
+    assert_eq!(exposed, state(true, "Tube OD", "Outer size"));
+
+    // The same exposed name for Height is refused by the tool, so Solid Edge never sees it.
+    let same = Marks::new(None, Some(" tube od "), None).unwrap();
+    let refused = mark_outcome(&backend, doc, ("Height", same));
+    let taken = ExposeBlock::Taken { name: "tube od".to_owned(), by: "Width".to_owned() };
+    assert_eq!(refused, Err(VariableRefusal::Exposure(taken)));
+    let dialog = backend.dialog();
+    assert!(matches!(dialog, DialogInfo::None), "a dialog is open: {dialog:?}");
+
+    let undo = Marks::new(Some(false), None, Some("")).unwrap();
+    let hidden = read_back("un-expose Width", mark(&backend, doc, ("Width", undo)));
+    assert_eq!(hidden, state(false, "Tube OD", ""));
+
+    let discard = CloseSpec { document: doc, discard: true };
+    let closed = timed("close (discard)", || backend.document_close(&discard));
+    let closed = closed.unwrap_or_else(|refusal| panic!("close was refused: {refusal}"));
+    assert!(closed.count_dropped(), "{closed:?}");
 }
