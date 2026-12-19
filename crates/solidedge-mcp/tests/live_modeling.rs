@@ -4,7 +4,8 @@
 //! registry of documents and sketches and records every changing call, so no Solid Edge is
 //! needed. Checks: the tools exist only in `full` mode, dry runs and refused arguments send
 //! nothing, units arrive in metres and radians, the sketch and feature texts, and the picture.
-//! Every name is invented; expected text is written by hand.
+//! Every name is invented; expected text is written by hand. `se_plane` and sketches on its
+//! planes are in `live_modeling/planes.rs`.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -45,9 +46,13 @@ use support::*;
 #[path = "live_modeling/extents.rs"]
 mod extents;
 
+#[cfg(test)]
+#[path = "live_modeling/planes.rs"]
+mod planes;
+
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
-    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 42)] {
+    for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 43)] {
         let client = connect("list", mode, seeded()).await;
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools.len(), count, "{mode:?}");

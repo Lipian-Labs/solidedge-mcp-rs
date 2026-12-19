@@ -93,3 +93,11 @@ For each modeling tool, the API types it drives and how many of their members th
 | `Features` | 11 | 2 | 0 | 9 | 0 |
 | `SuppressVariable` | 23 | 3 | 3 | 7 | 10 |
 | All types | 34 | 5 | 3 | 16 | 10 |
+
+## `se_plane`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `RefPlanes` | 19 | 2 | 1 | 4 | 12 |
+| `RefPlane` | 28 | 3 | 1 | 22 | 2 |
+| All types | 47 | 5 | 2 | 26 | 14 |

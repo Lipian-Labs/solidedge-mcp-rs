@@ -159,8 +159,9 @@ pub const MAX_SOURCE_PATH_BYTES: usize = 4096;
 /// The name of the install tool, removed from the router in `readonly` mode.
 pub const INSTALL_TOOL: &str = "se_sdk_install";
 /// The modeling tools, removed from the router unless the mode is `full`.
-pub const MODELING_TOOLS: [&str; 12] = [
+pub const MODELING_TOOLS: [&str; 13] = [
     "se_part_new",
+    "se_plane",
     "se_sketch",
     "se_extrude",
     "se_revolve",
@@ -1523,8 +1524,48 @@ impl SolidEdgeServer {
         live_result(answer)
     }
 
-    /// Draw a closed profile on a base reference plane (1, 2 or 3) of a document se_part_new
-    /// created: lines, arcs and circles in `units` ("in" or "mm"), each line or arc end
+    /// Add a reference plane to a document se_part_new created, parallel to the plane `from`
+    /// names: a base reference plane (1, 2 or 3) or the id of a plane this tool made.
+    /// `offset` in `units` ("in" or "mm") is the distance from it and is not zero: positive
+    /// puts the new plane on the right side of `from`, the side an extrusion with `side`
+    /// "right" goes to, negative on its left. `name` names the plane (at most 64 characters).
+    /// The plane is read back (name, status, whether it is global, the count of reference
+    /// planes) and gets an id (`plane-1`, ...) that se_sketch takes as its `plane`. A plane
+    /// that does not read back as a real reference plane is deleted again and is an error
+    /// result. Angled and tangent planes are not offered, and a plane cannot be deleted with
+    /// this tool. `dry_run: true` checks only. `full` mode only.
+    #[tool(annotations(
+        title = "Add an offset reference plane to a Solid Edge part",
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    pub async fn se_plane(
+        &self,
+        Parameters(args): Parameters<live::planes::PlaneArgs>,
+    ) -> CallToolResult {
+        let registered = self.backend.modeling_registry();
+        let planes = self.backend.made_planes();
+        let spec = match live::planes::prepare_plane(&args, &registered, &planes) {
+            Ok(spec) => spec,
+            Err(text) => return error_result(text),
+        };
+        if args.dry_run == Some(true) {
+            return text_result(live::planes::plane_dry_run(&spec), "");
+        }
+        let answer = self
+            .run_live(move |b| {
+                let done = b.plane(&spec)?;
+                Ok(live::planes::plane_text(&spec, &done))
+            })
+            .await;
+        live_result(answer)
+    }
+
+    /// Draw a closed profile on a plane of a document se_part_new created: `plane` is a base
+    /// reference plane (1, 2 or 3) or the id of a plane se_plane made, such as "plane-1". The
+    /// profile is lines, arcs and circles in `units` ("in" or "mm"), each line or arc end
     /// meeting exactly one other, with an optional `axis` of revolution for se_revolve and
     /// optional `equal` pairs. Relations (key points, horizontal, vertical, parallel,
     /// perpendicular, concentric, tangent) and driving dimensions are derived from the geometry
@@ -1542,7 +1583,9 @@ impl SolidEdgeServer {
         &self,
         Parameters(args): Parameters<live::modeling::SketchArgs>,
     ) -> CallToolResult {
-        let spec = match live::modeling::prepare_sketch(&args, &self.backend.modeling_registry()) {
+        let registered = self.backend.modeling_registry();
+        let planes = self.backend.made_planes();
+        let spec = match live::planes::prepare_sketch_on(&args, &registered, &planes) {
             Ok(spec) => spec,
             Err(text) => return error_result(text),
         };

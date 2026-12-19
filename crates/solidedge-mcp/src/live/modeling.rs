@@ -9,13 +9,14 @@ use std::fmt::Write as _;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use super::planes::PlaneArg;
 use super::safe_text;
 use super::selection::type_text;
-use super::variable_set::{DimensionNameArg, dimension_names, names_summary, names_text};
+use super::variable_set::{DimensionNameArg, names_summary, names_text};
 use crate::backend::constraints::{self, ConstraintReport, DIM_DRIVEN, DIM_DRIVING};
 use crate::backend::modeling::{
-    DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, MAX_ELEMENTS, Needs,
-    NewPart, Point, Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle,
+    DocId, Element, ExtrudeSpec, FeatureDone, Leftover, MAX_DOCUMENTS, Needs, NewPart, Point,
+    Registered, RevolveSpec, Side, SketchDone, SketchId, SketchSpec, Units, angle,
 };
 use crate::backend::{FeatureStatus, ModelingMode};
 
@@ -133,10 +134,10 @@ pub struct SketchArgs {
     /// The document id se_part_new returned, e.g. "doc-1".
     #[schemars(length(max = 32))]
     pub document: String,
-    /// The base reference plane, 1, 2 or 3 (RefPlanes.Item; the SDK samples call 1 the top
-    /// plane and 3 the front (xz) plane of the default template).
-    #[schemars(range(min = 1, max = 3))]
-    pub plane: u8,
+    /// The plane to draw on: a base reference plane, 1, 2 or 3 (RefPlanes.Item; the SDK
+    /// samples call 1 the top plane and 3 the front (xz) plane of the default template), or
+    /// the id of a plane se_plane made, e.g. "plane-1".
+    pub plane: PlaneArg,
     /// The unit of every coordinate and radius: "in" or "mm".
     pub units: UnitsArg,
     /// Lines, arcs and circles (at most 64) forming closed loops: every line or arc end must
@@ -294,32 +295,15 @@ pub(super) fn elements_in_metres(elements: &[ElementArg], units: Units) -> Vec<E
         .collect()
 }
 
-/// `se_sketch`'s checks: the id, the plane, and the geometry converted to metres.
+/// `se_sketch`'s checks when no plane `se_plane` made is known: the id, the base plane, and
+/// the geometry converted to metres. The server calls [`super::planes::prepare_sketch_on`],
+/// which also takes the made planes.
 ///
 /// # Errors
 ///
 /// The text of an error result.
 pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<SketchSpec, String> {
-    let doc = document_id(&args.document, registered)?;
-    if args.elements.len() > MAX_ELEMENTS {
-        return Err(format!(
-            "{} elements given; a sketch takes at most {MAX_ELEMENTS}.",
-            args.elements.len()
-        ));
-    }
-    let m = args.units.units().metres();
-    let p = |x: f64, y: f64| Point { x: x * m, y: y * m };
-    let elements = elements_in_metres(&args.elements, args.units.units());
-    let axis = args.axis.map(|a| (p(a.x1, a.y1), p(a.x2, a.y2)));
-    let equal = args.equal.as_deref().unwrap_or_default();
-    if equal.len() > MAX_ELEMENTS {
-        return Err(format!(
-            "{} `equal` pairs given; a sketch takes at most {MAX_ELEMENTS}.",
-            equal.len()
-        ));
-    }
-    let names = dimension_names(args.dimension_names.as_deref())?;
-    SketchSpec::new(doc, args.plane, elements, axis)?.with_equal(equal)?.with_names(names)
+    super::planes::prepare_sketch_on(args, registered, &[])
 }
 
 /// `se_extrude`'s checks: exactly one of `distance` (with `units`), `through_all` and
@@ -381,11 +365,11 @@ pub fn sketch_summary(spec: &SketchSpec) -> String {
     let [lines, arcs, circles] = counts;
     let plan = constraints::plan(spec);
     let mut out = format!(
-        "{} on reference plane {} would get {lines} line(s), {arcs} arc(s) and {circles} \
+        "{} on {} would get {lines} line(s), {arcs} arc(s) and {circles} \
          circle(s) in {} closed loop(s), {} relation(s) and {} driving dimension(s){}, and end \
          with validation flags {}.",
         spec.document,
-        spec.plane,
+        spec.plane_words(),
         spec.loops,
         plan.relations.len(),
         plan.dimensions.len(),
@@ -482,9 +466,9 @@ pub fn sketch_text(spec: &SketchSpec, done: &SketchDone) -> Result<String, Strin
         .map(|n| format!(" (\"{}\")", safe_text(n, 100)))
         .unwrap_or_default();
     let body = format!(
-        "reference plane {}{plane} of {}: {} element(s), {} relation(s) and {} dimension(s){}. \
+        "{}{plane} of {}: {} element(s), {} relation(s) and {} dimension(s){}. \
          Profile.End(validation flags {}) returned {}",
-        spec.plane,
+        spec.plane_words(),
         spec.document,
         done.elements,
         done.constraints.relations.len(),

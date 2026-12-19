@@ -18,7 +18,7 @@ fn reg() -> Registered {
 fn sketch_args(elements: Vec<ElementArg>) -> SketchArgs {
     SketchArgs {
         document: "doc-1".into(),
-        plane: 3,
+        plane: PlaneArg::Base(3),
         units: UnitsArg::In,
         elements,
         axis: None,

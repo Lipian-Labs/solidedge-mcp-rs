@@ -8,8 +8,14 @@ use super::*;
 pub(crate) struct Script {
     /// The documents and sketches "created" so far.
     pub(crate) registry: Registered,
-    /// Every changing call, in order: `part_new`, `sketch`, `extrude`, `revolve`, `view`.
+    /// Every changing call, in order: `part_new`, `plane`, `sketch`, `extrude`, `revolve`,
+    /// `view`.
     pub(crate) calls: Vec<&'static str>,
+    /// The reference planes "made" so far.
+    pub(crate) made_planes: Vec<solidedge_mcp::backend::MadePlane>,
+    pub(crate) planes: Vec<solidedge_mcp::backend::PlaneSpec>,
+    /// The status and `Global` every new plane reads back; `None` is a good plane.
+    pub(crate) plane_reads: Option<(Option<i64>, Option<bool>)>,
     pub(crate) sketches: Vec<SketchSpec>,
     pub(crate) extrudes: Vec<ExtrudeSpec>,
     pub(crate) revolves: Vec<RevolveSpec>,
@@ -20,9 +26,13 @@ pub(crate) struct Script {
     pub(crate) status: Option<FeatureStatus>,
     /// How many features the part has.
     pub(crate) features: usize,
-    /// What `extrude` answers instead of a feature, after recording the call.
+    /// What `extrude` answers instead of a feature, and `plane` instead of a plane, after
+    /// recording the call.
     pub(crate) fail: Option<BackendError>,
 }
+
+/// The `Status` number a good plane reads back: the number of an OK feature.
+pub(crate) const PLANE_STATUS_OK: i64 = 1_216_476_310;
 
 /// A [`Backend`] that only models, in memory.
 #[derive(Debug, Default)]
@@ -157,6 +167,50 @@ impl Backend for StandIn {
             mode_before: Some(2),
             switched_to_ordered: false,
         })
+    }
+
+    fn made_planes(&self) -> Vec<solidedge_mcp::backend::MadePlane> {
+        self.0.lock().unwrap().made_planes.clone()
+    }
+
+    fn plane(
+        &self,
+        spec: &solidedge_mcp::backend::PlaneSpec,
+    ) -> Result<solidedge_mcp::backend::PlaneDone, BackendError> {
+        let mut s = self.0.lock().unwrap();
+        s.calls.push("plane");
+        s.planes.push(spec.clone());
+        assert!(s.registry.has_document(spec.document), "the server checked the id");
+        if let Some(error) = s.fail.clone() {
+            return Err(error);
+        }
+        let next = u32::try_from(s.made_planes.len().checked_add(1).unwrap()).unwrap();
+        // The three base planes come first, so the first made plane is the fourth.
+        let count = i64::from(next).checked_add(3).unwrap();
+        let (status, global) = s.plane_reads.unwrap_or((Some(PLANE_STATUS_OK), Some(true)));
+        let mut done = solidedge_mcp::backend::PlaneDone {
+            id: None,
+            made_name: Some(format!("RefPlane_{count}")),
+            name: Some(format!("RefPlane_{count}")),
+            name_refused: None,
+            status,
+            global,
+            count_before: count.checked_sub(1),
+            count_after: Some(count),
+            removal: None,
+        };
+        if !done.reads_good() {
+            done.removal = Some(Ok(()));
+            return Ok(done);
+        }
+        let id = solidedge_mcp::backend::PlaneId(next);
+        let (document, base) = (spec.document, spec.base);
+        s.made_planes.push(solidedge_mcp::backend::MadePlane { id, document, base });
+        done.id = Some(id);
+        if let Some(name) = &spec.name {
+            done.name = Some(name.clone());
+        }
+        Ok(done)
     }
 
     fn sketch(&self, spec: &SketchSpec) -> Result<SketchDone, BackendError> {

@@ -16,6 +16,7 @@ mod extrude;
 mod feature_suppress;
 mod hole;
 mod models;
+mod plane;
 mod reasons;
 mod revolve;
 mod sketch;
@@ -64,6 +65,7 @@ pub const TOOLS: &[&ToolManifest] = &[
     &sweep::SE_SWEEP,
     &variable_set::SE_VARIABLE_SET,
     &feature_suppress::SE_FEATURE_SUPPRESS,
+    &plane::SE_PLANE,
 ];
 
 /// The reason given for the members every object of the API has.

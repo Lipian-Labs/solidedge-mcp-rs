@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The session registry: the documents `se_part_new` created or `se_open` opened and the
-//! sketches `se_sketch` ended, by id, with the only handles kept past a call (see the module
-//! notes of `modeling`). Each document keeps its kind, so a tool that needs a part refuses an
-//! opened assembly or draft.
+//! The session registry: the documents `se_part_new` created or `se_open` opened, the
+//! sketches `se_sketch` ended and the reference planes `se_plane` made, by id, with the only
+//! handles kept past a call (see the module notes of `modeling`). Each document keeps its
+//! kind, so a tool that needs a part refuses an opened assembly or draft.
 
 use se_com::automation::{AutomationError, Handle};
 
 use crate::backend::com::Automation;
+use crate::backend::modeling::plane::{MadePlane, PlaneId};
 use crate::backend::modeling::sweep::SectionSketch;
 use crate::backend::modeling::{DocId, Needs, Registered, SketchId, kind_refusal};
 use crate::backend::{BackendError, DocumentKind};
@@ -20,6 +21,16 @@ pub(super) struct SketchEntry {
     pub(super) axis: Option<Handle>,
 }
 
+/// One registered reference plane.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlaneEntry {
+    pub(super) id: PlaneId,
+    pub(super) doc: DocId,
+    pub(super) handle: Handle,
+    /// The base reference plane it is parallel to, 1 to 3.
+    pub(super) base: u8,
+}
+
 /// One registered document.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::backend::com) struct DocEntry {
@@ -30,13 +41,15 @@ pub(in crate::backend::com) struct DocEntry {
     pub(in crate::backend::com) opened: bool,
 }
 
-/// The documents and sketches the session created or opened, with their handles.
+/// The documents, sketches and planes the session created or opened, with their handles.
 #[derive(Debug, Default)]
 pub(in crate::backend::com) struct Registry {
     last_doc: u32,
     last_sketch: u32,
+    last_plane: u32,
     docs: Vec<DocEntry>,
     sketches: Vec<SketchEntry>,
+    planes: Vec<PlaneEntry>,
     /// How many drafts `se_drawing` added; no handle of them is kept.
     drafts: usize,
     /// The plane and loops of each registered sketch, for `se_sweep`'s section check.
@@ -73,12 +86,48 @@ impl Registry {
         self.sketches.len()
     }
 
+    /// The planes `se_plane` made, as plain ids with their document and base plane.
+    pub(in crate::backend::com) fn made_planes(&self) -> Vec<MadePlane> {
+        let plain = |p: &PlaneEntry| MadePlane { id: p.id, document: p.doc, base: p.base };
+        self.planes.iter().map(plain).collect()
+    }
+
+    /// How many planes it holds.
+    pub(super) fn plane_count(&self) -> usize {
+        self.planes.len()
+    }
+
+    /// Plane `id`, which must belong to document `doc`.
+    pub(super) fn plane(&self, id: PlaneId, doc: DocId) -> Result<PlaneEntry, BackendError> {
+        let entry = self.planes.iter().find(|p| p.id == id).copied().ok_or_else(|| {
+            BackendError::NotFound {
+                what: format!("plane {id} (only planes se_plane made in this session)"),
+            }
+        })?;
+        if entry.doc != doc {
+            return Err(BackendError::NotFound {
+                what: format!("plane {id} in {doc} (it belongs to {})", entry.doc),
+            });
+        }
+        Ok(entry)
+    }
+
+    /// Register a plane `se_plane` made under the next id; `base` is the base reference plane
+    /// it is parallel to.
+    pub(super) fn add_plane(&mut self, doc: DocId, handle: Handle, base: u8) -> PlaneId {
+        self.last_plane = self.last_plane.saturating_add(1);
+        let id = PlaneId(self.last_plane);
+        self.planes.push(PlaneEntry { id, doc, handle, base });
+        id
+    }
+
     fn handles(&self) -> Vec<Handle> {
         let mut all: Vec<Handle> = self.docs.iter().map(|d| d.handle).collect();
         for s in &self.sketches {
             all.push(s.profile);
             all.extend(s.axis);
         }
+        all.extend(self.planes.iter().map(|p| p.handle));
         all
     }
 
@@ -148,8 +197,8 @@ impl Registry {
         id
     }
 
-    /// Take document `id` and its sketches out of the registry, and give back their handles
-    /// (the document's first) for the caller to release. Ids are never reused.
+    /// Take document `id`, its sketches and its planes out of the registry, and give back
+    /// their handles (the document's first) for the caller to release. Ids are never reused.
     pub(in crate::backend::com) fn remove_doc(&mut self, id: DocId) -> Vec<Handle> {
         let mut handles: Vec<Handle> =
             self.docs.iter().filter(|d| d.id == id).map(|d| d.handle).collect();
@@ -162,6 +211,8 @@ impl Registry {
         }
         self.sketches.retain(|s| s.doc != id);
         self.sections.retain(|s| !gone.contains(&s.id));
+        handles.extend(self.planes.iter().filter(|p| p.doc == id).map(|p| p.handle));
+        self.planes.retain(|p| p.doc != id);
         handles
     }
 
@@ -204,6 +255,7 @@ pub(in crate::backend::com) fn forget_all<A: Automation>(
     }
     registry.docs.clear();
     registry.sketches.clear();
+    registry.planes.clear();
     registry.sections.clear();
     registry.drafts = 0;
 }
