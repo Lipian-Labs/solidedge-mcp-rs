@@ -117,7 +117,7 @@ const MODELLED_TOLERANCE_M3: f64 = 3e-9;
 
 /// Check a hole whose thread is modelled: its status, and the volume removed against
 /// `expected` (cubic metres) within the wider tolerance of a modelled thread.
-fn check_modelled(label: &str, done: &HoleDone, expected: f64) {
+pub(super) fn check_modelled(label: &str, done: &HoleDone, expected: f64) {
     assert_eq!(done.holes[0].status, Some(FeatureStatus::Ok), "{label}");
     let removed = done.removed_by(0).unwrap();
     println!("  {label}: removed {removed} m^3, measured {expected} m^3");

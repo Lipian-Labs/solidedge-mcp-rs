@@ -60,7 +60,8 @@ fn modelled() -> HoleArgs {
 fn thread_read(physical: bool) -> ThreadRead {
     let description = "1/4-20 UNC".to_owned();
     let (nominal, tap_drill, minor) = (Some(NOMINAL), Some(TAP_DRILL), Some(MINOR));
-    ThreadRead { description, nominal, tap_drill, minor, physical }
+    let (family, pipe) = (None, None);
+    ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe }
 }
 
 /// One hole that removed `removed` cubic metres, its thread read back as `thread`.

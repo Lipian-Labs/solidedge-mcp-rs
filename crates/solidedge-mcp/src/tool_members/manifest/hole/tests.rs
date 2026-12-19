@@ -8,10 +8,11 @@ use crate::tool_members::manifest::Mark;
 use crate::tool_members::source::mismatches;
 
 /// The COM source of `se_hole`.
-const SOURCES: [&str; 7] = [
+const SOURCES: [&str; 8] = [
     include_str!("../../../backend/com/modeling/hole.rs"),
     include_str!("../../../backend/com/modeling/hole/data.rs"),
     include_str!("../../../backend/com/modeling/hole/options.rs"),
+    include_str!("../../../backend/com/modeling/hole/pipe.rs"),
     include_str!("../../../backend/com/modeling/hole/taper.rs"),
     include_str!("../../../backend/com/modeling/hole/thread.rs"),
     include_str!("../../../backend/com/modeling/hole/tolerance.rs"),

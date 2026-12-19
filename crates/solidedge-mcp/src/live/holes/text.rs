@@ -7,11 +7,13 @@
 //! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
 //! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
 //! The words for chamfers and the other options are in `options`, those for tolerances in
-//! `tolerances`, and those for a tapered hole in `taper`.
+//! `tolerances`, those for a tapered hole in `taper`, and those for a pipe thread size in
+//! `pipe`.
 
 use std::fmt::Write as _;
 
 use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
+use self::pipe::pipe_words;
 use self::taper::{other_end_words, taper_words};
 use self::tolerances::tolerance_words;
 use crate::backend::FeatureStatus;
@@ -186,13 +188,14 @@ fn read_words(metres: Option<f64>, units: Units) -> String {
 
 /// The line of the thread a tapped hole's data read back: standard, size, the nominal, tap
 /// drill and minor diameters, the diameter the hole is cut at or that the thread is modelled,
-/// its depth and its hand.
+/// its depth and its hand, and for a pipe size its family and table data.
 fn thread_line(spec: &HoleSpec, thread: &Thread, read: &ThreadRead) -> String {
     let units = spec.units;
     let minor = cut_words(&spec.options, read, units);
+    let pipe = pipe_words(read, units);
     format!(
         "Thread read back: {} from the hole database {}, nominal diameter {}, tap drill \
-         diameter {}, {minor}; thread depth {}; {}-hand.\n",
+         diameter {}, {minor}; thread depth {}; {}-hand{pipe}.\n",
         quoted(&read.description),
         quoted(&thread.standard),
         read_words(read.nominal, units),
@@ -370,5 +373,6 @@ pub fn hole_text(spec: &HoleSpec, done: &HoleDone) -> Result<String, String> {
 }
 
 mod options;
+mod pipe;
 mod taper;
 mod tolerances;

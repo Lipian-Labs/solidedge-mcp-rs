@@ -4,7 +4,8 @@
 //! Edge is needed. Checks: the tool exists only in `full` mode, a dry run and refused arguments
 //! send nothing, sizes and centres arrive in metres and angles in degrees, and the texts of
 //! placed holes, of a hole that only partly met material and of a hole that removed nothing.
-//! The tapped form is in `live_holes/tapped.rs`, the tapered form in `live_holes/tapered.rs`,
+//! The tapped form is in `live_holes/tapped.rs` (pipe thread sizes in `live_holes/pipe.rs`), the
+//! tapered form in `live_holes/tapered.rs`,
 //! a counterdrill and the options (chamfers and the like) in `live_holes/options.rs`, the
 //! tolerances in `live_holes/tolerances.rs`. Every name is invented; expected text is written
 //! by hand.
@@ -64,12 +65,14 @@ mod support {
     pub(crate) struct StandIn(pub(crate) Mutex<Script>);
 
     /// The thread a tapped hole's data reads back in the stand-in: the size asked for, with
-    /// the diameters of 1/4-20 UNC, modelled when asked; `None` for other kinds.
+    /// the diameters of 1/4-20 UNC, modelled when asked, and the family and table data its
+    /// name stands for (`live_holes/pipe.rs`); `None` for other kinds.
     fn thread_of(spec: &HoleSpec) -> Option<ThreadRead> {
         let HoleKind::Tapped(thread) = &spec.shape.kind else { return None };
         let (nominal, tap_drill, minor) = (Some(NOMINAL), Some(TAP_DRILL), Some(MINOR));
         let (description, physical) = (thread.size.clone(), thread.physical);
-        Some(ThreadRead { description, nominal, tap_drill, minor, physical })
+        let (family, pipe) = crate::pipe::family_of(&thread.size);
+        Some(ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe })
     }
 
     /// The limits a fit class reads back in the stand-in; `None` for a hole without a fit.
@@ -336,6 +339,9 @@ mod next;
 #[cfg(test)]
 #[path = "live_holes/options.rs"]
 mod options;
+#[cfg(test)]
+#[path = "live_holes/pipe.rs"]
+mod pipe;
 #[cfg(test)]
 #[path = "live_holes/tapered.rs"]
 mod tapered;
