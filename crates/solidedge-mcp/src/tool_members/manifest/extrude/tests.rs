@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::tool_members::manifest::checks::{
-    Pairs, compare, shape_flaws, struct_body, unknown_arguments,
+    compare, of_other, shape_flaws, struct_body, unknown_arguments,
 };
+use crate::tool_members::manifest::revolve::SE_REVOLVE;
 
 /// The COM source of `se_extrude`: the add, the body re-read and the feature list re-read.
 const SOURCES: [&str; 3] = [
@@ -20,10 +21,10 @@ fn every_used_or_offered_member_is_named_in_the_source() {
 }
 
 #[test]
-fn the_source_drives_nothing_else_but_the_first_feature_of_se_revolve() {
+fn the_source_drives_nothing_else_but_what_se_revolve_drives() {
     // `feature.rs` also holds `se_revolve`, whose first feature goes through `Models` too.
-    let of_revolve: Pairs =
-        [("models".to_owned(), "addfiniterevolvedprotrusion".to_owned())].into_iter().collect();
+    let of_revolve = of_other(&SE_EXTRUDE, &SE_REVOLVE);
+    assert!(!of_revolve.is_empty(), "`se_revolve` drives nothing of its own on `Models`");
     let sides = compare(&SE_EXTRUDE, &SOURCES, "ExtrudedProtrusion");
     assert_eq!(sides.undriven, of_revolve);
 }
