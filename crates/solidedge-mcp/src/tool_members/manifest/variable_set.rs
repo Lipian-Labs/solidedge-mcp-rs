@@ -19,14 +19,14 @@
 //!
 //! # The marks
 //!
-//! A value or a formula is never put on an entry. A new name goes through
-//! `Variables.Add(name, formula, units type)`, so `Add` is offered by `name`; an existing one
-//! through `Variables.Edit(name, formula)`, offered by `formula` (a `value` is sent as formula
-//! text too, such as `2 in`). On the entry, `Formula` and `Value` are what `formula` and `value` set and are read back, so
-//! they are offered, as `se_hole` offers a size through the member that holds it. `UnitsType`
-//! of a new variable is what `units` gives to `Add`, so it is offered on `variable`; a
-//! dimension is never added here, so on `Dimension` it is only read (to refuse units that do
-//! not suit). `DisplayName` and `Name` are read for every entry's name.
+//! A value or a formula is never put on an entry. A new name goes through `Variables.Add(name,
+//! formula, units type)`, so `Add` is offered by `name`; an existing one through
+//! `Variables.Edit(name, formula)`, offered by `formula` (a `value` is sent as formula text too,
+//! such as `2 in`). On the entry, `Formula` and `Value` are what `formula` and `value` set and are
+//! read back, so they are offered, as `se_hole` offers a size through the member that holds it.
+//! `UnitsType` of a new variable is what `units` gives to `Add`, so it is offered on `variable`; a
+//! dimension is never added here, so on `Dimension` it is only read (to refuse units that do not
+//! suit). `DisplayName` and `Name` are read for every entry's name.
 //!
 //! What is put on an entry, a variable or a dimension alike: `Expose` by `expose`,
 //! `ExposeName` by `expose_name`, and `SetComment` is called by `comment`, so the three are
