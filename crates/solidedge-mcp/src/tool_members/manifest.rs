@@ -11,9 +11,12 @@
 #[cfg(test)]
 mod checks;
 mod cut_extrude;
+mod cut_revolve;
 mod extrude;
 mod hole;
+mod models;
 mod reasons;
+mod revolve;
 mod sketch;
 
 /// What a tool does with one member of a type it drives.
@@ -48,8 +51,14 @@ pub struct ToolManifest {
 }
 
 /// Every manifest, in the order the report shows them.
-pub const TOOLS: &[&ToolManifest] =
-    &[&hole::SE_HOLE, &extrude::SE_EXTRUDE, &cut_extrude::SE_CUT_EXTRUDE, &sketch::SE_SKETCH];
+pub const TOOLS: &[&ToolManifest] = &[
+    &hole::SE_HOLE,
+    &extrude::SE_EXTRUDE,
+    &cut_extrude::SE_CUT_EXTRUDE,
+    &revolve::SE_REVOLVE,
+    &cut_revolve::SE_CUT_REVOLVE,
+    &sketch::SE_SKETCH,
+];
 
 /// The reason given for the members every object of the API has.
 const BOOKKEEPING: &str = "every object has it; read by the generic tools";
