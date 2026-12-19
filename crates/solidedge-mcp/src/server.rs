@@ -9,6 +9,8 @@
 //! `se_release` reach any indexed member by name, checked against the index and the target's
 //! live type first; the mode decides which methods `se_call` runs (`backend::generic::policy`).
 //! `se_items` lists a collection in one call, checked the same way.
+//! `se_data_files` (read-only) checks the files Solid Edge reads: its configured locations, the
+//! hole database workbooks and the material libraries ([`crate::live::data_files`]).
 //! `se_set` writes one property the same way (`full` mode only).
 //! `se_open`, `se_save` and `se_close` open, save and close documents the session holds, and
 //! `se_export` writes a copy of one in another format (`engineer` and `full` mode only).
@@ -144,7 +146,11 @@ parent); they are turned back on when it ends. Every write call checks them at i
 and turns them back on if they were left off, and says so; se_status shows them.
 15. se_update_status says whether a newer solidedge-mcp release exists (it asks the project's \
 releases on GitHub; a result is kept for an hour, a failed check for five minutes). The server never updates itself: the user runs \
-`solidedge-mcp update install`.";
+`solidedge-mcp update install`.
+16. se_data_files checks the files the running Solid Edge reads (`check`: locations, holes, \
+materials or all): each configured location with whether it is local or on a network drive and \
+whether it is there, the hole database workbooks (sheets, columns such as Pitch, empty cells) and \
+the material libraries (materials without a density). It changes nothing and repairs nothing.";
 
 /// The most sources one `se_sdk_install` call takes.
 pub const MAX_INSTALL_SOURCES: usize = 16;
@@ -494,6 +500,7 @@ pub struct SolidEdgeServer {
     audit_folder: Option<PathBuf>,
     alerts: Option<Arc<AlertsState>>,
     update: Arc<UpdateStatus>,
+    data_disk: live::data_files::Disk,
     tool_router: ToolRouter<Self>,
 }
 
@@ -581,8 +588,16 @@ impl SolidEdgeServer {
             audit_folder,
             alerts: alerts_state,
             update: Arc::new(UpdateStatus::from_env(&paths::ProcessEnv)),
+            data_disk: live::data_files::Disk::system(),
             tool_router,
         }
+    }
+
+    /// This server with `se_data_files` looking at `disk` instead of the real disk (tests).
+    #[must_use]
+    pub fn with_data_disk(mut self, disk: live::data_files::Disk) -> Self {
+        self.data_disk = disk;
+        self
     }
 
     /// Open the index, or the result that says why it cannot be: the missing-index message
@@ -1072,6 +1087,42 @@ impl SolidEdgeServer {
         Parameters(_args): Parameters<UpdateStatusArgs>,
     ) -> CallToolResult {
         text_result(self.update.answer().await, "")
+    }
+
+    /// Check the files the running Solid Edge reads, changing and repairing nothing. `check`:
+    /// "locations" (each configured location: options files, templates, the material table,
+    /// the hole database folder, ... with its path, local or network, and ok, missing, not
+    /// readable, timed out or not set; a location on a network drive is a finding, since Solid
+    /// Edge may not start when the share cannot be reached), "holes" (each workbook of the hole
+    /// database folder: missing or misordered sheets, columns checked by position as Solid Edge
+    /// reads them, including Pitch, which a modelled thread needs, the units cell, sizes with
+    /// empty required cells), "materials" (each material library: its materials and those
+    /// without a density) or "all" (the default). Solid Edge loads the hole database when it
+    /// starts, so a change to a workbook takes effect only after Solid Edge is restarted. Lists
+    /// at most `limit` findings in full (default 50, at most 200) and always the total. Disk
+    /// looks stop after 10 s and say what timed out.
+    #[tool(annotations(
+        title = "Check the Solid Edge data files",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = false
+    ))]
+    pub async fn se_data_files(
+        &self,
+        Parameters(args): Parameters<live::data_files::DataFilesArgs>,
+    ) -> CallToolResult {
+        let plan = live::data_files::Plan::new(&args);
+        let request = plan.request();
+        let drives = Arc::clone(&self.data_disk.drives);
+        let gathered =
+            self.run_live(move |b| live::data_files::read(b, &request, drives.as_ref())).await;
+        match gathered {
+            (Ok(gathered), _) => {
+                text_result(live::data_files::answer(gathered, plan, &self.data_disk).await, "")
+            }
+            (Err(err), dialog) => error_result(live::error_text(&err, dialog.as_ref())),
+        }
     }
 
     /// Whether Solid Edge is running and attached: application name and version, whether its

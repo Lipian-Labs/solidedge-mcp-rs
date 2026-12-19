@@ -483,6 +483,7 @@ pub fn select<'a>(list: &'a DocumentList, name: &str) -> Result<&'a DocumentInfo
 
 pub mod bom;
 pub mod cutouts;
+pub mod data_files;
 pub mod drawing;
 pub mod drives;
 pub mod export;

@@ -48,6 +48,9 @@
 //! and `se_features` read are listed in the `properties`, `variables`, `occurrences`,
 //! `selection` and `features` submodules.
 //!
+//! `se_data_files` reads `GetGlobalParameter` for a closed list of constants and the material
+//! table (the `data_files` submodule).
+//!
 //! `DisplayAlerts` is read and set only by the alerts guard, through the `alerts` submodule,
 //! which also turns it on once after each attach.
 //!
@@ -573,6 +576,10 @@ impl Backend for ComBackend {
 
     fn document_export(&self, spec: &ExportSpec) -> Result<Outcome<Exported>, BackendError> {
         self.run_model(|reader, registry| export::export(reader, registry, spec))
+    }
+
+    fn data_files(&self, request: &DataFilesRequest) -> Result<DataFilesRead, BackendError> {
+        self.run(|reader| data_files::read_data_files(reader, request))
     }
 
     fn alerts(&self) -> Result<Option<bool>, BackendError> {
@@ -1118,6 +1125,7 @@ pub(super) fn read_active_document<A: Automation>(
 mod tests;
 
 mod alerts;
+mod data_files;
 mod document;
 mod drawing;
 mod drives;
@@ -1132,6 +1140,7 @@ mod properties;
 mod selection;
 mod variables;
 mod view;
+use super::data_files::{DataFilesRead, DataFilesRequest};
 use super::drawing::{DrawingDone, DrawingSpec};
 use super::drives::{DrivesOptions, DrivesRead};
 use super::export::{ExportSpec, Exported};
