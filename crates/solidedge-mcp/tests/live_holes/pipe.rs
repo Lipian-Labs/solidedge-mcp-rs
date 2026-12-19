@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pipe thread sizes of `se_hole` end to end, against the stand-in of `live_holes.rs`: the
 //! answer names the family of a pipe size and gives its table data, a tapered pipe hole whose
-//! thread is shorter than the hole is compared with no calculated volume, and the description
+//! thread is shorter than the hole is compared with a calculated volume, and the description
 //! says what a pipe size gets. The standard is invented; the table data is what Solid Edge
 //! 2026 read for 1/8-27 NPT and 1/8-27 NPSM.
 
@@ -93,27 +93,24 @@ async fn a_pipe_size_reports_its_family_and_its_table_data() {
 }
 
 #[tokio::test]
-async fn a_tapered_pipe_hole_with_a_shorter_thread_has_no_calculated_volume() {
+async fn a_tapered_pipe_hole_with_a_shorter_thread_is_compared_with_its_cylinder() {
     let backend = seeded();
     let client = connect(Mode::Full, Arc::clone(&backend)).await;
-    let wider = "Solid Edge cuts this hole wider than the cylinder below the thread (a tapered \
-                 pipe thread with a `thread_depth` shorter than the hole), so no volume is \
-                 calculated to compare with.";
-    for (size, extra, said) in [
-        ("1/8-27 NPT", json!({"depth": 12, "thread_depth": 6}), true),
-        ("1/8-27 NPT", json!({"depth": 12}), false),
-        ("1/8-27 NPSM", json!({"depth": 12, "thread_depth": 6}), false),
-        ("1/4-20 UNC", json!({"depth": 12, "thread_depth": 6}), false),
+    // The stand-in reads the minor diameter of 1/4-20 UNC for every size: 12 mm of it.
+    let calculated = "Calculated: a hole of this shape removes 2.333536e-7 m^3";
+    for (size, extra) in [
+        ("1/8-27 NPT", json!({"depth": 12, "thread_depth": 6})),
+        ("1/8-27 NPT", json!({"depth": 12})),
+        ("1/8-27 NPSM", json!({"depth": 12, "thread_depth": 6})),
+        ("1/4-20 UNC", json!({"depth": 12, "thread_depth": 6})),
     ] {
         let text = answer(&client, tapped(size, extra.clone()), false).await;
-        assert_eq!(text.contains(wider), said, "{size} {extra}: {text}");
-        assert_eq!(text.contains("Calculated: a hole of this shape"), !said, "{size}: {text}");
+        assert!(text.contains(calculated), "{size} {extra}: {text}");
     }
-    // A dry run does not know the family yet: it keeps the wording of every tapped hole.
+    // A dry run does not know the diameter yet: it keeps the wording of every tapped hole.
     let dry = json!({"depth": 12, "thread_depth": 6, "dry_run": true});
     let text = answer(&client, tapped("1/8-27 NPT", dry), false).await;
     assert!(text.contains("which Solid Edge gives when the hole is made, so no volume"), "{text}");
-    assert!(!text.contains(wider), "{text}");
     client.cancel().await.unwrap();
 }
 

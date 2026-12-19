@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pipe threads (no Solid Edge): the family a `ThreadSetting` number names, the label a pipe
-//! family gets, when a thread stops short of its hole, and the cylinder a cosmetic pipe hole
+//! family gets, and the cylinder a cosmetic pipe hole
 //! removes against the volumes measured on Solid Edge 2026.
 
 use super::*;
@@ -63,21 +63,6 @@ fn only_a_tapered_pipe_family_reads_as_a_tapered_pipe() {
     ] {
         let read = ThreadRead { family, ..read("1/8-27 NPT", Some(mm(10.287))) };
         assert_eq!(read.is_tapered_pipe(), expected, "{family:?}");
-    }
-}
-
-#[test]
-fn a_thread_stops_short_only_of_a_deeper_hole_with_a_depth() {
-    let to = |depth: f64| ThreadDepth::Finite(mm(depth));
-    for (depth, extent, expected) in [
-        (to(6.0), finite(12.0), true),
-        (to(12.0), finite(12.0), false),
-        (ThreadDepth::Full, finite(12.0), false),
-        (to(6.0), HoleExtent::ThroughAll, false),
-        (to(6.0), HoleExtent::ThroughNext, false),
-        (ThreadDepth::Full, HoleExtent::ThroughAll, false),
-    ] {
-        assert_eq!(unc(depth).stops_short(extent), expected, "{depth:?} {extent:?}");
     }
 }
 

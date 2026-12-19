@@ -9,22 +9,18 @@
 //!
 //! A cosmetic pipe hole is a cylinder at the diameter it is cut at, as a standard one, also for
 //! a tapered pipe size (`1/8-27 NPT` through 20 mm removed 1288.695 mm^3, a cylinder of its
-//! minor diameter 9.05764 mm). Two things differ for a tapered pipe size:
+//! minor diameter 9.05764 mm), and also with a thread shorter than the hole (12 mm deep with a
+//! thread 6 mm deep removed 773.217 mm^3, as with a thread of the full depth).
 //!
-//! - Solid Edge does not model its thread: the hole feature reports the thread as modelled, but
-//!   the solid is the same as with a cosmetic thread. So a modelled thread is refused
-//!   ([`ThreadRead::is_tapered_pipe`]).
-//! - With a thread shorter than the hole, the hole is cut wider than the cylinder (12 mm deep
-//!   with a thread 6 mm deep removed 796.011 mm^3 against 773.217). The shape is not
-//!   understood, so no volume is calculated then ([`Thread::stops_short`]).
+//! One thing differs for a tapered pipe size: Solid Edge does not model its thread. The hole
+//! feature reports the thread as modelled, but the solid is the same as with a cosmetic
+//! thread. So a modelled thread is refused ([`ThreadRead::is_tapered_pipe`]).
 //!
 //! The detail members of a pipe size ([`PipeRead`]) are table data: putting them changes
 //! nothing in the solid, so they are only read. `ThreadTaperAngle` is in radians, and reads
 //! the same (2.5 degrees) for every thread, so it says something for a tapered pipe size only.
 
-use super::HoleExtent;
-use super::thread::{Thread, ThreadDepth, ThreadRead};
-use crate::backend::modeling::TOLERANCE_M;
+use super::thread::ThreadRead;
 
 /// `HoleData.ThreadSetting` of a standard thread (`igRegularThread`).
 pub const THREAD_SETTING_STANDARD: i64 = 164;
@@ -128,21 +124,5 @@ impl ThreadRead {
     #[must_use]
     pub fn is_tapered_pipe(&self) -> bool {
         self.family == Some(ThreadFamily::TaperedPipe)
-    }
-}
-
-impl Thread {
-    /// Whether the thread ends above the bottom of a hole of `extent`: a thread depth shorter
-    /// than the hole's depth. Never for a through-all or through-next hole, which has no
-    /// calculated volume anyway.
-    #[must_use]
-    pub fn stops_short(&self, extent: HoleExtent) -> bool {
-        match (self.depth, extent) {
-            (ThreadDepth::Finite(thread), HoleExtent::Finite { depth, .. }) => {
-                thread + TOLERANCE_M < depth
-            }
-            (ThreadDepth::Finite(_), HoleExtent::ThroughAll | HoleExtent::ThroughNext)
-            | (ThreadDepth::Full, _) => false,
-        }
     }
 }

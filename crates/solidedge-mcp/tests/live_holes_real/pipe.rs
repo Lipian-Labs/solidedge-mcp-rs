@@ -7,7 +7,8 @@
 //! It never starts Solid Edge and never lists, opens, changes, saves or closes a document it
 //! did not create: it creates one new part document with the test block and places, from the
 //! hole database "ANSI Inch", each at its own centre: 1/8-27 NPSM through all, 1/8-27 NPT
-//! through all, 12 mm deep, and through all cut at the tap drill diameter. Each must read back
+//! through all, 12 mm deep, 12 mm deep with a thread only 6 mm deep, and through all cut at the
+//! tap drill diameter. Each must read back
 //! its family and remove the volume measured on Solid Edge 2026 (a cylinder at the diameter it
 //! is cut at, also for the tapered pipe size), and 1/8-27 NPT must read back its table data.
 //! Then it asks for 1/8-27 NPT with a modelled thread and checks that this is refused and
@@ -37,8 +38,12 @@ const INSIDE: i64 = 4;
 /// `ThreadTaperAngle` as measured (radians): 2.5 degrees.
 const TAPER_RAD: f64 = 0.043_633_231_3;
 /// The centre of the hole that is refused (millimetres). The holes are up to 10.3 mm wide, so
-/// the centres are 13 mm apart or more and 7 mm or more from the block's sides.
+/// the centres are 13 mm apart or more and 7 mm or more from the block's sides. That takes all
+/// six places of the block, so the refused hole, which leaves nothing behind, is asked at the
+/// centre of the hole with the short thread.
 const REFUSED_AT: (f64, f64) = (13.0, 7.5);
+/// The depth of the thread that is shorter than its hole (millimetres).
+const SHORT_THREAD_MM: f64 = 6.0;
 
 /// One hole to place: what the case shows, the centre on plane 1 (millimetres), the hole's
 /// shape and options, the family its size must read back, and the volume it removes as
@@ -53,8 +58,18 @@ fn tapped(size: &str, extent: HoleExtent, physical: bool) -> HoleShape {
     HoleShape::tapped(Thread { standard, size, depth, left_handed: false, physical }, extent)
 }
 
-/// The four cosmetic cases, each at its own centre.
-fn cosmetic() -> [Case; 4] {
+/// 1/8-27 NPT of `extent` whose thread is only [`SHORT_THREAD_MM`] deep.
+fn short_threaded(extent: HoleExtent) -> HoleShape {
+    let mut shape = tapped(NPT, extent, false);
+    if let HoleKind::Tapped(thread) = &mut shape.kind {
+        thread.depth = ThreadDepth::Finite(metres(SHORT_THREAD_MM));
+    }
+    shape
+}
+
+/// The five cosmetic cases, each at its own centre. A thread shorter than the hole removes the
+/// same cylinder as one of the full depth.
+fn cosmetic() -> [Case; 5] {
     let through = HoleExtent::ThroughAll;
     let deep = HoleExtent::Finite { depth: metres(12.0), bottom_angle_deg: None };
     let at_tap_drill = HoleOptions { cut_diameter: Some(CutDiameter::TapDrill), ..none() };
@@ -63,6 +78,7 @@ fn cosmetic() -> [Case; 4] {
         ("NPSM through", (-13.0, -7.5), tapped(NPSM, through, false), none(), straight, 1298.833),
         ("NPT through", (0.0, -7.5), tapped(NPT, through, false), none(), tapered, 1288.695),
         ("NPT 12 mm deep", (13.0, -7.5), tapped(NPT, deep, false), none(), tapered, 773.217),
+        ("NPT 12 mm deep, thread 6 mm", REFUSED_AT, short_threaded(deep), none(), tapered, 773.217),
         (
             "NPT through, cut at the tap drill",
             (-13.0, 7.5),

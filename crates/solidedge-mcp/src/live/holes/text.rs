@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
-use self::pipe::{WIDER_BELOW, cut_wider, pipe_words};
+use self::pipe::pipe_words;
 use self::taper::{other_end_words, taper_words};
 use self::tolerances::tolerance_words;
 use crate::backend::FeatureStatus;
@@ -126,17 +126,12 @@ fn centre_words(centre: Point, units: Units) -> String {
 
 /// What a hole of the spec's shape removes from solid material without its chamfers, in cubic
 /// metres; for a tapped hole, at the diameter it is cut at (the minor diameter unless another
-/// was asked), as `made` read it back. None for a tapered pipe hole whose thread is shorter
-/// than the hole: Solid Edge cuts it wider than that cylinder.
+/// was asked), as `made` read it back.
 fn calculated(spec: &HoleSpec, made: Option<&HoleMade>) -> Option<f64> {
     if !matches!(spec.shape.kind, HoleKind::Tapped(_)) {
         return spec.options.volume(&spec.shape);
     }
-    let read = made?.thread.as_ref()?;
-    if cut_wider(spec, read) {
-        return None;
-    }
-    let cut = spec.options.cut_at(read)?;
+    let cut = spec.options.cut_at(made?.thread.as_ref()?)?;
     spec.options.volume(&spec.shape.cut_at(cut))
 }
 
@@ -153,10 +148,6 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
             "Calculated: {hole} removes {} from solid material.{more}",
             volume_words(volume)
         );
-    }
-    let read = made.and_then(|made| made.thread.as_ref());
-    if read.is_some_and(|read| cut_wider(spec, read)) {
-        return WIDER_BELOW.to_owned();
     }
     let cut = spec.options.cut();
     match (spec.shape.extent, made) {

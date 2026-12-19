@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The words of `se_hole` for a pipe thread size: its family and the table data its hole data
-//! read back, at the end of the thread line, and why a tapered pipe hole whose thread is
-//! shorter than the hole has no calculated volume.
+//! read back, at the end of the thread line.
 //!
 //! A standard thread, and one whose family was not read, add nothing: their thread line stays
 //! as it was. The table data is given in the call's units; a length or height that reads zero
@@ -12,30 +11,14 @@
 use super::quoted;
 use crate::backend::modeling::Units;
 use crate::backend::modeling::hole::pipe::THREAD_LOCATION_INSIDE;
-use crate::backend::modeling::hole::{
-    HoleKind, HoleSpec, PipeRead, ThreadFamily, ThreadRead, in_units,
-};
+use crate::backend::modeling::hole::{PipeRead, ThreadFamily, ThreadRead, in_units};
 
-/// Why a tapered pipe hole whose thread is shorter than the hole has no calculated volume.
-pub(super) const WIDER_BELOW: &str = "Solid Edge cuts this hole wider than the cylinder below \
-    the thread (a tapered pipe thread with a `thread_depth` shorter than the hole), so no volume \
-    is calculated to compare with.";
 /// What follows a tapered pipe size's table data.
 const TAPERED_NOTE: &str = " (table data: the hole is cut as a cylinder)";
 /// What follows a straight pipe size's table data.
 const STRAIGHT_NOTE: &str = " (table data)";
 /// The most decimals an angle in degrees is given with.
 const ANGLE_DECIMALS: usize = 6;
-
-/// Whether a hole of `spec` whose thread read back as `read` is cut wider than the cylinder
-/// below its thread: a tapered pipe size with a thread shorter than the hole. The calculated
-/// cylinder is then not what the hole removes.
-pub(super) fn cut_wider(spec: &HoleSpec, read: &ThreadRead) -> bool {
-    let HoleKind::Tapped(thread) = &spec.shape.kind else {
-        return false;
-    };
-    read.is_tapered_pipe() && thread.stops_short(spec.shape.extent)
-}
 
 /// A length that reads above zero.
 fn positive(metres: Option<f64>) -> Option<f64> {

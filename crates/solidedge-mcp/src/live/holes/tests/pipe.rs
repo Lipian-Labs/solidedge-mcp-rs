@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Pipe thread sizes in the hole tool's answer, without Solid Edge: the thread line names a
 //! pipe family and gives its table data in the call's units, a standard thread's line stays as
-//! it was, and a tapered pipe hole whose thread is shorter than the hole is compared with no
-//! calculated volume. The standard is invented; the table data is what Solid Edge 2026 read
-//! for 1/8-27 NPT and 1/8-27 NPSM.
+//! it was, and a tapered pipe hole whose thread is shorter than the hole is compared with the
+//! cylinder at its minor diameter, as any tapped hole. The standard is invented; the table
+//! data is what Solid Edge 2026 read for 1/8-27 NPT and 1/8-27 NPSM.
 
 use std::f64::consts::PI;
 
@@ -21,10 +21,6 @@ const TAP_DRILL: f64 = 0.008_610_6;
 const MINOR: f64 = 0.009_057_64;
 /// `ThreadTaperAngle` as Solid Edge reads it for every thread (radians): 2.5 degrees.
 const TAPER_RAD: f64 = 0.043_633_231_3;
-/// What the answer says in place of a calculated volume.
-const WIDER: &str = "Solid Edge cuts this hole wider than the cylinder below the thread (a \
-    tapered pipe thread with a `thread_depth` shorter than the hole), so no volume is calculated \
-    to compare with.";
 /// The start of every thread line's last part.
 const HAND: &str = "; right-hand";
 
@@ -185,28 +181,27 @@ fn a_straight_pipe_thread_gives_no_taper_angle() {
 }
 
 #[test]
-fn a_tapered_pipe_hole_with_a_shorter_thread_is_compared_with_no_calculated_volume() {
-    let tapered = Some(ThreadFamily::TaperedPipe);
-    let straight = Some(ThreadFamily::StraightPipe);
-    // A cylinder of the minor diameter 12 mm long; every hole here removes half of it.
+fn a_tapered_pipe_hole_with_a_shorter_thread_is_compared_with_its_cylinder() {
+    // A cylinder of the minor diameter 12 mm long: measured, 773.217 mm^3 with a thread 6 mm
+    // deep as with a thread of the full depth.
     let cylinder = PI * (MINOR / 2.0).powi(2) * 0.012;
-    for (family, thread_depth, wider) in [
-        (tapered, Some(6.0), true),
-        (tapered, Some(12.0), false),
-        (tapered, None, false),
-        (straight, Some(6.0), false),
-        (Some(ThreadFamily::Standard), Some(6.0), false),
-        (None, Some(6.0), false),
+    let calculated = "Calculated: a hole of this shape removes 7.732167e-7 m^3";
+    for (family, thread_depth) in [
+        (Some(ThreadFamily::TaperedPipe), Some(6.0)),
+        (Some(ThreadFamily::TaperedPipe), None),
+        (Some(ThreadFamily::StraightPipe), Some(6.0)),
+        (None, Some(6.0)),
     ] {
         let asked = HoleArgs { depth: Some(12.0), through_all: None, thread_depth, ..tapped(NPT) };
         let spec = prepare_hole(&asked, &reg()).unwrap();
-        let mut placed = done(2.0e-5 - cylinder / 2.0);
-        placed.holes[0].thread = Some(read(NPT, family, None));
-        let text = hole_text(&spec, &placed).unwrap();
-        let said = (text.contains(WIDER), text.contains("Calculated: a hole of this shape"));
-        assert_eq!(said, (wider, !wider), "{family:?} {thread_depth:?}: {text}");
-        let short = text.contains("the hole only partly met material");
-        assert_eq!(short, !wider, "{family:?} {thread_depth:?}: {text}");
+        for (removed, short) in [(cylinder, false), (cylinder / 2.0, true)] {
+            let mut placed = done(2.0e-5 - removed);
+            placed.holes[0].thread = Some(read(NPT, family, None));
+            let text = hole_text(&spec, &placed).unwrap();
+            assert!(text.contains(calculated), "{family:?} {thread_depth:?}: {text}");
+            let said = text.contains("the hole only partly met material");
+            assert_eq!(said, short, "{family:?} {thread_depth:?}: {text}");
+        }
     }
 }
 
@@ -218,5 +213,4 @@ fn a_dry_run_of_a_pipe_size_keeps_the_wording_of_a_tapped_hole() {
     assert!(text.contains("of size \"1/8-27 NPT\" from the hole database"), "{text}");
     assert!(text.contains("which Solid Edge gives when the hole is made, so no volume"), "{text}");
     assert!(text.contains("The size is checked when the hole is made"), "{text}");
-    assert!(!text.contains(WIDER), "{text}");
 }
