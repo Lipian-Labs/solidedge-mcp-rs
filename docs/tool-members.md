@@ -66,3 +66,30 @@ For each modeling tool, the API types it drives and how many of their members th
 | `Dimensions` | 36 | 5 | 0 | 8 | 23 |
 | `Dimension` | 145 | 5 | 2 | 89 | 49 |
 | All types | 389 | 31 | 8 | 213 | 137 |
+
+## `se_sweep`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Models` | 57 | 2 | 1 | 53 | 1 |
+| `SweptProtrusions` | 7 | 0 | 1 | 5 | 1 |
+| `SweptProtrusion` | 38 | 6 | 0 | 25 | 7 |
+| All types | 102 | 8 | 2 | 83 | 9 |
+
+## `se_variable_set`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Variables` | 17 | 4 | 2 | 3 | 8 |
+| `VariableList` | 5 | 2 | 0 | 1 | 2 |
+| `variable` | 51 | 2 | 3 | 5 | 41 |
+| `Dimension` | 145 | 3 | 2 | 100 | 40 |
+| All types | 218 | 11 | 7 | 109 | 91 |
+
+## `se_feature_suppress`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Features` | 11 | 2 | 0 | 9 | 0 |
+| `SuppressVariable` | 23 | 3 | 3 | 7 | 10 |
+| All types | 34 | 5 | 3 | 16 | 10 |

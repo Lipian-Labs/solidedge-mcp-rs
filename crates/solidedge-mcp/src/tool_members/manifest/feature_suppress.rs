@@ -93,10 +93,8 @@ const SUPPRESS_VARIABLE: TypeManifest = TypeManifest {
 };
 
 /// The manifest of `se_feature_suppress`.
-pub(super) const SE_FEATURE_SUPPRESS: ToolManifest = ToolManifest {
-    tool: "se_feature_suppress",
-    types: &[FEATURES, SUPPRESS_VARIABLE],
-};
+pub(super) const SE_FEATURE_SUPPRESS: ToolManifest =
+    ToolManifest { tool: "se_feature_suppress", types: &[FEATURES, SUPPRESS_VARIABLE] };
 
 #[cfg(test)]
 mod tests;

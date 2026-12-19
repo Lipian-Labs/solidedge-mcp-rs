@@ -169,10 +169,8 @@ const SWEPT_PROTRUSION: TypeManifest = TypeManifest {
 };
 
 /// The manifest of `se_sweep`.
-pub(super) const SE_SWEEP: ToolManifest = ToolManifest {
-    tool: "se_sweep",
-    types: &[MODELS, SWEPT_PROTRUSIONS, SWEPT_PROTRUSION],
-};
+pub(super) const SE_SWEEP: ToolManifest =
+    ToolManifest { tool: "se_sweep", types: &[MODELS, SWEPT_PROTRUSIONS, SWEPT_PROTRUSION] };
 
 #[cfg(test)]
 mod tests;
