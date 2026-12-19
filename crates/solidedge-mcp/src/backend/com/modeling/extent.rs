@@ -106,11 +106,8 @@ pub(super) fn protrusion<A: Automation>(
             ("AddThroughAll", "ExtrudedProtrusions.AddThroughAll")
         }
     };
-    let args = vec![
-        Value::Object(profile),
-        Value::Int(PROFILE_SIDE),
-        Value::Int(spec.side.constant()),
-    ];
+    let args =
+        vec![Value::Object(profile), Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant())];
     let call = ModelCall { collection: "ExtrudedProtrusions", member, method, args };
     let (made, extent, side) = (&PROTRUSION, spec.extent, spec.side);
     add_through(reader, part, &call, &Through { made, extent, side, profile, before })
