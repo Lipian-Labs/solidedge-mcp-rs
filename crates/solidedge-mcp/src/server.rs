@@ -1668,7 +1668,10 @@ impl SolidEdgeServer {
     /// Its thread is
     /// cosmetic unless `physical_thread: true` models it in the solid, which needs a pitch for
     /// the size in the hole database: a thread Solid Edge does not model is deleted again with
-    /// its hole and is an error result. The part must already have a body.
+    /// its hole and is an error result. A pipe size such as "1/8-27 NPT" is taken, labelled
+    /// as a pipe thread and its pipe data reported (table data: the hole is a cylinder);
+    /// a tapered pipe thread cannot be modelled, so `physical_thread` is refused for it.
+    /// The part must already have a body.
     /// More kinds and options: "counterdrill" (`counterbore_diameter`, `counterbore_depth` and
     /// the cone's `countersink_angle`, 118 degrees by default); the chamfers `start_chamfer`,
     /// `end_chamfer` (only on a hole that goes through) and `neck_chamfer` (counterbore only),

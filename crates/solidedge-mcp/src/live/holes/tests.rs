@@ -10,6 +10,7 @@ use crate::backend::modeling::{DocId, VolumeAccuracy};
 
 mod next;
 mod options;
+mod pipe;
 mod tapered;
 mod tapped;
 mod tolerances;

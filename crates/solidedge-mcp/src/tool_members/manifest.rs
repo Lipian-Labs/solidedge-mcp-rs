@@ -18,6 +18,7 @@ mod hole;
 mod models;
 mod reasons;
 mod revolve;
+mod sketch;
 mod sweep;
 mod variable_set;
 
@@ -59,6 +60,7 @@ pub const TOOLS: &[&ToolManifest] = &[
     &cut_extrude::SE_CUT_EXTRUDE,
     &revolve::SE_REVOLVE,
     &cut_revolve::SE_CUT_REVOLVE,
+    &sketch::SE_SKETCH,
     &sweep::SE_SWEEP,
     &variable_set::SE_VARIABLE_SET,
     &feature_suppress::SE_FEATURE_SUPPRESS,

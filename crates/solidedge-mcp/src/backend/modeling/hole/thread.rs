@@ -14,7 +14,10 @@
 //! hole made by hand, and with it a cosmetic hole cuts the same volume as without. A modelled
 //! thread needs a pitch in the size's row of the hole database; without one Solid Edge gives a
 //! cosmetic thread and raises no error, so the hole feature is read back.
+//!
+//! A pipe size is taken as any other; what differs for it is in [`super::pipe`].
 
+use super::pipe::{PipeRead, ThreadFamily};
 use super::{HoleExtent, check_size, in_units};
 use crate::backend::modeling::{TOLERANCE_M, Units};
 use crate::live::safe_text;
@@ -151,6 +154,11 @@ pub struct ThreadRead {
     /// `CreatePhysicalThread` read true (a hole whose thread was not modelled is deleted
     /// again). False for a cosmetic thread, whose feature is not asked.
     pub physical: bool,
+    /// The family the size belongs to, from `ThreadSetting`; `None` when it was not answered
+    /// or is none of the three, and the thread is then treated as a standard one.
+    pub family: Option<ThreadFamily>,
+    /// The table data of a pipe size; `None` for a standard thread.
+    pub pipe: Option<PipeRead>,
 }
 
 impl ThreadRead {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_hole`, from `backend/com/modeling/hole.rs` and its `data`, `options`,
-//! `tolerance`, `thread`, `taper` and `locate` modules (the members named in their `what`
-//! labels and calls) and the arguments of `live/holes.rs` (`HoleArgs`).
+//! `tolerance`, `thread`, `pipe`, `taper` and `locate` modules (the members named in their
+//! `what` labels and calls) and the arguments of `live/holes.rs` (`HoleArgs`).
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
@@ -24,8 +24,14 @@
 //!
 //! A tapered hole is a regular hole with the treatment 38: `taper` drives `TaperMethod` and
 //! `Taper`, and `diameter_at` drives `TaperDimType`. `TaperRValue` and `TaperLValue` give the
-//! same taper as a ratio, so they are not applicable. The members of a tapered thread (pipe
-//! and tapered threads) are not offered and stay unlisted.
+//! same taper as a ratio, so they are not applicable.
+//!
+//! A pipe thread needs no argument of its own: its family comes from the `size`. So
+//! `ThreadSetting` is read to tell the family, and the thread detail members of a pipe size
+//! (`InternalThreadDescription`, `ThreadExternalDiameter`, the two effective thread lengths,
+//! `ThreadHeight`, `ThreadLocation`, `ThreadOffset` and `ThreadTaperAngle`) are read and
+//! reported. They are used, not offered: measured, putting any of them changes nothing in
+//! the solid.
 
 use super::Mark::{NotApplicable, Offered, Used};
 use super::{BOOKKEEPING, COLLECTION, ToolManifest, TypeManifest};
@@ -111,6 +117,15 @@ const HOLE_DATA: TypeManifest = TypeManifest {
         ("ThreadNominalDiameter", Used),
         ("ThreadTapDrillDiameter", Used),
         ("ThreadMinorDiameter", Used),
+        ("ThreadSetting", Used),
+        ("InternalThreadDescription", Used),
+        ("ThreadExternalDiameter", Used),
+        ("OutsideEffectiveThreadLength", Used),
+        ("InsideEffectiveThreadLength", Used),
+        ("ThreadHeight", Used),
+        ("ThreadLocation", Used),
+        ("ThreadOffset", Used),
+        ("ThreadTaperAngle", Used),
         ("IsHoleDiameterToleranceApplied", Offered("tolerances")),
         ("HoleDiameterToleranceType", Offered("tolerances")),
         ("HoleDiameterUnitToleranceUpper", Offered("tolerances")),

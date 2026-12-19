@@ -9,12 +9,12 @@ For each modeling tool, the API types it drives and how many of their members th
 | Type | Members | Used | Offered | Not applicable | Missing |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `HoleDataCollection` | 8 | 1 | 0 | 7 | 0 |
-| `HoleData` | 113 | 12 | 46 | 29 | 26 |
+| `HoleData` | 113 | 21 | 46 | 29 | 17 |
 | `Holes` | 18 | 0 | 6 | 10 | 2 |
 | `Hole` | 45 | 5 | 0 | 35 | 5 |
 | `Holes2d` | 6 | 0 | 1 | 5 | 0 |
 | `Hole2d` | 23 | 0 | 0 | 23 | 0 |
-| All types | 213 | 18 | 53 | 109 | 33 |
+| All types | 213 | 27 | 53 | 109 | 24 |
 
 ## `se_extrude`
 
@@ -49,3 +49,20 @@ For each modeling tool, the API types it drives and how many of their members th
 | `RevolvedCutouts` | 21 | 0 | 1 | 16 | 4 |
 | `RevolvedCutout` | 46 | 5 | 0 | 33 | 8 |
 | All types | 67 | 5 | 1 | 49 | 12 |
+
+## `se_sketch`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ProfileSets` | 8 | 1 | 0 | 5 | 2 |
+| `ProfileSet` | 12 | 3 | 0 | 6 | 3 |
+| `Profiles` | 9 | 0 | 1 | 5 | 3 |
+| `Profile` | 75 | 7 | 1 | 40 | 27 |
+| `Lines2d` | 8 | 0 | 1 | 5 | 2 |
+| `Line2d` | 51 | 1 | 0 | 42 | 8 |
+| `Arcs2d` | 9 | 0 | 1 | 5 | 3 |
+| `Circles2d` | 7 | 0 | 1 | 5 | 1 |
+| `Relations2d` | 29 | 9 | 1 | 3 | 16 |
+| `Dimensions` | 36 | 5 | 0 | 8 | 23 |
+| `Dimension` | 145 | 5 | 2 | 89 | 49 |
+| All types | 389 | 31 | 8 | 213 | 137 |

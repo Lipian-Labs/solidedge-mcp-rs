@@ -12,7 +12,7 @@ use super::hole::{OFF_AXES, cause, count, drilled, one, parted, place, spec};
 use super::{DIAMETER, IN};
 use crate::backend::modeling::hole::thread::TAPPED_ADD_DIAMETER_M;
 use crate::backend::modeling::hole::{
-    HoleExtent, HoleKind, HoleShape, Thread, ThreadDepth, ThreadRead,
+    HoleExtent, HoleKind, HoleShape, Thread, ThreadDepth, ThreadFamily, ThreadRead,
 };
 
 /// The size asked for, and what the scripted thread table gives for it (metres).
@@ -30,6 +30,10 @@ const FIRST_PUTS: [&str; 5] = [
 ];
 /// The read-back of a modelled thread on the hole feature.
 const MODELLED_READ: &str = "get hole.CreatePhysicalThread";
+/// The read of the family of the size, once the size is checked: every tapped hole sends it.
+pub(super) const FAMILY_READ: &str = "get data.ThreadSetting";
+/// What the scripted hole data answers to it unless a test says otherwise: a standard thread.
+const STANDARD_FAMILY: i64 = 164;
 
 /// A right-hand thread of [`SIZE`] from the invented hole database "Test Inch".
 pub(super) fn unc(depth: ThreadDepth) -> Thread {
@@ -51,7 +55,7 @@ fn finite() -> HoleExtent {
 }
 
 /// A part whose holes come out OK and whose hole data reads back the thread `described`,
-/// with the diameters of [`SIZE`].
+/// with the diameters of [`SIZE`], as a standard thread.
 pub(super) fn threaded(described: &str) -> Fake {
     let simple = HoleShape { diameter: DIAMETER, kind: HoleKind::Simple, extent: through() };
     let mut f = drilled(&simple);
@@ -59,6 +63,7 @@ pub(super) fn threaded(described: &str) -> Fake {
     f.val("data", "ThreadNominalDiameter", Value::Float(NOMINAL));
     f.val("data", "ThreadTapDrillDiameter", Value::Float(TAP_DRILL));
     f.val("data", "ThreadMinorDiameter", Value::Float(MINOR));
+    f.val("data", "ThreadSetting", Value::Int(STANDARD_FAMILY));
     f.val("data", "Delete", Value::Empty);
     f
 }
@@ -107,16 +112,18 @@ fn the_thread_is_put_in_order_and_read_back_before_the_profile_and_the_hole() {
         let expected: Vec<&str> = FIRST_PUTS.iter().copied().chain(rest).collect();
         assert_eq!(puts(&fake), expected, "{:?}", fake.log());
         let added = at(&fake, &format!("call datas.Add(33,{TAPPED_ADD_DIAMETER_M})"));
-        let read = at(&fake, "get data.ThreadMinorDiameter");
+        let (read, family) = (at(&fake, "get data.ThreadMinorDiameter"), at(&fake, FAMILY_READ));
         let (profile, hole) = (at(&fake, "call sets.Add"), at(&fake, sent));
-        assert!(added < read && read < profile && profile < hole, "{:?}", fake.log());
+        assert!(added < read && read < family && family < profile, "{:?}", fake.log());
+        assert!(profile < hole && count(&fake, FAMILY_READ) == 1, "{:?}", fake.log());
         assert_eq!(count(&fake, "get data.HoleDiameter"), 0, "{:?}", fake.log());
         assert_eq!(count(&fake, "call data.Delete"), 0, "{:?}", fake.log());
         // A cosmetic thread keeps the plain call and is not asked whether it was modelled.
         assert_eq!(count(&fake, MODELLED_READ), 0, "{:?}", fake.log());
         let (description, nominal) = (SIZE.to_owned(), Some(NOMINAL));
         let (tap_drill, minor) = (Some(TAP_DRILL), Some(MINOR));
-        let read = ThreadRead { description, nominal, tap_drill, minor, physical: false };
+        let (physical, family, pipe) = (false, Some(ThreadFamily::Standard), None);
+        let read = ThreadRead { description, nominal, tap_drill, minor, physical, family, pipe };
         assert_eq!(done.holes[0].thread, Some(read));
         assert_eq!(fake.live_names(), ["doc"]);
     }
