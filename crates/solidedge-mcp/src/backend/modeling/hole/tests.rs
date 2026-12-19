@@ -9,6 +9,7 @@ use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::VolumeAccuracy;
 
 mod options;
+mod taper;
 mod tolerance;
 
 /// Millimetres as metres.

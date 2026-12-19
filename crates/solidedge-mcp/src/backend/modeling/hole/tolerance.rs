@@ -12,6 +12,7 @@
 //! - The fit class "H7" on a 6 mm hole reads back the limits +0.0127 / 0 mm (+0.01524 / 0 on
 //!   10 mm; "H8" +0.01778 / 0; "h7" 0 / -0.0127). A shaft class is stored and changes nothing
 //!   in the limits. A fit class was measured on the hole's diameter only.
+//! - On a tapered hole only a depth tolerance is taken: one on its diameter was not measured.
 //! - Solid Edge checks nothing: a class it does not know reads back as an empty name with
 //!   limits of 0 and no error, an upper deviation below the lower one is stored as given, and
 //!   a counterbore's tolerance is stored on a simple hole. So everything is checked here, and
@@ -37,6 +38,9 @@ const SHOWN_CLASS_NAME: usize = 40;
 /// Why a diameter tolerance is refused on a tapped hole.
 const DIAMETER_NOT_TAPPED: &str = "`tolerances.diameter` given for a tapped hole, whose diameter \
     comes from its thread `size`; leave it out.";
+/// Why a diameter tolerance is refused on a tapered hole.
+const DIAMETER_NOT_TAPERED: &str = "`tolerances.diameter` given for a tapered hole, where it was \
+    not measured; leave it out (`tolerances.depth` is taken).";
 /// Why a depth tolerance is refused on a hole without a depth.
 const DEPTH_NEEDS_DEPTH: &str = "`tolerances.depth` is for a hole with a `depth`; leave it out, \
     or give `depth` in place of `through_all` or `through_next`.";
@@ -124,6 +128,9 @@ impl ToleranceOf {
         let size = match self {
             Self::Diameter if matches!(kind, HoleKind::Tapped(_)) => {
                 return Err(DIAMETER_NOT_TAPPED.to_owned());
+            }
+            Self::Diameter if matches!(kind, HoleKind::Tapered(_)) => {
+                return Err(DIAMETER_NOT_TAPERED.to_owned());
             }
             Self::Diameter => Some(shape.diameter),
             Self::Depth => return finite_depth(shape.extent),

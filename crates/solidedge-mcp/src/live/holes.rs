@@ -10,9 +10,9 @@
 //! cosmetic unless `physical_thread` asks for it to be modelled, which only the real call can
 //! confirm too.
 //!
-//! A counterdrill takes the two sizes of a counterbore and the angle of a countersink. The
-//! arguments for chamfers and the other options of a hole are in `options`, and the one for
-//! the tolerances on its sizes in `tolerances`.
+//! A counterdrill takes the two sizes of a counterbore and the angle of a countersink. A
+//! tapered hole's arguments are in `taper`. The arguments for chamfers and the other options
+//! of a hole are in `options`, and the one for the tolerances on its sizes in `tolerances`.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -27,6 +27,8 @@ use crate::backend::modeling::{Point, Registered, Side, Units, length};
 
 use self::options::hole_options;
 pub use self::options::{ChamferArg, CutDiameterArg, DepthToArg};
+pub use self::taper::{DiameterAtArg, TaperArg};
+use self::taper::{taper_sizes, tapered_kind};
 pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
 pub use self::tolerances::{ToleranceArg, TolerancesArg};
@@ -85,12 +87,20 @@ pub struct HoleArgs {
     /// the largest diameter.
     #[schemars(length(min = 1, max = 16))]
     pub at: Vec<CentreArg>,
-    /// "simple" (default), "counterbore", "countersink", "counterdrill" or "tapped".
+    /// "simple" (default), "counterbore", "countersink", "counterdrill", "tapped" or "tapered".
     #[schemars(length(max = 32))]
     pub kind: Option<String>,
     /// The hole's diameter, above zero. Required, except for a tapped hole, which takes none:
-    /// its diameter comes from the thread `size`.
+    /// its diameter comes from the thread `size`. For a tapered hole it is the diameter at the
+    /// end `diameter_at` names.
     pub diameter: Option<f64>,
+    /// For a tapered hole (required): how much its wall leans, {"angle": degrees} (between the
+    /// wall and the hole's axis, per side, above 0 and below 90) or {"ratio": number} (the
+    /// change of the radius per unit of depth, above zero). A tapered hole needs a `depth`.
+    pub taper: Option<TaperArg>,
+    /// For a tapered hole: the end `diameter` is at, "bottom" (default: the hole widens
+    /// upwards) or "top" (it narrows downwards and must not close before the `depth`).
+    pub diameter_at: Option<DiameterAtArg>,
     /// For a counterbore or a counterdrill: the diameter of its wide part, larger than
     /// `diameter`.
     pub counterbore_diameter: Option<f64>,
@@ -127,7 +137,7 @@ pub struct HoleArgs {
     /// With `physical_thread: true`: the clearance of the modelled thread, a length above zero.
     pub thread_clearance: Option<f64>,
     /// The hole's depth from the plane, above zero; give exactly one of this, `through_all`
-    /// and `through_next`.
+    /// and `through_next` (a tapered hole takes only `depth`).
     pub depth: Option<f64>,
     /// true: through the whole body.
     pub through_all: Option<bool>,
@@ -135,7 +145,8 @@ pub struct HoleArgs {
     pub through_next: Option<bool>,
     /// For a hole with a `depth`: the full angle of a V bottom in degrees, above 0 and below
     /// 180 (118 is a common drill point); the depth is then measured to where the cone
-    /// starts (see `depth_to`). 0 or left out: a flat bottom.
+    /// starts (see `depth_to`). 0 or left out: a flat bottom. A tapered hole takes it only
+    /// with `diameter_at` "bottom".
     pub bottom_angle: Option<f64>,
     /// With `depth` and `bottom_angle`: what the depth is measured to, "flat" (default: where
     /// the cone starts) or "tip" (the cone's tip).
@@ -147,12 +158,12 @@ pub struct HoleArgs {
     pub end_chamfer: Option<ChamferArg>,
     /// For a counterbore: a chamfer where its wide part meets the hole.
     pub neck_chamfer: Option<ChamferArg>,
-    /// Tolerances on the hole's sizes, one key per size: `diameter` (not for a tapped hole),
-    /// `depth` (with a `depth` only), `counterbore_diameter` and `counterbore_depth` (for a
-    /// counterbore or a counterdrill) and `countersink_diameter` (for a countersink). Each is
-    /// {"upper": length, "lower": length}, signed deviations in `units`; `diameter` takes
-    /// {"fit": "H7"} instead, with an optional "shaft": "g6". A tolerance is stored on the
-    /// hole and does not change the solid.
+    /// Tolerances on the hole's sizes, one key per size: `diameter` (not for a tapped or a
+    /// tapered hole), `depth` (with a `depth` only), `counterbore_diameter` and
+    /// `counterbore_depth` (for a counterbore or a counterdrill) and `countersink_diameter`
+    /// (for a countersink). Each is {"upper": length, "lower": length}, signed deviations in
+    /// `units`; `diameter` takes {"fit": "H7"} instead, with an optional "shaft": "g6". A
+    /// tolerance is stored on the hole and does not change the solid.
     pub tolerances: Option<TolerancesArg>,
     /// "right" (default) or "left": the side of the plane the holes go into, named as for
     /// se_extrude. A side that points away from the material removes nothing.
@@ -282,10 +293,11 @@ fn tapped_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     Ok(HoleKind::Tapped(Thread { standard, size, depth, left_handed, physical }))
 }
 
-/// The kind of hole `args` ask for, with its sizes in metres.
+/// The kind of hole `args` ask for, with its sizes in metres. Only a tapered hole takes
+/// `taper` and `diameter_at`.
 fn hole_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     let word = args.kind.as_deref().unwrap_or("simple").trim().to_lowercase();
-    match word.as_str() {
+    let kind = match word.as_str() {
         "simple" => {
             let heads = [counterbore_sizes(args), countersink_sizes(args)].concat();
             refuse_foreign("simple", &[heads.as_slice(), thread_sizes(args).as_slice()].concat())?;
@@ -294,13 +306,16 @@ fn hole_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
         "counterbore" => counterbore_kind(args, units),
         "countersink" => countersink_kind(args, units),
         "counterdrill" => counterdrill_kind(args, units),
+        "tapered" => return tapered_kind(args),
         tapped if TAPPED_WORDS.contains(&tapped) => tapped_kind(args, units),
         other => Err(format!(
             "`kind` is \"{}\"; give \"simple\", \"counterbore\", \"countersink\", \
-             \"counterdrill\" or \"tapped\".",
+             \"counterdrill\", \"tapped\" or \"tapered\".",
             safe_text(other, 40)
         )),
-    }
+    }?;
+    refuse_foreign(kind.label(), &taper_sizes(args))?;
+    Ok(kind)
 }
 
 /// How far the hole goes: exactly one of `depth`, `through_all` and `through_next`.
@@ -355,6 +370,7 @@ pub fn prepare_hole(args: &HoleArgs, registered: &Registered) -> Result<HoleSpec
 }
 
 mod options;
+mod taper;
 mod text;
 mod tolerances;
 

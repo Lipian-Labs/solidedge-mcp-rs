@@ -8,10 +8,11 @@ use crate::tool_members::manifest::Mark;
 use crate::tool_members::source::mismatches;
 
 /// The COM source of `se_hole`.
-const SOURCES: [&str; 6] = [
+const SOURCES: [&str; 7] = [
     include_str!("../../../backend/com/modeling/hole.rs"),
     include_str!("../../../backend/com/modeling/hole/data.rs"),
     include_str!("../../../backend/com/modeling/hole/options.rs"),
+    include_str!("../../../backend/com/modeling/hole/taper.rs"),
     include_str!("../../../backend/com/modeling/hole/thread.rs"),
     include_str!("../../../backend/com/modeling/hole/tolerance.rs"),
     include_str!("../../../backend/com/modeling/hole/locate.rs"),
@@ -43,6 +44,8 @@ fn every_offered_member_names_an_argument_of_the_tool() {
         "at",
         "kind",
         "diameter",
+        "taper",
+        "diameter_at",
         "counterbore_diameter",
         "counterbore_depth",
         "countersink_diameter",

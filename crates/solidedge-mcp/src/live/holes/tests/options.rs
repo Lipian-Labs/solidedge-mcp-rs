@@ -174,7 +174,7 @@ fn bad_counterdrills_and_options_are_refused_with_what_was_given() {
         (
             HoleArgs { kind: Some("counterdril".into()), ..counterdrilled() },
             "`kind` is \"counterdril\"; give \"simple\", \"counterbore\", \"countersink\", \
-             \"counterdrill\" or \"tapped\".",
+             \"counterdrill\", \"tapped\" or \"tapered\".",
         ),
         (
             HoleArgs { start_chamfer: one, ..countersunk() },

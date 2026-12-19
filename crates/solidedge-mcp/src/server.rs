@@ -1676,6 +1676,10 @@ impl SolidEdgeServer {
     /// the depth of a hole with a `bottom_angle` to the cone's tip; a tapped hole takes
     /// `cut_diameter` ("minor" by default, "tap_drill" or "nominal") or, with
     /// `physical_thread: true`, a `thread_clearance`.
+    /// "tapered" (a leaning wall) takes `diameter`, a `depth` (no through hole) and
+    /// `taper`: {"angle": degrees between wall and axis} or {"ratio": radius per depth};
+    /// `diameter_at` "bottom" (default) or "top" is the end the diameter is at. It takes no
+    /// chamfer, `depth_to` or diameter tolerance, and a `bottom_angle` only at "bottom".
     /// `tolerances` stores a tolerance on sizes of the hole, one key per size: `diameter`
     /// (not tapped), `depth`, `counterbore_diameter`, `counterbore_depth` and
     /// `countersink_diameter`, each {"upper": length, "lower": length}, signed deviations;

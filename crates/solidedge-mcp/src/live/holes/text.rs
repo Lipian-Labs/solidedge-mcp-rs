@@ -7,11 +7,12 @@
 //! thread removes more than that (an M6 thread through 20 mm measured 459.48 mm^3 against
 //! 379.77 cosmetic), so the volume is then a least amount: only a removal below it is said.
 //! The words for chamfers and the other options are in `options`, those for tolerances in
-//! `tolerances`.
+//! `tolerances`, and those for a tapered hole in `taper`.
 
 use std::fmt::Write as _;
 
 use self::options::{cut_words, more_words, not_read_words, not_yet_words, option_words};
+use self::taper::{other_end_words, taper_words};
 use self::tolerances::tolerance_words;
 use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::thread::MAX_THREAD_TEXT;
@@ -50,12 +51,13 @@ fn quoted(text: &str) -> String {
     format!("\"{}\"", safe_text(text, MAX_THREAD_TEXT))
 }
 
-/// A counterbore's, countersink's or counterdrill's sizes in words, after a comma; empty for
-/// other kinds.
+/// A counterbore's, countersink's or counterdrill's sizes in words, after a comma, or the end
+/// a tapered hole's diameter is at and its taper; empty for other kinds.
 fn head_words(kind: &HoleKind, units: Units) -> String {
     let shown = |metres: f64| in_units(metres, units);
     match kind {
         HoleKind::Simple | HoleKind::Tapped(_) => String::new(),
+        HoleKind::Tapered(taper) => taper_words(*taper),
         HoleKind::Counterbore { diameter, depth } => {
             format!(", counterbore {} wide and {} deep", shown(*diameter), shown(*depth))
         }
@@ -96,10 +98,14 @@ fn thread_words(thread: &Thread, units: Units) -> String {
     )
 }
 
-/// The shape in words, in the caller's unit: kind, sizes, extent and options.
+/// The shape in words, in the caller's unit: kind, sizes, extent and options, and for a
+/// tapered hole the diameter its other end comes to.
 fn shape_words(spec: &HoleSpec) -> String {
     let shape = &spec.shape;
-    let extent = format!("{}{}", extent_words(shape.extent, spec.units), option_words(spec));
+    let mut extent = format!("{}{}", extent_words(shape.extent, spec.units), option_words(spec));
+    if let HoleKind::Tapered(taper) = shape.kind {
+        extent.push_str(&other_end_words(shape, taper, spec.units));
+    }
     if let HoleKind::Tapped(thread) = &shape.kind {
         return format!("tapped hole(s) {}, {extent}", thread_words(thread, spec.units));
     }
@@ -364,4 +370,5 @@ pub fn hole_text(spec: &HoleSpec, done: &HoleDone) -> Result<String, String> {
 }
 
 mod options;
+mod taper;
 mod tolerances;

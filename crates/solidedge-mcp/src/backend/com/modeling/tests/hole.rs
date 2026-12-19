@@ -68,7 +68,8 @@ pub(super) fn drilled(shape: &HoleShape) -> Fake {
     f.val("data", "HoleType", Value::Int(shape.kind.type_number()));
     f.val("data", "HoleDiameter", Value::Float(shape.diameter));
     match shape.kind {
-        HoleKind::Simple | HoleKind::Tapped(_) => {}
+        // A tapered hole's taper reads back what was put.
+        HoleKind::Simple | HoleKind::Tapped(_) | HoleKind::Tapered(_) => {}
         HoleKind::Counterbore { diameter, depth } => {
             f.val("data", "CounterboreDiameter", Value::Float(diameter));
             f.val("data", "CounterboreDepth", Value::Float(depth));

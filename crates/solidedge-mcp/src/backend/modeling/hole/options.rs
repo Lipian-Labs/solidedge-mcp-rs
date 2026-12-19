@@ -51,6 +51,9 @@ const NECK_NEEDS_COUNTERBORE: &str = "`neck_chamfer` is for a counterbore hole (
 /// Why `depth_to` is refused.
 const DEPTH_TO_NEEDS_V: &str = "`depth_to` is for a hole with a `depth` and a `bottom_angle` (a \
     V bottom); leave it out, or give both.";
+/// Why `depth_to` is refused on a tapered hole.
+const DEPTH_TO_NOT_TAPERED: &str = "`depth_to` given for a tapered hole, where it was not \
+    measured; leave it out (the depth is measured to where the V bottom starts).";
 /// Why `cut_diameter` is refused on a hole without a thread.
 const CUT_NEEDS_TAPPED: &str = "`cut_diameter` is for a tapped hole; leave it out, or give \
     `kind` \"tapped\".";
@@ -95,9 +98,15 @@ impl ChamferAt {
 
     /// A hole of `shape` must have this edge, as far as it was measured: a start chamfer on a
     /// simple, tapped or counterbore hole, an end chamfer on a hole that goes through, a neck
-    /// chamfer on a counterbore.
+    /// chamfer on a counterbore. A tapered hole takes none.
     fn check_fits(self, shape: &HoleShape) -> Result<(), String> {
         let kind = &shape.kind;
+        if matches!(kind, HoleKind::Tapered(_)) {
+            return Err(format!(
+                "`{}` given for a tapered hole, where it was not measured; leave it out.",
+                self.argument()
+            ));
+        }
         let fits = match self {
             Self::Start => matches!(
                 kind,
@@ -307,11 +316,15 @@ impl HoleOptions {
     }
 
     /// `depth_to` needs a depth and a V bottom, and a depth measured to the tip must be more
-    /// than the cone's height (not known for a tapped hole until its thread is read).
+    /// than the cone's height (not known for a tapped hole until its thread is read). A
+    /// tapered hole does not take it.
     fn check_depth_to(&self, shape: &HoleShape, units: Units) -> Result<(), String> {
         let Some(depth_to) = self.depth_to else {
             return Ok(());
         };
+        if matches!(shape.kind, HoleKind::Tapered(_)) {
+            return Err(DEPTH_TO_NOT_TAPERED.to_owned());
+        }
         let HoleExtent::Finite { depth, bottom_angle_deg: Some(angle) } = shape.extent else {
             return Err(DEPTH_TO_NEEDS_V.to_owned());
         };

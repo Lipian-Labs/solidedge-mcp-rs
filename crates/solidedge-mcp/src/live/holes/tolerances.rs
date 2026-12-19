@@ -42,7 +42,7 @@ pub struct ToleranceArg {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, JsonSchema)]
 pub struct TolerancesArg {
     /// On the hole's diameter: {"upper": 0.1, "lower": -0.05} or {"fit": "H7"} (with an
-    /// optional "shaft": "g6"). Not for a tapped hole.
+    /// optional "shaft": "g6"). Not for a tapped or a tapered hole.
     pub diameter: Option<ToleranceArg>,
     /// On the hole's `depth`: {"upper": ..., "lower": ...}. Only for a hole with a `depth`.
     pub depth: Option<ToleranceArg>,

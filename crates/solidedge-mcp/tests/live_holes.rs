@@ -4,9 +4,10 @@
 //! Edge is needed. Checks: the tool exists only in `full` mode, a dry run and refused arguments
 //! send nothing, sizes and centres arrive in metres and angles in degrees, and the texts of
 //! placed holes, of a hole that only partly met material and of a hole that removed nothing.
-//! The tapped form is in `live_holes/tapped.rs`, a counterdrill and the options (chamfers and
-//! the like) in `live_holes/options.rs`, the tolerances in `live_holes/tolerances.rs`. Every
-//! name is invented; expected text is written by hand.
+//! The tapped form is in `live_holes/tapped.rs`, the tapered form in `live_holes/tapered.rs`,
+//! a counterdrill and the options (chamfers and the like) in `live_holes/options.rs`, the
+//! tolerances in `live_holes/tolerances.rs`. Every name is invented; expected text is written
+//! by hand.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -335,6 +336,9 @@ mod next;
 #[cfg(test)]
 #[path = "live_holes/options.rs"]
 mod options;
+#[cfg(test)]
+#[path = "live_holes/tapered.rs"]
+mod tapered;
 #[cfg(test)]
 #[path = "live_holes/tapped.rs"]
 mod tapped;
