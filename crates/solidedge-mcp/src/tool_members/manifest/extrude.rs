@@ -25,7 +25,9 @@
 //! `Visible` is put to false.
 
 use super::Mark::{NotApplicable, Offered, Used};
-use super::reasons::{DEPTH_GIVEN, DISPLAY, EDITING, SUPPRESSION, SYNCHRONOUS, TOPOLOGY, TREE_EDIT};
+use super::reasons::{
+    DEPTH_GIVEN, DISPLAY, EDITING, SUPPRESSION, SYNCHRONOUS, TOPOLOGY, TREE_EDIT,
+};
 use super::{BOOKKEEPING, COLLECTION, ToolManifest, TypeManifest};
 
 /// The library every type of `se_extrude` is in.

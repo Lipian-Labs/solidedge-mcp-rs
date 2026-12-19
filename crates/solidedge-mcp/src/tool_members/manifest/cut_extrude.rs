@@ -100,10 +100,8 @@ const EXTRUDED_CUTOUT: TypeManifest = TypeManifest {
 };
 
 /// The manifest of `se_cut_extrude`.
-pub(super) const SE_CUT_EXTRUDE: ToolManifest = ToolManifest {
-    tool: "se_cut_extrude",
-    types: &[EXTRUDED_CUTOUTS, EXTRUDED_CUTOUT],
-};
+pub(super) const SE_CUT_EXTRUDE: ToolManifest =
+    ToolManifest { tool: "se_cut_extrude", types: &[EXTRUDED_CUTOUTS, EXTRUDED_CUTOUT] };
 
 #[cfg(test)]
 mod tests;
