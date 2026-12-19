@@ -200,8 +200,7 @@ fn a_plane_on_a_made_plane_passes_the_kept_plane_and_fetches_no_base_plane() {
     let log = fake.log();
     assert!(log.contains(&add_line("made", &spec, 1)), "{log:?}");
     assert!(!log.iter().any(|l| l.starts_with("call planes.Item")), "{log:?}");
-    let bases: Vec<(PlaneId, u8)> =
-        registry.made_planes().iter().map(|p| (p.id, p.base)).collect();
+    let bases: Vec<(PlaneId, u8)> = registry.made_planes().iter().map(|p| (p.id, p.base)).collect();
     assert_eq!(bases, [(PlaneId(1), 3), (PlaneId(2), 3)]);
     // The parent stays with the registry: both planes and the document are still live.
     assert_eq!(fake.live_names(), ["doc", "made", "made"]);

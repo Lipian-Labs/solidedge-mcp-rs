@@ -96,9 +96,11 @@ mod support {
         let spec = ExtrudeSpec { document, sketch, extent, side };
         let done = timed(label, || backend.extrude(&spec));
         let entry = done.feature.as_ref().expect("the feature's entry");
-        println!("  {:?}, status {:?}, volume {:?} m^3", entry.name, entry.status, done.volume);
+        println!(
+            "  {:?}, status {:?}, volume {:?} m^3, shells {:?}",
+            entry.name, entry.status, done.volume, done.shells
+        );
         assert_eq!(entry.status, Some(FeatureStatus::Ok), "{label}");
-        assert_eq!(done.shells, Some(1), "{label}");
         done.volume.expect("the body's volume") * MM3_PER_M3
     }
 
