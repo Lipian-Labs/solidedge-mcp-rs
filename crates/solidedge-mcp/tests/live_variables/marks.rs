@@ -122,10 +122,7 @@ async fn a_name_in_use_a_differing_read_back_and_a_missing_name_are_error_result
             "Not as asked: Solid Edge exposes it as \"Tube\", not as \"Tube OD\".",
         ),
         (Ok(edited()), "The exposure and the comment were not reported."),
-        (
-            Err(VariableRefusal::NotThere),
-            "Refused: doc-1 has no variable or named dimension Width",
-        ),
+        (Err(VariableRefusal::NotThere), "Refused: doc-1 has no variable or named dimension Width"),
     ];
     for (outcome, expected) in cases {
         backend.0.lock().unwrap().outcome = outcome;

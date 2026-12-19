@@ -205,10 +205,8 @@ mod tests {
 
     #[test]
     fn the_name_wanted_is_the_asked_the_held_or_the_own() {
-        let held = |name: &str| MarksState {
-            expose_name: Some(name.to_owned()),
-            ..MarksState::default()
-        };
+        let held =
+            |name: &str| MarksState { expose_name: Some(name.to_owned()), ..MarksState::default() };
         let asked = Marks { expose_name: Some("OD".to_owned()), ..Marks::default() };
         let only = Marks { expose: Some(true), ..Marks::default() };
         assert_eq!(asked.name_wanted(&held("Old"), "Width"), "OD");

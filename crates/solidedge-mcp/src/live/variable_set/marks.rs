@@ -185,10 +185,8 @@ fn exposure_line(marks: &Marks, after: &MarksState) -> (String, bool) {
     }
     match marks.expose_name.as_deref() {
         Some(asked) if after.expose_name.as_deref() != Some(asked) => {
-            let line = format!(
-                "Not as asked: Solid Edge exposes it as {held}, not as {}.",
-                quoted(asked)
-            );
+            let line =
+                format!("Not as asked: Solid Edge exposes it as {held}, not as {}.", quoted(asked));
             (line, false)
         }
         _ => (format!("Exposed as {held}."), true),

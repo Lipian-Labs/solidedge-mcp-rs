@@ -13,11 +13,7 @@ fn reg() -> Registered {
 }
 
 /// Arguments for Width with the three marks and nothing else.
-fn args(
-    expose: Option<bool>,
-    expose_name: Option<&str>,
-    comment: Option<&str>,
-) -> VariableSetArgs {
+fn args(expose: Option<bool>, expose_name: Option<&str>, comment: Option<&str>) -> VariableSetArgs {
     VariableSetArgs {
         document: "doc-1".to_owned(),
         name: "Width".to_owned(),
