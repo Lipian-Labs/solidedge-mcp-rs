@@ -7,7 +7,13 @@
 //! and [`Mark::NotApplicable`] when it clearly is not an option of the tool, with the reason.
 //! A member the manifest does not list counts as missing.
 
+/// Checks the manifests of the feature tools share (test code only).
+#[cfg(test)]
+mod checks;
+mod cut_extrude;
+mod extrude;
 mod hole;
+mod reasons;
 
 /// What a tool does with one member of a type it drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +47,8 @@ pub struct ToolManifest {
 }
 
 /// Every manifest, in the order the report shows them.
-pub const TOOLS: &[&ToolManifest] = &[&hole::SE_HOLE];
+pub const TOOLS: &[&ToolManifest] =
+    &[&hole::SE_HOLE, &extrude::SE_EXTRUDE, &cut_extrude::SE_CUT_EXTRUDE];
 
 /// The reason given for the members every object of the API has.
 const BOOKKEEPING: &str = "every object has it; read by the generic tools";

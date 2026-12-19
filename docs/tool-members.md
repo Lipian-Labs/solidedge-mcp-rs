@@ -15,3 +15,20 @@ For each modeling tool, the API types it drives and how many of their members th
 | `Holes2d` | 6 | 0 | 1 | 5 | 0 |
 | `Hole2d` | 23 | 0 | 0 | 23 | 0 |
 | All types | 213 | 18 | 53 | 109 | 33 |
+
+## `se_extrude`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `Models` | 57 | 2 | 1 | 52 | 2 |
+| `ExtrudedProtrusions` | 17 | 0 | 1 | 5 | 11 |
+| `ExtrudedProtrusion` | 55 | 5 | 0 | 31 | 19 |
+| All types | 129 | 7 | 2 | 88 | 32 |
+
+## `se_cut_extrude`
+
+| Type | Members | Used | Offered | Not applicable | Missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ExtrudedCutouts` | 21 | 0 | 2 | 10 | 9 |
+| `ExtrudedCutout` | 55 | 5 | 0 | 33 | 17 |
+| All types | 76 | 5 | 2 | 43 | 26 |
