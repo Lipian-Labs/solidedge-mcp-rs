@@ -21,3 +21,6 @@ pub(super) const EDITING: &str = "for editing a made feature; the tool places ne
 /// The reason given for the depth of a made feature.
 pub(super) const DEPTH_GIVEN: &str =
     "the depth of the made feature; `distance` gives it to the add call";
+/// The reason given for the angle of a made revolved feature.
+pub(super) const ANGLE_GIVEN: &str =
+    "the angle of the made feature; `angle_deg` gives it to the add call";

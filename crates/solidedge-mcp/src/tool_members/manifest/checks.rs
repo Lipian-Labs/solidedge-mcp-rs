@@ -5,6 +5,11 @@
 //! one difference: the made feature is read back through the ordered feature list, whose reader
 //! (`backend/com/features.rs`) labels its reads `"Feature.Member"` whatever the feature is. So
 //! [`compare`] counts those labels as members of the tool's made feature type.
+//!
+//! Two tools can share a source file (`se_extrude` and `se_revolve` share `feature.rs`, the two
+//! cuts `cutout.rs`). When they also list the same type (`Models`), the file names members of
+//! that type for both, so each tool's test allows what [`of_other`] gives for its partner: the
+//! partner's manifest says what else the file may name, and nothing is written twice.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -38,6 +43,20 @@ fn driven(manifest: &ToolManifest) -> Pairs {
         }
     }
     out
+}
+
+/// What `other` marks used or offered, and `manifest` does not, on the types both list: the
+/// members a source file the two tools share names for the other tool. Empty when they share
+/// no type.
+pub(super) fn of_other(manifest: &ToolManifest, other: &ToolManifest) -> Pairs {
+    let mine = driven(manifest);
+    let shared: BTreeSet<String> =
+        manifest.types.iter().map(|t| t.type_name.to_ascii_lowercase()).collect();
+    driven(other)
+        .into_iter()
+        .filter(|(type_name, _)| shared.contains(type_name))
+        .filter(|pair| !mine.contains(pair))
+        .collect()
 }
 
 /// `manifest` against the source `files` of its tool; `made` is the manifest type of the
