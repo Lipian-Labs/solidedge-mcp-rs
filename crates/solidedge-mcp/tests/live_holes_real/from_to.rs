@@ -6,8 +6,8 @@
 //!
 //! It never starts Solid Edge and never lists, opens, changes, saves or closes a document it
 //! did not create: its one test creates one new part document with the test block (20 mm to
-//! the right of plane 1), adds two planes inside it, 4 mm and 12 mm to the right of plane 1,
-//! and places a 6 mm simple hole on plane 1 from the first plane to the second, then another
+//! the right of plane 1), adds two planes, 12 mm to the right of plane 1 and on the block's far
+//! face at 20 mm (so each hole opens on that face and the body stays one shell), and places a 6 mm simple hole on plane 1 from the first plane to the second, then another
 //! from the second to the first. Each must remove a 6 mm cylinder 8 mm long (226.19 mm^3), as
 //! measured on Solid Edge 2026 between plane 1 and a plane 8 mm off it. Then it closes the
 //! part without saving. Each COM call times out after 30 s; on any error the test stops at once
@@ -19,8 +19,9 @@ use solidedge_mcp::backend::{PlaneParent, PlaneSite, PlaneSpec};
 use super::options::{M3_PER_MM3, close_discarding, new_block};
 use super::*;
 
-/// The offsets from plane 1 of the two planes inside the block (millimetres).
-const PLANES_AT: (f64, f64) = (4.0, 12.0);
+/// The offsets from plane 1 of the two planes: inside the block and on its far face
+/// (millimetres).
+const PLANES_AT: (f64, f64) = (12.0, 20.0);
 /// The hole's diameter (millimetres).
 const DIAMETER_MM: f64 = 6.0;
 /// What each hole removes: a 6 mm cylinder 8 mm long (cubic millimetres).
@@ -53,8 +54,8 @@ fn a_hole_runs_between_two_planes_in_either_order() {
     let far = plane_at(&backend, doc, PLANES_AT.1);
     let length = metres(PLANES_AT.1 - PLANES_AT.0);
     for (label, centre, (from, to)) in [
-        ("hole (from 4 mm to 12 mm)", FIRST_AT, (near, far)),
-        ("hole (from 12 mm to 4 mm)", SECOND_AT, (far, near)),
+        ("hole (from 12 mm to 20 mm)", FIRST_AT, (near, far)),
+        ("hole (from 20 mm to 12 mm)", SECOND_AT, (far, near)),
     ] {
         let extent = HoleExtent::from_to(from, to).unwrap();
         let shape = HoleShape { diameter: metres(DIAMETER_MM), kind: HoleKind::Simple, extent };
