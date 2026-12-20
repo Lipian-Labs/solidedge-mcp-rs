@@ -1771,8 +1771,8 @@ impl SolidEdgeServer {
     /// `through_all: true` and `through_next: true` (to the next face of the body),
     /// into the plane's `side` "right" (default) or "left", or `from_plane` with `to_plane`
     /// (each 1 to 3 or a plane id se_plane answered; the hole runs from one plane to the
-    /// other, with no `side`, `bottom_angle` or modelled thread; measured with a simple hole,
-    /// and the order of the planes may matter for a counterbore or countersink); lengths in
+    /// other, with no `side` or `bottom_angle`; a counterbore, countersink or counterdrill
+    /// hole starts on `plane`, where its head sits, so `from_plane` must be `plane`); lengths in
     /// `units`. A tapped
     /// hole's sizes come from the hole database Solid Edge is set to use, and
     /// an unknown size is refused (Solid Edge has no list of sizes; a dry run cannot check it).

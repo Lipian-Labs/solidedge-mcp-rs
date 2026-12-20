@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The from/to form of the hole tool, without Solid Edge (issue 108): `from_plane` and
 //! `to_plane` arrive as one extent in either order, with the refusals `se_extrude` gives for
-//! them, no `side`, `bottom_angle` or modelled thread with them, and texts that name the planes
-//! and calculate no volume.
+//! them, no `side` or `bottom_angle` with them, a modelled thread taken, a hole with a head
+//! taken only from its own `plane`, and texts that name the planes, say where a head sits and
+//! calculate no volume.
 
 use super::{args, done, reg};
 use crate::backend::modeling::hole::HoleExtent;
@@ -36,15 +37,46 @@ fn refusal(asked: &HoleArgs) -> String {
     prepare_hole_on(asked, &reg(), &made()).unwrap_err()
 }
 
+/// The M6 tapped hole of [`between`], its thread modelled when `physical`.
+fn tapped(physical: bool) -> HoleArgs {
+    HoleArgs {
+        kind: Some("tapped".into()),
+        diameter: None,
+        standard: Some("Test Metric".into()),
+        size: Some("M6".into()),
+        physical_thread: physical.then_some(true),
+        ..between()
+    }
+}
+
+/// A 6 mm hole of [`between`] with a counterbore 10 mm wide and 3 mm deep.
+fn counterbored() -> HoleArgs {
+    HoleArgs {
+        kind: Some("counterbore".into()),
+        counterbore_diameter: Some(10.0),
+        counterbore_depth: Some(3.0),
+        ..between()
+    }
+}
+
+/// A 6 mm hole of [`between`] with a countersink 10 mm wide.
+fn countersunk() -> HoleArgs {
+    HoleArgs { kind: Some("countersink".into()), countersink_diameter: Some(10.0), ..between() }
+}
+
+/// `asked` from `plane-1` to base plane 1, the other way round.
+fn reversed(asked: HoleArgs) -> HoleArgs {
+    HoleArgs {
+        from_plane: Some(PlaneArg::Made("plane-1".into())),
+        to_plane: Some(PlaneArg::Base(1)),
+        ..asked
+    }
+}
+
 #[test]
 fn the_two_planes_arrive_as_one_extent_in_either_order_with_no_side() {
     let (base, plane) = (PlaneParent::Base(1), PlaneParent::Made(PlaneId(1)));
-    let reversed = HoleArgs {
-        from_plane: Some(PlaneArg::Made("plane-1".into())),
-        to_plane: Some(PlaneArg::Base(1)),
-        ..between()
-    };
-    for (asked, from, to) in [(between(), base, plane), (reversed, plane, base)] {
+    for (asked, from, to) in [(between(), base, plane), (reversed(between()), plane, base)] {
         let spec = prepare_hole_on(&asked, &reg(), &made()).unwrap();
         assert_eq!(spec.shape.extent, HoleExtent::FromTo { from, to });
         assert_eq!((spec.plane, spec.side), (1, Side::Right));
@@ -67,15 +99,7 @@ fn the_planes_are_refused_as_for_an_extrusion() {
 }
 
 #[test]
-fn another_extent_a_side_a_v_bottom_and_a_modelled_thread_are_refused_with_the_planes() {
-    let modelled = HoleArgs {
-        kind: Some("tapped".into()),
-        diameter: None,
-        standard: Some("Test Metric".into()),
-        size: Some("M6".into()),
-        physical_thread: Some(true),
-        ..between()
-    };
+fn another_extent_a_side_and_a_v_bottom_are_refused_with_the_planes() {
     for (asked, said) in [
         (HoleArgs { depth: Some(10.0), ..between() }, "Give only one of `depth`"),
         (HoleArgs { through_next: Some(true), ..between() }, "Give only one of `depth`"),
@@ -85,7 +109,6 @@ fn another_extent_a_side_a_v_bottom_and_a_modelled_thread_are_refused_with_the_p
              plane to the other. Leave `side` out.",
         ),
         (HoleArgs { bottom_angle: Some(118.0), ..between() }, "`bottom_angle` is for a hole"),
-        (modelled, "A modelled thread is not offered between two planes yet;"),
     ] {
         let err = refusal(&asked);
         assert!(err.contains(said), "{said}: {err}");
@@ -93,24 +116,51 @@ fn another_extent_a_side_a_v_bottom_and_a_modelled_thread_are_refused_with_the_p
 }
 
 #[test]
-fn a_cosmetic_thread_and_a_counterbore_are_taken_between_the_planes() {
-    let tapped = HoleArgs {
-        kind: Some("tapped".into()),
-        diameter: None,
-        standard: Some("Test Metric".into()),
-        size: Some("M6".into()),
-        ..between()
-    };
-    let counterbored = HoleArgs {
-        kind: Some("counterbore".into()),
-        counterbore_diameter: Some(10.0),
-        counterbore_depth: Some(3.0),
-        ..between()
-    };
-    for asked in [tapped, counterbored] {
+fn a_cosmetic_and_a_modelled_thread_and_a_head_from_its_plane_are_taken_between_the_planes() {
+    for asked in [tapped(false), tapped(true), counterbored(), countersunk()] {
         let spec = prepare_hole_on(&asked, &reg(), &made()).unwrap();
         assert!(matches!(spec.shape.extent, HoleExtent::FromTo { .. }), "{asked:?}");
     }
+    let spec = prepare_hole_on(&tapped(true), &reg(), &made()).unwrap();
+    assert!(spec.shape.models_thread(), "{:?}", spec.shape);
+}
+
+#[test]
+fn a_hole_with_a_head_that_does_not_start_on_its_plane_is_refused() {
+    let from_two = HoleArgs { from_plane: Some(PlaneArg::Base(2)), ..counterbored() };
+    for (asked, kind, from) in [
+        (reversed(counterbored()), "counterbore", "plane-1"),
+        (reversed(countersunk()), "countersink", "plane-1"),
+        (from_two, "counterbore", "reference plane 2"),
+    ] {
+        let said = format!(
+            "A {kind} hole between two planes starts on `plane`, where its head sits, whatever \
+             `from_plane` says ({from} here); give `from_plane` the same plane as `plane` \
+             (reference plane 1 here), or use a simple hole."
+        );
+        assert_eq!(refusal(&asked), said);
+    }
+}
+
+#[test]
+fn a_simple_or_tapped_hole_may_start_on_another_plane_than_its_own() {
+    for asked in [reversed(between()), reversed(tapped(false)), reversed(tapped(true))] {
+        assert!(prepare_hole_on(&asked, &reg(), &made()).is_ok(), "{asked:?}");
+    }
+}
+
+#[test]
+fn the_texts_of_a_hole_with_a_head_say_it_sits_on_the_plane_and_ends_on_to_plane() {
+    let spec = prepare_hole_on(&counterbored(), &reg(), &made()).unwrap();
+    let head = "The counterbore sits on reference plane 1 (`plane`), where the hole starts, and \
+                the hole ends on plane-1.";
+    let text = hole_text(&spec, &done(1.9e-5)).unwrap();
+    for said in [hole_dry_run(&spec), text] {
+        assert!(said.contains(head), "{said}");
+        assert!(said.contains(NO_CALCULATED), "{said}");
+    }
+    let simple = prepare_hole_on(&between(), &reg(), &made()).unwrap();
+    assert!(!hole_dry_run(&simple).contains("sits on"), "{}", hole_dry_run(&simple));
 }
 
 #[test]

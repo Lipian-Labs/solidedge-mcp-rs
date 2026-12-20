@@ -40,9 +40,6 @@ pub const THREAD_DEPTH_FULL: i64 = 44;
 pub const THREAD_DEPTH_FINITE: i64 = 13;
 /// `HoleData.ThreadDepthMethod`: the thread runs through all.
 pub const THREAD_DEPTH_THROUGH_ALL: i64 = 16;
-/// Why a modelled thread is refused between two planes: `Holes.AddFromToEx` was not measured.
-const MODELLED_BETWEEN: &str = "A modelled thread is not offered between two planes yet; give a \
-    `depth`, `through_all: true` or `through_next: true`, or leave out `physical_thread`.";
 
 /// How deep the thread goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,15 +102,11 @@ impl Thread {
         }
     }
 
-    /// The standard and the size must be short plain texts, a modelled thread is not taken
-    /// between two planes, and a thread depth must fit a hole of `extent`; `units` is only for
-    /// the error text.
+    /// The standard and the size must be short plain texts, and a thread depth must fit a hole
+    /// of `extent`; `units` is only for the error text.
     pub(super) fn check(&self, extent: HoleExtent, units: Units) -> Result<(), String> {
         check_text(&self.standard, "standard")?;
         check_text(&self.size, "size")?;
-        if self.physical && matches!(extent, HoleExtent::FromTo { .. }) {
-            return Err(MODELLED_BETWEEN.to_owned());
-        }
         let ThreadDepth::Finite(depth) = self.depth else {
             return Ok(());
         };

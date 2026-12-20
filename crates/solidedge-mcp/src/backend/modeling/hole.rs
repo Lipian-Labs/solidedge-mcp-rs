@@ -22,7 +22,8 @@
 //! treatment whose wall leans, in [`taper`]. What a hole takes beside its kind and extent
 //! (chamfers, what a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut
 //! at, a modelled thread's clearance) is in [`options`], and the tolerances on its sizes in
-//! [`tolerance`]. A hole between two reference planes is in `between`.
+//! [`tolerance`]. A hole between two reference planes is in `between`, with why one with a
+//! head must start on its plane.
 
 use std::f64::consts::PI;
 
@@ -423,7 +424,8 @@ pub struct HoleSpec {
 }
 
 impl HoleSpec {
-    /// The spec, when the plane, side, centres and sizes are in order.
+    /// The spec, when the plane, side, centres and sizes are in order (a hole with a head
+    /// between two planes starts on the plane).
     ///
     /// # Errors
     ///
@@ -443,6 +445,7 @@ impl HoleSpec {
             check_point(*centre, &format!("centre {}", at.saturating_add(1)))?;
         }
         self.shape.check(self.units)?;
+        self.shape.check_head_start(self.plane)?;
         self.options.check(&self.shape, self.units)?;
         self.check_spacing(self.shape.widest())?;
         Ok(self)

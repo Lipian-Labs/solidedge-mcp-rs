@@ -126,9 +126,9 @@ pub struct HoleArgs {
     /// For a tapped hole: true for a left-hand thread (default false).
     pub left_handed: Option<bool>,
     /// For a tapped hole: true to model the thread in the solid (a physical thread) instead of
-    /// a cosmetic one (default false). The size needs a pitch in the hole database; a thread
-    /// Solid Edge cannot model is refused and its hole deleted again. Refused for a tapered
-    /// pipe size (e.g. "1/8-27 NPT"): Solid Edge does not model a tapered pipe thread.
+    /// a cosmetic one (default false), also between two planes. The size needs a pitch in the
+    /// hole database; a thread Solid Edge cannot model is refused and its hole deleted again.
+    /// Refused for a tapered pipe size (e.g. "1/8-27 NPT"): Solid Edge does not model a tapered pipe thread.
     pub physical_thread: Option<bool>,
     /// For a tapped hole whose thread is not modelled: the diameter of the thread the hole is
     /// cut at, "minor" (default), "tap_drill" or "nominal".
@@ -144,12 +144,13 @@ pub struct HoleArgs {
     pub through_next: Option<bool>,
     /// The plane the hole runs from, given with `to_plane` (both or neither): a base reference
     /// plane (1, 2 or 3) or the id of a plane se_plane made, e.g. "plane-1". The hole runs
-    /// from one plane to the other, its centres still on `plane`. Takes no `side`, no
-    /// `bottom_angle` and no modelled thread. Measured with a simple hole; the order of the
-    /// planes may matter for a hole with a counterbore or countersink.
+    /// from one plane to the other, its centres still on `plane`; a simple or tapped hole in
+    /// either order. Takes no `side` and no `bottom_angle`. A counterbore, countersink or
+    /// counterdrill hole starts on `plane`, where its head sits, so for it `from_plane` must be
+    /// the same plane as `plane`.
     pub from_plane: Option<PlaneArg>,
     /// The plane the hole runs to, given with `from_plane`, named the same way; not the same
-    /// plane as `from_plane`.
+    /// plane as `from_plane`. A hole with a head ends on it.
     pub to_plane: Option<PlaneArg>,
     /// For a hole with a `depth`: the full angle of a V bottom in degrees, above 0 and below
     /// 180 (118 is a common drill point); the depth is then measured to where the cone
