@@ -18,14 +18,21 @@
 //! comment, checks that the other is refused the same exposed name before anything is sent
 //! (so no message box is left), stops exposing, clears the comment, and closes its part
 //! without saving.
+//!
+//! The limit test makes its own part with Width (2 in), puts the range 1 in to 3 in on it,
+//! checks that 4 in is refused and 2.5 in taken, that a range without the value is refused,
+//! puts the list 1 in, 2.5 in, 3 in and checks that 2 in is refused, removes the limit, then
+//! gives Half = Width/2 the range 0.5 in to 1.5 in and checks that Width = 4 in names Half as
+//! held back by its limit; it closes its part without saving.
 
 use std::f64::consts::PI;
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::formula::FormulaRefusal;
+use solidedge_mcp::backend::variable_set::limits::{Limit, LimitGiven};
 use solidedge_mcp::backend::variable_set::{
-    Change, DimensionName, ExposeBlock, Marks, MarksDone, MarksState, NameKind, SetAction,
-    SetResult, ValueUnits, VariableRefusal,
+    Change, DimensionName, ExposeBlock, LimitAsk, LimitBlock, LimitPut, LimitState, Marks,
+    MarksDone, MarksState, NameKind, SetAction, SetResult, ValueUnits, VariableRefusal,
 };
 use solidedge_mcp::backend::{
     Backend, BackendError, CloseSpec, ComBackend, DialogInfo, DocId, Element, ErrorKind,
@@ -123,6 +130,45 @@ mod support {
         match done {
             MarksDone::Put { after, refused, .. } if refused.is_empty() => after,
             other => panic!("{label}: {other:?}"),
+        }
+    }
+
+    /// A limit in inches.
+    pub(crate) fn limit_in(given: &LimitGiven) -> LimitAsk {
+        LimitAsk::new(given, Some(ValueUnits::Inch)).unwrap().expect("a limit")
+    }
+
+    /// The range `min` to `max` inches, both ends allowed.
+    pub(crate) fn range_in(min: f64, max: f64) -> LimitAsk {
+        limit_in(&LimitGiven { min: Some(min), max: Some(max), ..LimitGiven::default() })
+    }
+
+    /// Set `change` and `limit` on `name` in `doc`, the numbers in inches.
+    pub(crate) fn set_limit(
+        backend: &ComBackend,
+        doc: DocId,
+        (name, change, limit): (&str, Change, Option<LimitAsk>),
+    ) -> VariableSetDone {
+        let spec = VariableSetSpec::new(doc, name, change).unwrap();
+        let spec = spec.with_limit(limit).unwrap().with_units(Some(ValueUnits::Inch));
+        let done = timed(&format!("limit {name}"), || backend.variable_set(&spec));
+        println!("  outcome {:?}", done.outcome);
+        done
+    }
+
+    /// The limit read back after a limit was sent without a refusal.
+    pub(crate) fn limit_read(label: &str, done: VariableSetDone) -> LimitState {
+        let limit = changed(label, done).limit.unwrap_or_else(|| panic!("{label}: no limit"));
+        assert_eq!(limit.put, Some(LimitPut::Sent { refused: None }), "{label}");
+        limit.after
+    }
+
+    /// Whether `state` is the limit `asked` put.
+    pub(crate) fn holds_asked(state: &LimitState, asked: &LimitAsk) -> bool {
+        match (state, asked) {
+            (LimitState::Limited(held), LimitAsk::Put { limit, .. }) => held.same(limit),
+            (LimitState::NoLimit, LimitAsk::Clear) => true,
+            _ => false,
         }
     }
 
@@ -270,6 +316,67 @@ fn a_variable_is_exposed_and_commented_and_a_name_in_use_is_refused() {
     let undo = Marks::new(Some(false), None, Some("")).unwrap();
     let hidden = read_back("un-expose Width", mark(&backend, doc, ("Width", undo)));
     assert_eq!(hidden, state(false, "Tube OD", ""));
+
+    let discard = CloseSpec { document: doc, discard: true };
+    let closed = timed("close (discard)", || backend.document_close(&discard));
+    let closed = closed.unwrap_or_else(|refusal| panic!("close was refused: {refusal}"));
+    assert!(closed.count_dropped(), "{closed:?}");
+}
+
+#[test]
+#[ignore = "needs a running Solid Edge; creates one new part and closes it without saving"]
+fn a_range_refuses_a_value_outside_a_list_is_put_and_a_held_back_entry_is_named() {
+    let backend = ComBackend::solid_edge(TIMEOUT);
+    let part = match backend.part_new() {
+        Ok(part) => part,
+        Err(e) if e.kind() == ErrorKind::NotRunning => {
+            println!("part_new: Solid Edge not running; nothing is created");
+            return;
+        }
+        Err(e) => panic!("part_new failed ({:?}: {e}), stopping without retrying", e.kind()),
+    };
+    let doc = part.id;
+    let m = Units::Inch.metres();
+    changed("Width", set(&backend, doc, "Width", inches(2.0)));
+
+    let range = range_in(1.0, 3.0);
+    let put = set_limit(&backend, doc, ("Width", Change::Keep, Some(range.clone())));
+    let read = limit_read("range", put);
+    assert!(holds_asked(&read, &range), "{read:?}");
+    let outside = set(&backend, doc, "Width", inches(4.0));
+    assert!(matches!(outside.outcome, Err(VariableRefusal::Limit(LimitBlock::Outside { .. }))));
+    let inside = changed("Width to 2.5 in", set(&backend, doc, "Width", inches(2.5)));
+    let width = inside.entry.and_then(|e| e.value).expect("Width's value");
+    assert!((width - 2.5 * m).abs() < 1e-9, "Width is {width} m");
+
+    let without = set_limit(&backend, doc, ("Width", Change::Keep, Some(range_in(3.0, 4.0))));
+    let refused = match without.outcome {
+        Err(VariableRefusal::Limit(LimitBlock::WouldNotHold { value })) => value,
+        other => panic!("a range without the value: {other:?}"),
+    };
+    assert!((refused - 2.5 * m).abs() < 1e-9, "the value refused is {refused} m");
+
+    let allowed = Some(vec![1.0, 2.5, 3.0]);
+    let list = limit_in(&LimitGiven { allowed, ..LimitGiven::default() });
+    let put = set_limit(&backend, doc, ("Width", Change::Keep, Some(list.clone())));
+    let read = limit_read("list", put);
+    assert!(holds_asked(&read, &list), "{read:?}");
+    let off_list = set(&backend, doc, "Width", inches(2.0));
+    assert!(matches!(off_list.outcome, Err(VariableRefusal::Limit(LimitBlock::Outside { .. }))));
+
+    let clear = set_limit(&backend, doc, ("Width", Change::Keep, Some(LimitAsk::Clear)));
+    assert_eq!(limit_read("clear", clear), LimitState::NoLimit);
+
+    let half = Change::Formula("Width/2".to_owned());
+    changed("Half", set_limit(&backend, doc, ("Half", half, None)));
+    let put = set_limit(&backend, doc, ("Half", Change::Keep, Some(range_in(0.5, 1.5))));
+    let read = limit_read("half", put);
+    assert!(matches!(read, LimitState::Limited(Limit::Range(_))), "{read:?}");
+    let wider = set(&backend, doc, "Width", inches(4.0));
+    let held = wider.outcome.expect("Width to 4 in").held;
+    println!("  held {held:?}");
+    let half = held.iter().find(|h| h.name == "Half").expect("Half is held back");
+    assert!((half.value - 1.25 * m).abs() < 1e-9 && (half.refused - 2.0 * m).abs() < 1e-9);
 
     let discard = CloseSpec { document: doc, discard: true };
     let closed = timed("close (discard)", || backend.document_close(&discard));

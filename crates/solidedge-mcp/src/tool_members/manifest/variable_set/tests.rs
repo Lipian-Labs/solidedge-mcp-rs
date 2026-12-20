@@ -7,12 +7,26 @@ use crate::tool_members::manifest::checks::{
     Pairs, compare_named, shape_flaws, struct_body, unknown_arguments,
 };
 
-/// The COM source of `se_variable_set`: the tool, its exposure and comment, and the reader of
-/// `se_variables`, whose query arguments, entry name and exposure read it uses.
-const SOURCES: [&str; 3] = [
+/// The COM source of `se_variable_set`: the tool, its exposure and comment, its limit, and the
+/// reader of `se_variables`, whose query arguments, entry name and exposure read it uses.
+const SOURCES: [&str; 4] = [
     include_str!("../../../backend/com/modeling/variable.rs"),
     include_str!("../../../backend/com/modeling/variable/marks.rs"),
+    include_str!("../../../backend/com/modeling/variable/limits.rs"),
     include_str!("../../../backend/com/variables.rs"),
+];
+
+/// The limit members the source labels `Variable.` as every entry's, which only a variable has
+/// or the tool calls only on one: a named dimension has no `HasVariableLimit`, and the tool
+/// puts no limit on it.
+const LIMITS_OF_A_VARIABLE: [&str; 7] = [
+    "clearlimitsordiscretevalues",
+    "getvaluediscretevalues",
+    "getvalueoutofrange",
+    "getvaluerangevalues",
+    "hasvariablelimit",
+    "setvaluediscretevalues",
+    "setvaluerangevalues",
 ];
 
 /// How the source labels the types: an entry is `Variable` whether it is a variable or a
@@ -40,7 +54,7 @@ fn every_used_or_offered_member_is_named_in_the_source() {
 }
 
 #[test]
-fn the_source_drives_nothing_else_but_what_se_variables_reads() {
+fn the_source_drives_nothing_else_but_what_se_variables_reads_and_the_limits() {
     let mut expected = Pairs::new();
     for member in OF_SE_VARIABLES {
         expected.insert(pair("variable", member));
@@ -48,6 +62,9 @@ fn the_source_drives_nothing_else_but_what_se_variables_reads() {
     }
     for member in OF_THE_TABLE {
         expected.insert(pair("variablelist", member));
+    }
+    for member in LIMITS_OF_A_VARIABLE {
+        expected.insert(pair("dimension", member));
     }
     let sides = compare_named(&SE_VARIABLE_SET, &SOURCES, &NAMES);
     assert_eq!(sides.undriven, expected);
