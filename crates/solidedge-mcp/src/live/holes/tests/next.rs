@@ -8,10 +8,11 @@ use crate::backend::modeling::hole::HoleExtent;
 use crate::live::holes::{HoleArgs, hole_dry_run, hole_text, prepare_hole};
 
 /// The refusal of more than one extent.
-const SEVERAL: &str = "Give only one of `depth`, `through_all: true` and `through_next: true`.";
+const SEVERAL: &str = "Give only one of `depth`, `through_all: true`, `through_next: true` and \
+    `from_plane` with `to_plane`.";
 /// The refusal of no extent.
-const NONE: &str =
-    "Give the hole's depth as `depth`, or `through_all: true`, or `through_next: true`.";
+const NONE: &str = "Give the hole's depth as `depth`, or `through_all: true`, or \
+    `through_next: true`, or `from_plane` with `to_plane`.";
 /// What the texts of a through-next hole say in place of a calculated volume.
 const NO_CALCULATED: &str = "A through-next hole is as long as the way to the next face of the \
     body, so no volume is calculated to compare with.";
@@ -27,6 +28,7 @@ fn word(extent: HoleExtent) -> &'static str {
         HoleExtent::Finite { .. } => "finite",
         HoleExtent::ThroughAll => "all",
         HoleExtent::ThroughNext => "next",
+        HoleExtent::FromTo { .. } => "between",
     }
 }
 
@@ -61,7 +63,7 @@ fn exactly_one_of_the_three_extents_is_taken() {
 fn a_v_bottom_is_refused_as_with_through_all() {
     let err = refusal(&HoleArgs { bottom_angle: Some(118.0), ..next() });
     let said = "`bottom_angle` is for a hole with a `depth`; a through-all or through-next hole \
-                has no bottom.";
+                has no bottom,";
     assert!(err.contains(said), "{err}");
     // A bottom angle of zero is a flat bottom, as when it is left out.
     let flat = HoleArgs { bottom_angle: Some(0.0), ..next() };

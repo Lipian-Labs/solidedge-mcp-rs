@@ -8,6 +8,7 @@ use crate::backend::FeatureStatus;
 use crate::backend::modeling::hole::{HoleDone, HoleMade, Located};
 use crate::backend::modeling::{DocId, VolumeAccuracy};
 
+mod between;
 mod next;
 mod options;
 mod pipe;
@@ -48,6 +49,8 @@ pub(super) fn args() -> HoleArgs {
         depth: None,
         through_all: Some(true),
         through_next: None,
+        from_plane: None,
+        to_plane: None,
         bottom_angle: None,
         depth_to: None,
         start_chamfer: None,

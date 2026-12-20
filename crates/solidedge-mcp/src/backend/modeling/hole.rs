@@ -22,11 +22,12 @@
 //! treatment whose wall leans, in [`taper`]. What a hole takes beside its kind and extent
 //! (chamfers, what a V-bottomed hole's depth is measured to, the diameter a tapped hole is cut
 //! at, a modelled thread's clearance) is in [`options`], and the tolerances on its sizes in
-//! [`tolerance`].
+//! [`tolerance`]. A hole between two reference planes is in `between`.
 
 use std::f64::consts::PI;
 
 use super::geometry::check_point;
+use super::plane::PlaneParent;
 use super::{DocId, MAX_COORDINATE_M, Point, Side, TOLERANCE_M, Units};
 
 pub use self::counterdrill::COUNTERDRILL_ANGLE_DEFAULT_DEG;
@@ -140,6 +141,14 @@ pub enum HoleExtent {
     ThroughAll,
     /// From the plane to the next face of the body.
     ThroughNext,
+    /// From one reference plane to another (see [`HoleExtent::from_to`]); the side does not
+    /// apply.
+    FromTo {
+        /// The plane the hole starts from.
+        from: PlaneParent,
+        /// The plane it ends at.
+        to: PlaneParent,
+    },
 }
 
 /// The shape every hole of one call has, in metres and degrees.
@@ -150,7 +159,7 @@ pub struct HoleShape {
     pub diameter: f64,
     /// Its kind.
     pub kind: HoleKind,
-    /// Its depth, through all, or to the next face.
+    /// Its depth, through all, to the next face, or from one plane to another.
     pub extent: HoleExtent,
 }
 
@@ -310,9 +319,9 @@ impl HoleShape {
         PI * r * r * length + self.head_volume() + self.bottom_volume()
     }
 
-    /// [`HoleShape::volume_over`] the hole's own depth; `None` for a through-all or through-next
-    /// hole, whose length is the part's and not known here, and for a tapped hole, whose
-    /// diameter is its thread's (see [`HoleShape::cut_at`]).
+    /// [`HoleShape::volume_over`] the hole's own depth; `None` for a through-all, through-next
+    /// or from/to hole, whose length is the part's or the planes' and not known here, and for
+    /// a tapped hole, whose diameter is its thread's (see [`HoleShape::cut_at`]).
     #[must_use]
     pub fn volume(&self) -> Option<f64> {
         if let HoleKind::Tapped(_) = self.kind {
@@ -320,7 +329,7 @@ impl HoleShape {
         }
         match self.extent {
             HoleExtent::Finite { depth, .. } => Some(self.volume_over(depth)),
-            HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
+            HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => None,
         }
     }
 }
@@ -333,7 +342,7 @@ fn check_extent(extent: HoleExtent, units: Units) -> Result<Option<f64>, String>
             check_bottom_angle(bottom_angle_deg)?;
             Ok(Some(depth))
         }
-        HoleExtent::ThroughAll | HoleExtent::ThroughNext => Ok(None),
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => Ok(None),
     }
 }
 
@@ -466,6 +475,7 @@ impl HoleSpec {
     }
 }
 
+mod between;
 pub mod counterdrill;
 mod done;
 pub mod options;

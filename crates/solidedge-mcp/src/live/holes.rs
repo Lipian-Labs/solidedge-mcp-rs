@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The hole tool's arguments, checks and text: `se_hole` (offered only in `full` mode). It
-//! follows the cutout tools of [`super::cutouts`]: the server calls [`prepare_hole`] first (a
-//! dry run stops after it) and renders the backend's answer with [`hole_text`], which is an
-//! error when a hole is not confirmed. The texts are in `text`.
+//! follows the cutout tools of [`super::cutouts`]: the server calls [`prepare_hole_on`] first
+//! (a dry run stops after it) and renders the backend's answer with [`hole_text`], which is an
+//! error when a hole is not confirmed. The texts are in `text`, and the choice of the extent
+//! (a depth, through all, through next, or between two planes) in `extent`.
 //!
 //! A tapped hole takes no `diameter`: it comes from the thread `size` in the hole database the
 //! `standard` names, and only the real call can check that size (Solid Edge has no call that
@@ -18,14 +19,17 @@
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::modeling::{SideArg, UnitsArg, document_id};
+use super::modeling::{SideArg, UnitsArg, document_id, side_between};
+use super::planes::PlaneArg;
 use super::safe_text;
 use crate::backend::modeling::hole::{
     COUNTERDRILL_ANGLE_DEFAULT_DEG, COUNTERSINK_ANGLE_DEFAULT_DEG, HoleExtent, HoleKind, HoleShape,
     HoleSpec, Thread, ThreadDepth, check_count,
 };
-use crate::backend::modeling::{Point, Registered, Side, Units, length};
+use crate::backend::modeling::plane::MadePlane;
+use crate::backend::modeling::{DocId, Point, Registered, Side, Units, length};
 
+use self::extent::hole_extent;
 use self::options::hole_options;
 pub use self::options::{ChamferArg, CutDiameterArg, DepthToArg};
 pub use self::taper::{DiameterAtArg, TaperArg};
@@ -34,15 +38,6 @@ pub(super) use self::text::volume_words;
 pub use self::text::{hole_dry_run, hole_text};
 pub use self::tolerances::{ToleranceArg, TolerancesArg};
 
-/// Refusals of `se_hole`'s extent.
-const SEVERAL_EXTENTS: &str =
-    "Give only one of `depth`, `through_all: true` and `through_next: true`.";
-/// See [`SEVERAL_EXTENTS`].
-const NO_EXTENT: &str =
-    "Give the hole's depth as `depth`, or `through_all: true`, or `through_next: true`.";
-/// See [`SEVERAL_EXTENTS`].
-const BOTTOM_NEEDS_DEPTH: &str = "`bottom_angle` is for a hole with a `depth`; a through-all or \
-    through-next hole has no bottom. Leave it out, or give `depth` instead.";
 /// The words that ask for a tapped hole.
 const TAPPED_WORDS: [&str; 4] = ["tapped", "threaded", "thread", "tap"];
 /// What a counterbore lacks.
@@ -140,13 +135,22 @@ pub struct HoleArgs {
     pub cut_diameter: Option<CutDiameterArg>,
     /// With `physical_thread: true`: the clearance of the modelled thread, a length above zero.
     pub thread_clearance: Option<f64>,
-    /// The hole's depth from the plane, above zero; give exactly one of this, `through_all`
-    /// and `through_next` (a tapered hole takes only `depth`).
+    /// The hole's depth from the plane, above zero; give exactly one of this, `through_all`,
+    /// `through_next` and `from_plane` with `to_plane` (a tapered hole takes only `depth`).
     pub depth: Option<f64>,
     /// true: through the whole body.
     pub through_all: Option<bool>,
     /// true: from the plane to the next face of the body.
     pub through_next: Option<bool>,
+    /// The plane the hole runs from, given with `to_plane` (both or neither): a base reference
+    /// plane (1, 2 or 3) or the id of a plane se_plane made, e.g. "plane-1". The hole runs
+    /// from one plane to the other, its centres still on `plane`. Takes no `side`, no
+    /// `bottom_angle` and no modelled thread. Measured with a simple hole; the order of the
+    /// planes may matter for a hole with a counterbore or countersink.
+    pub from_plane: Option<PlaneArg>,
+    /// The plane the hole runs to, given with `from_plane`, named the same way; not the same
+    /// plane as `from_plane`.
+    pub to_plane: Option<PlaneArg>,
     /// For a hole with a `depth`: the full angle of a V bottom in degrees, above 0 and below
     /// 180 (118 is a common drill point); the depth is then measured to where the cone
     /// starts (see `depth_to`). 0 or left out: a flat bottom. A tapered hole takes it only
@@ -170,7 +174,8 @@ pub struct HoleArgs {
     /// tolerance is stored on the hole and does not change the solid.
     pub tolerances: Option<TolerancesArg>,
     /// "right" (default) or "left": the side of the plane the holes go into, named as for
-    /// se_extrude. A side that points away from the material removes nothing.
+    /// se_extrude. A side that points away from the material removes nothing. Leave it out
+    /// with `from_plane` and `to_plane`.
     pub side: Option<SideArg>,
     /// Check only; send nothing. A tapped hole's size, and whether its thread can be modelled,
     /// are checked when the hole is made.
@@ -322,31 +327,15 @@ fn hole_kind(args: &HoleArgs, units: Units) -> Result<HoleKind, String> {
     Ok(kind)
 }
 
-/// How far the hole goes: exactly one of `depth`, `through_all` and `through_next`.
-fn hole_extent(args: &HoleArgs, units: Units) -> Result<HoleExtent, String> {
-    // A bottom angle of zero is a flat bottom, as when it is left out.
-    let bottom_angle_deg = args.bottom_angle.filter(|angle| *angle != 0.0);
-    let through_all = args.through_all == Some(true);
-    let through_next = args.through_next == Some(true);
-    match (args.depth, through_all, through_next) {
-        (Some(_), true, _) | (Some(_), _, true) | (None, true, true) => {
-            Err(SEVERAL_EXTENTS.to_owned())
-        }
-        (None, false, false) => Err(NO_EXTENT.to_owned()),
-        (None, ..) if bottom_angle_deg.is_some() => Err(BOTTOM_NEEDS_DEPTH.to_owned()),
-        (None, true, false) => Ok(HoleExtent::ThroughAll),
-        (None, false, true) => Ok(HoleExtent::ThroughNext),
-        (Some(depth), false, false) => {
-            let depth = length(depth, units, "depth")?;
-            Ok(HoleExtent::Finite { depth, bottom_angle_deg })
-        }
-    }
-}
-
 /// The shape of every hole: a tapped hole's from its thread, any other from its `diameter`.
-fn hole_shape(args: &HoleArgs, units: Units) -> Result<HoleShape, String> {
+/// `site` is the document and the planes `se_plane` made, for a from/to extent.
+fn hole_shape(
+    args: &HoleArgs,
+    units: Units,
+    site: (DocId, &[MadePlane]),
+) -> Result<HoleShape, String> {
     let kind = hole_kind(args, units)?;
-    let extent = hole_extent(args, units)?;
+    let extent = hole_extent(args, units, site)?;
     if let HoleKind::Tapped(thread) = kind {
         return Ok(HoleShape::tapped(thread, extent));
     }
@@ -355,24 +344,50 @@ fn hole_shape(args: &HoleArgs, units: Units) -> Result<HoleShape, String> {
     Ok(HoleShape { diameter, kind, extent })
 }
 
-/// `se_hole`'s checks: the id, the kind with its own sizes, exactly one extent, the options,
-/// and the centres and sizes converted to metres and checked against each other.
+/// The side the holes go into: `side`, or "right" when it is left out. A hole between two
+/// planes takes none, so a `side` given with them is refused as for an extrusion.
+fn hole_side(extent: HoleExtent, side: Option<SideArg>) -> Result<Side, String> {
+    match (extent, side) {
+        (HoleExtent::FromTo { .. }, Some(_)) => Err(side_between("hole")),
+        (_, side) => Ok(side.map_or(Side::Right, SideArg::side)),
+    }
+}
+
+/// `se_hole`'s checks when no plane `se_plane` made is known (see [`prepare_hole_on`], which
+/// the server calls).
 ///
 /// # Errors
 ///
 /// The text of an error result.
 pub fn prepare_hole(args: &HoleArgs, registered: &Registered) -> Result<HoleSpec, String> {
+    prepare_hole_on(args, registered, &[])
+}
+
+/// `se_hole`'s checks: the id, the kind with its own sizes, exactly one extent (planes of the
+/// document: a base plane or one of `planes`, the planes `se_plane` made), the side (none
+/// between two planes), the options, and the centres and sizes converted to metres and
+/// checked against each other.
+///
+/// # Errors
+///
+/// The text of an error result.
+pub fn prepare_hole_on(
+    args: &HoleArgs,
+    registered: &Registered,
+    planes: &[MadePlane],
+) -> Result<HoleSpec, String> {
     let document = document_id(&args.document, registered)?;
     check_count(args.at.len())?;
     let units = args.units.units();
-    let shape = hole_shape(args, units)?;
+    let shape = hole_shape(args, units, (document, planes))?;
     let options = hole_options(args, units)?;
     let metres = units.metres();
     let centres = args.at.iter().map(|c| Point { x: c.x * metres, y: c.y * metres }).collect();
-    let side = args.side.map_or(Side::Right, SideArg::side);
+    let side = hole_side(shape.extent, args.side)?;
     HoleSpec { document, plane: args.plane, side, centres, shape, options, units }.checked()
 }
 
+mod extent;
 mod options;
 mod taper;
 mod text;

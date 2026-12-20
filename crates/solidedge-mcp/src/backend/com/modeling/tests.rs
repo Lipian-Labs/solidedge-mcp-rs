@@ -26,6 +26,7 @@ mod extent;
 pub(in crate::backend::com) mod fake;
 mod from_to;
 mod hole;
+mod hole_from_to;
 mod hole_options;
 mod hole_pipe;
 mod hole_taper;

@@ -21,6 +21,10 @@
 //!   (right), as for a protrusion. One hole data per hole: two holes sharing one share its
 //!   depth. A through-next hole ends at the next face of the body (in a plain block, the far
 //!   face); its `ExtentType` reads 14 (13 finite, 16 through all), which the tool does not read.
+//! - Between two reference planes: `Holes.AddFromTo(profile, from plane, to plane, hole data)`
+//!   (method), with no side; the planes are fetched as for a from/to extrusion (see `between`
+//!   and `from_to`). Measured with a simple hole: it runs exactly between the planes, and its
+//!   `ExtentType` reads 15. Its `Ex` form is not used: a modelled thread is refused there.
 //! - For a tapped hole whose thread is to be modelled only: `Holes.AddFiniteEx(profile, side,
 //!   depth, hole data, true)`, `Holes.AddThroughAllEx(profile, side, hole data, true)` or
 //!   `Holes.AddThroughNextEx(profile, side, hole data, true)`, the same calls with one more
@@ -52,10 +56,12 @@
 
 use se_com::automation::{Handle, Target, Value};
 
+use self::between::with_planes;
 use self::data::hole_data;
 use self::errors::{no_body, noting_added, undone};
 use self::locate::locate;
 use super::feature::{Part, open_part};
+use super::from_to::Planes;
 use super::registry::Registry;
 use super::volume::{VolumeRead, body_facts};
 use super::{call_object, get_object, integer, refusal};
@@ -87,13 +93,18 @@ struct Site<'a> {
     available: i64,
     /// The plane's name.
     plane_name: Option<String>,
+    /// The two planes of a from/to hole, set by `between::with_planes`; `None` for any other.
+    between: Option<Planes>,
 }
 
 impl Site<'_> {
-    /// Release every handle.
-    fn release<A: Automation>(&self, reader: &mut Reader<'_, A>) {
+    /// Release every handle, and the base planes fetched for a from/to hole.
+    fn release<A: Automation>(self, reader: &mut Reader<'_, A>) {
         for h in [self.models, self.holes, self.datas, self.sets, self.planes, self.plane] {
             reader.release(h);
+        }
+        if let Some(between) = self.between {
+            between.release(reader);
         }
     }
 }
@@ -127,6 +138,7 @@ pub(in crate::backend::com) fn hole<A: Automation>(
     let (part, existing) = open_part(reader, doc)?;
     let before = volume_before(reader, (&part, existing), spec.document)?;
     let site = open_site(reader, &part, spec)?;
+    let site = with_planes(reader, registry, site)?;
     let plane_name = site.plane_name.clone();
     let mut done = HoleDone {
         plane_name,
@@ -201,7 +213,8 @@ fn open_site<'a, A: Automation>(
     let datas = get_object(reader, doc, "HoleDataCollection", what)?;
     let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
     let models = part.models;
-    Ok(Site { spec, models, holes, datas, sets, planes, plane, available, plane_name })
+    let between = None;
+    Ok(Site { spec, models, holes, datas, sets, planes, plane, available, plane_name, between })
 }
 
 /// One centre: its own hole data, checked (a tapped hole's thread and a fit class read
@@ -250,9 +263,9 @@ fn on_profile<A: Automation>(
     let name = reader.string(t, "Name", "Hole.Name")?;
     let depth = match site.spec.shape.extent {
         HoleExtent::Finite { .. } => reader.float(t, "Depth", "Hole.Depth")?,
-        // Measured: `Depth` fails for a through-all hole. A through-next hole has no depth
-        // of its own either.
-        HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
+        // Measured: `Depth` fails for a through-all hole. A through-next or from/to hole has
+        // no depth of its own either.
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => None,
     };
     reader.release(feature);
     hide(reader, profile)?;
@@ -315,19 +328,21 @@ fn centre_profile<A: Automation>(
 }
 
 /// `Holes.AddFinite`, `Holes.AddThroughAll` or `Holes.AddThroughNext` on the first model, or
-/// their `Ex` form with the physical thread `true` last when the thread is to be modelled: the
-/// new hole.
+/// their `Ex` form with the physical thread `true` last when the thread is to be modelled, or
+/// `Holes.AddFromTo` with the site's two planes and no side: the new hole.
 fn add_feature<A: Automation>(
     reader: &mut Reader<'_, A>,
     site: &Site<'_>,
     (profile, data): (Handle, Handle),
 ) -> Result<Handle, BackendError> {
     let shape = &site.spec.shape;
-    let (profile, data) = (Value::Object(profile), Value::Object(data));
+    let (object, held) = (Value::Object(profile), Value::Object(data));
     let side = Value::Int(site.spec.side.constant());
-    let mut args = match shape.extent {
-        HoleExtent::Finite { depth, .. } => vec![profile, side, Value::Float(depth), data],
-        HoleExtent::ThroughAll | HoleExtent::ThroughNext => vec![profile, side, data],
+    let mut args = match (shape.extent, &site.between) {
+        (HoleExtent::Finite { depth, .. }, _) => vec![object, side, Value::Float(depth), held],
+        (HoleExtent::ThroughAll | HoleExtent::ThroughNext, _) => vec![object, side, held],
+        (HoleExtent::FromTo { .. }, Some(between)) => between.hole_arguments(profile, data),
+        (HoleExtent::FromTo { .. }, None) => return Err(planes_missing()),
     };
     let physical = shape.models_thread();
     if physical {
@@ -338,15 +353,25 @@ fn add_feature<A: Automation>(
 }
 
 /// The `Holes` method that adds a hole of `extent`, and its name for errors: the `Ex` form,
-/// which takes the physical thread last, only for a thread that is to be modelled.
+/// which takes the physical thread last, only for a thread that is to be modelled. A from/to
+/// hole has no `Ex` form here: a modelled thread is refused between planes (`Thread::check`).
 fn add_method(extent: HoleExtent, physical: bool) -> (&'static str, &'static str) {
     match (extent, physical) {
+        (HoleExtent::FromTo { .. }, _) => ("AddFromTo", "Holes.AddFromTo"),
         (HoleExtent::Finite { .. }, false) => ("AddFinite", "Holes.AddFinite"),
         (HoleExtent::Finite { .. }, true) => ("AddFiniteEx", "Holes.AddFiniteEx"),
         (HoleExtent::ThroughAll, false) => ("AddThroughAll", "Holes.AddThroughAll"),
         (HoleExtent::ThroughAll, true) => ("AddThroughAllEx", "Holes.AddThroughAllEx"),
         (HoleExtent::ThroughNext, false) => ("AddThroughNext", "Holes.AddThroughNext"),
         (HoleExtent::ThroughNext, true) => ("AddThroughNextEx", "Holes.AddThroughNextEx"),
+    }
+}
+
+/// The error for a from/to hole whose site holds no planes: `between::with_planes` sets them
+/// before any hole, so this stops the call before a wrong add instead.
+fn planes_missing() -> BackendError {
+    BackendError::Failed {
+        cause: "the from/to hole's planes were not fetched, so no hole was added".to_owned(),
     }
 }
 
@@ -403,6 +428,7 @@ pub(super) fn hide<A: Automation>(
     Ok(())
 }
 
+mod between;
 mod data;
 mod errors;
 mod locate;

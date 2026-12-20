@@ -41,12 +41,13 @@ async fn a_through_next_hole_arrives_as_its_own_extent_and_is_named_in_the_texts
 async fn more_than_one_extent_and_a_v_bottom_are_refused_with_nothing_sent() {
     let backend = seeded();
     let client = connect(Mode::Full, Arc::clone(&backend)).await;
-    let several = "Give only one of `depth`, `through_all: true` and `through_next: true`.";
+    let several = "Give only one of `depth`, `through_all: true`, `through_next: true` and \
+                   `from_plane` with `to_plane`.";
     for (extra, expected) in [
         (json!({"depth": 10, "through_next": true}), several),
         (json!({"through_all": true, "through_next": true}), several),
         (json!({"depth": 10, "through_all": true, "through_next": true}), several),
-        (json!({"through_next": false}), "or `through_all: true`, or `through_next: true`."),
+        (json!({"through_next": false}), "or `through_all: true`, or `through_next: true`, or"),
         (json!({"through_next": true, "bottom_angle": 118}), "`bottom_angle` is for a hole with"),
     ] {
         let text = answer(&client, hole(extra), true).await;
