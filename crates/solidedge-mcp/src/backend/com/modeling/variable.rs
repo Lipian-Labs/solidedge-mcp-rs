@@ -12,7 +12,9 @@
 //! Afterwards `Models` -> `Count`, `Item(1)` and the body's volume (see `volume`), and
 //! `DesignEdgebarFeatures` -> `Count`, `Item` -> `Status`, `Name` (gets and methods as
 //! `se_features` reads them), and the window is framed. The exposure and the comment of an
-//! entry are set in `marks`, after the change or alone.
+//! entry are set in `marks`, its limit in `limits`, after the change or alone; `limits` also
+//! checks a value against the entry's limit before it is sent, and tells which of the entries
+//! re-read their limit held back.
 //!
 //! Measured on Solid Edge 2026: `Add("Width", "2 in")` gives the value 0.0508 m and an empty
 //! formula; Solid Edge reformats a formula's text (`Width/2` reads back `Width /2`); a refused
@@ -33,10 +35,11 @@ use crate::backend::features::FeatureStatus;
 use crate::backend::formula::{TableEntry, dependents, find_loop, same};
 use crate::backend::modeling::Needs;
 use crate::backend::variable_set::{
-    Change, EntryState, MAX_DEPENDENTS, MAX_FEATURES_CHECKED, MAX_SCAN, Scan, SetAction, SetResult,
-    VariableRefusal, VariableSetDone, VariableSetSpec,
+    Change, EntryState, LimitBlock, MAX_DEPENDENTS, MAX_FEATURES_CHECKED, MAX_SCAN, Scan,
+    SetAction, SetResult, VariableRefusal, VariableSetDone, VariableSetSpec,
 };
 
+mod limits;
 mod marks;
 
 /// Where a change goes.
@@ -75,23 +78,63 @@ pub(in crate::backend::com) fn variable_set<A: Automation>(
     Ok(VariableSetDone { name, action, scan, outcome })
 }
 
-/// Check (the exposure asked for too, before anything is sent), send, and re-read; then set
-/// the exposure and comment asked for.
+/// Check (the exposure and the limit asked for too, before anything is sent), send, and
+/// re-read; then set the exposure, comment and limit asked for.
 fn change<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
     spec: &VariableSetSpec,
 ) -> Result<Result<SetResult, VariableRefusal>, BackendError> {
-    if matches!(spec.change, Change::Keep) {
-        return marks::keep(reader, at, spec);
+    let keep = matches!(spec.change, Change::Keep);
+    if keep && at.entry.is_none() {
+        // Nothing was given to add the name with.
+        return Ok(Err(VariableRefusal::NotThere));
     }
+    let clear_first = match checks(reader, at, spec)? {
+        Ok(clear_first) => clear_first,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    if keep {
+        return keep_value(reader, at, spec).map(Ok);
+    }
+    let before = body_volume(reader, at.doc)?;
+    if clear_first && let Some(why) = limits::clear_first(reader, at)? {
+        return Ok(Err(VariableRefusal::Limit(LimitBlock::NotCleared(why))));
+    }
+    if let Err(refusal) = send(reader, at, spec)? {
+        return Ok(Err(refusal));
+    }
+    view::frame(reader, at.doc)?;
+    let mut result = after(reader, at)?;
+    result.volume_before = before.volume;
+    result.volume_accuracy = result.volume_accuracy.with(before.accuracy);
+    result.marks = marks::set(reader, at, &spec.marks)?;
+    result.limit = limits::finish(reader, at, (spec, clear_first))?;
+    Ok(Ok(result))
+}
+
+/// Every check before anything is sent: ours on the formula, value and units, the exposure,
+/// and the limit. Whether the entry's old limit is to be removed before the change.
+fn checks<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    at: &Place<'_>,
+    spec: &VariableSetSpec,
+) -> Result<Result<bool, VariableRefusal>, BackendError> {
     if let Some(refusal) = precheck(reader, at, spec)? {
         return Ok(Err(refusal));
     }
     if let Some(block) = marks::preflight(reader, at, &spec.marks)? {
         return Ok(Err(VariableRefusal::Exposure(block)));
     }
-    let before = body_volume(reader, at.doc)?;
+    Ok(limits::preflight(reader, at, spec)?.map_err(VariableRefusal::Limit))
+}
+
+/// `Variables.Add` or `Variables.Edit`; Solid Edge's refusal of the formula as `Err`.
+fn send<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    at: &Place<'_>,
+    spec: &VariableSetSpec,
+) -> Result<Result<(), VariableRefusal>, BackendError> {
     let (member, what) = match at.entry {
         Some(_) => ("Edit", "Variables.Edit"),
         None => ("Add", "Variables.Add"),
@@ -106,12 +149,19 @@ fn change<A: Automation>(
         Err(Refused::Known(code)) => return Ok(Err(VariableRefusal::SolidEdge(code))),
         Err(Refused::Other(cause)) => return Err(BackendError::Failed { cause }),
     }
-    view::frame(reader, at.doc)?;
-    let mut result = after(reader, at)?;
-    result.volume_before = before.volume;
-    result.volume_accuracy = result.volume_accuracy.with(before.accuracy);
-    result.marks = marks::set(reader, at, &spec.marks)?;
-    Ok(Ok(result))
+    Ok(Ok(()))
+}
+
+/// Set only the exposure, comment and limit of an existing entry; `checks` ran before.
+fn keep_value<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    at: &Place<'_>,
+    spec: &VariableSetSpec,
+) -> Result<SetResult, BackendError> {
+    let marks = marks::set(reader, at, &spec.marks)?;
+    let limit = limits::finish(reader, at, (spec, false))?;
+    let entry = read_entry(reader, at.variables, at.name)?;
+    Ok(SetResult { entry, marks, limit, ..SetResult::default() })
 }
 
 /// Our own refusals: a loop the formula would close; a value for an entry with a formula
@@ -138,22 +188,24 @@ fn precheck<A: Automation>(
     Ok(kind.filter(|k| !units.fits(*k)).map(VariableRefusal::Units))
 }
 
-/// The entry, its direct dependents, the body and the feature statuses after the change.
+/// The entry, its direct dependents and what their limits held back, the body and the
+/// feature statuses after the change.
 fn after<A: Automation>(
     reader: &mut Reader<'_, A>,
     at: &Place<'_>,
 ) -> Result<SetResult, BackendError> {
-    let entry = read_entry(reader, at.variables, at.name)?;
+    let (entry, held) = limits::read_entry_held(reader, at.variables, at.name)?;
     let names = dependents(at.name, at.table);
     let mut result = SetResult {
         entry,
+        held: held.into_iter().collect(),
         more_dependents: names.len().saturating_sub(MAX_DEPENDENTS),
         ..SetResult::default()
     };
     for name in names.iter().take(MAX_DEPENDENTS) {
-        if let Some(state) = read_entry(reader, at.variables, name)? {
-            result.dependents.push(state);
-        }
+        let (state, held) = limits::read_entry_held(reader, at.variables, name)?;
+        result.dependents.extend(state);
+        result.held.extend(held);
     }
     let after = body_volume(reader, at.doc)?;
     (result.volume_after, result.volume_accuracy) = (after.volume, after.accuracy);
@@ -208,12 +260,22 @@ pub(super) fn read_entry<A: Automation>(
     name: &str,
 ) -> Result<Option<EntryState>, BackendError> {
     let Some(entry) = translate(reader, variables, name)? else { return Ok(None) };
+    let state = entry_state(reader, entry, name);
+    reader.release(entry);
+    state.map(Some)
+}
+
+/// An entry's value, formula and units type; `name` is its name.
+fn entry_state<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    entry: Handle,
+    name: &str,
+) -> Result<EntryState, BackendError> {
     let t = Target::from(entry);
     let value = reader.float(t, "Value", "Variable.Value")?;
     let formula = reader.string(t, "Formula", "Variable.Formula")?;
     let units = reader.integer(t, "UnitsType", "Variable.UnitsType")?;
-    reader.release(entry);
-    Ok(Some(EntryState { name: name.to_owned(), value, formula, units }))
+    Ok(EntryState { name: name.to_owned(), value, formula, units })
 }
 
 /// The names of the features whose status is failed (at most [`MAX_FEATURES_CHECKED`] are

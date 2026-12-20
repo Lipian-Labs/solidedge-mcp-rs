@@ -11,7 +11,8 @@
 //! accepts it and changes nothing. Before a formula is sent, the table's names and formulas are
 //! read (at most [`MAX_SCAN`] entries) and a loop is refused with its path
 //! ([`formula::find_loop`]). The exposure and the comment of an existing entry are in
-//! [`marks`]; a request may set only those ([`Change::Keep`]).
+//! [`marks`], its range or list of allowed values in [`limits`]; a request may set only those
+//! ([`Change::Keep`]).
 //!
 //! # Naming dimensions
 //!
@@ -26,8 +27,10 @@ use super::modeling::{
     DocId, Element, MAX_COORDINATE_M, MAX_ELEMENTS, SketchSpec, Units, VolumeAccuracy,
 };
 
+pub mod limits;
 pub mod marks;
 
+pub use limits::{HeldBack, LimitAsk, LimitBlock, LimitDone, LimitPut, LimitState};
 pub use marks::{ExposeBlock, Marks, MarksDone, MarksState};
 
 /// The most entries of the variable table read for the loop check.
@@ -124,7 +127,7 @@ pub enum Change {
         /// Its unit.
         units: ValueUnits,
     },
-    /// Neither: the value and formula stay, and only the [`Marks`] are set.
+    /// Neither: the value and formula stay, and only the [`Marks`] and the limit are set.
     Keep,
 }
 
@@ -154,6 +157,8 @@ pub struct VariableSetSpec {
     pub units: Option<ValueUnits>,
     /// The exposure and comment to set after the change; empty when none is asked.
     pub marks: Marks,
+    /// The limit to set after the change, or to clear; `None` when none is asked.
+    pub limit: Option<LimitAsk>,
 }
 
 impl VariableSetSpec {
@@ -175,14 +180,15 @@ impl VariableSetSpec {
                     ));
                 }
             }
-            Change::Value { value, units } => check_value(*value, *units)?,
+            Change::Value { value, units } => check_number("`value`", *value, *units)?,
             Change::Keep => {}
         }
         let units = match &change {
             Change::Formula(_) | Change::Keep => None,
             Change::Value { units, .. } => Some(*units),
         };
-        Ok(Self { document, name: name.to_owned(), change, units, marks: Marks::default() })
+        let name = name.to_owned();
+        Ok(Self { document, name, change, units, marks: Marks::default(), limit: None })
     }
 
     /// The same request, also setting the exposure and comment of `marks`.
@@ -190,6 +196,20 @@ impl VariableSetSpec {
     pub fn with_marks(mut self, marks: Marks) -> Self {
         self.marks = marks;
         self
+    }
+
+    /// The same request, also setting or clearing the limit; a limit must hold the value the
+    /// request sets.
+    ///
+    /// # Errors
+    ///
+    /// A sentence saying the limit does not hold the value.
+    pub fn with_limit(mut self, limit: Option<LimitAsk>) -> Result<Self, String> {
+        if let Some(limit) = &limit {
+            limit.holds_change(&self.change)?;
+        }
+        self.limit = limit;
+        Ok(self)
     }
 
     /// The same request, its formula giving a variable in `units`.
@@ -207,7 +227,9 @@ impl VariableSetSpec {
     }
 }
 
-fn check_value(value: f64, units: ValueUnits) -> Result<(), String> {
+/// Whether `value` in `units` is a finite number of a size a variable takes; `what` names the
+/// argument in the sentence, in backticks.
+fn check_number(what: &str, value: f64, units: ValueUnits) -> Result<(), String> {
     let (size, most, limit) = match units {
         ValueUnits::Inch => (value * Units::Inch.metres(), MAX_COORDINATE_M, "m"),
         ValueUnits::Millimetre => (value * Units::Millimetre.metres(), MAX_COORDINATE_M, "m"),
@@ -215,7 +237,7 @@ fn check_value(value: f64, units: ValueUnits) -> Result<(), String> {
         ValueUnits::Scalar => (value, MAX_SCALAR, "(no unit)"),
     };
     if !value.is_finite() || size.abs() > most {
-        return Err(format!("`value` is {value}; give a finite number of at most {most} {limit}."));
+        return Err(format!("{what} is {value}; give a finite number of at most {most} {limit}."));
     }
     Ok(())
 }
@@ -262,7 +284,7 @@ impl Scan {
 }
 
 /// Why nothing was changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum VariableRefusal {
     /// The formula would close this loop (found by this server; nothing was sent).
     Loop(Vec<String>),
@@ -277,6 +299,9 @@ pub enum VariableRefusal {
     NotThere,
     /// The entry cannot be exposed as asked (found by this server; nothing was sent).
     Exposure(ExposeBlock),
+    /// The value is outside the entry's limit, or the limit asked cannot be put (found by this
+    /// server; nothing was sent).
+    Limit(LimitBlock),
 }
 
 /// What followed a change.
@@ -300,6 +325,11 @@ pub struct SetResult {
     pub features_read: bool,
     /// How setting the exposure and comment went; `None` when none was asked.
     pub marks: Option<MarksDone>,
+    /// The limit asked and the limit read back; `None` when none was asked and the entry was
+    /// not found again.
+    pub limit: Option<LimitDone>,
+    /// The entry and the dependents re-read that their limit held back.
+    pub held: Vec<HeldBack>,
 }
 
 /// What `se_variable_set` did.

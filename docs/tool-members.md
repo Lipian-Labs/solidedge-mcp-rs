@@ -82,9 +82,9 @@ For each modeling tool, the API types it drives and how many of their members th
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `Variables` | 17 | 4 | 2 | 3 | 8 |
 | `VariableList` | 5 | 2 | 0 | 1 | 2 |
-| `variable` | 51 | 3 | 6 | 5 | 37 |
+| `variable` | 51 | 7 | 9 | 6 | 29 |
 | `Dimension` | 145 | 4 | 5 | 100 | 36 |
-| All types | 218 | 13 | 13 | 109 | 83 |
+| All types | 218 | 17 | 16 | 110 | 75 |
 
 ## `se_feature_suppress`
 

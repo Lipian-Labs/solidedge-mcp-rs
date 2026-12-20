@@ -2,7 +2,8 @@
 //! `se_variable_set`'s arguments, checks and text (offered only in `full` mode), and the
 //! `dimension_names` `se_sketch` takes. Everything here runs without Solid Edge: the server
 //! calls [`prepare_variable_set`] first (a dry run stops after it) and renders the backend's
-//! answer with [`set_text`]. The exposure and the comment are in `marks`.
+//! answer with [`set_text`]. The exposure and the comment are in `marks`, the limit in
+//! `limits`.
 
 use std::fmt::Write as _;
 
@@ -15,12 +16,13 @@ use crate::backend::constraints::{ConstraintPlan, ConstraintReport};
 use crate::backend::formula::loop_text;
 use crate::backend::modeling::{Needs, Registered, SketchSpec};
 use crate::backend::variable_set::{
-    Change, DimensionName, EntryState, NameDone, NameKind, Named, Scan, SetAction, SetResult,
-    UNITS_ANGLE, UNITS_DISTANCE, ValueUnits, VariableRefusal, VariableSetDone, VariableSetSpec,
-    unplanned,
+    Change, DimensionName, EntryState, LimitAsk, NameDone, NameKind, Named, Scan, SetAction,
+    SetResult, UNITS_ANGLE, UNITS_DISTANCE, ValueUnits, VariableRefusal, VariableSetDone,
+    VariableSetSpec, unplanned,
 };
 use crate::backend::variables::units_label;
 
+mod limits;
 mod marks;
 
 /// Metres per inch.
@@ -29,6 +31,14 @@ const INCH_M: f64 = 0.0254;
 const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
 /// The most characters of a formula shown.
 pub(super) const SHOWN_FORMULA: usize = 300;
+/// What is said for `units` with neither a formula, a value nor a limit's numbers.
+const UNITS_ALONE: &str = "`units` goes with `formula` or `value`, or with `min`, `max` and \
+                           `allowed`; leave it out to set only the exposure, the comment or \
+                           `clear_limit`.";
+/// What is said when nothing is asked.
+const NOTHING_ASKED: &str = "Give `formula` (like \"Width/2\") or `value` with `units`; or, for \
+                             a variable that exists, `expose`, `expose_name` or `comment`, a \
+                             limit (`min`, `max`, `allowed`) or `clear_limit: true`.";
 
 /// The unit of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -68,14 +78,15 @@ pub struct VariableSetArgs {
     pub name: String,
     /// A formula, e.g. "Width/2", "2 in" or "IF(Width > 2 in, 1 in, 0.5 in)", using names of
     /// this document only. Give this or `value`; neither is needed when only `expose`,
-    /// `expose_name` or `comment` of an existing entry is set.
+    /// `expose_name`, `comment` or the limit of an existing entry is set.
     #[schemars(length(max = 256))]
     pub formula: Option<String>,
-    /// A value in `units`. Give this or `formula`; an entry that has a formula takes no value.
+    /// A value in `units`. Give this or `formula`; an entry that has a formula takes no value,
+    /// and a value outside the entry's limit is refused.
     pub value: Option<f64>,
     /// The unit of `value`: "in", "mm", "deg" or "none". With a `formula` it says what a new
     /// variable is: give "deg" for an angle and "none" for a count or a switch; without it a new
-    /// variable is a distance.
+    /// variable is a distance. It is the unit of `min`, `max` and `allowed` too, which need it.
     pub units: Option<ValueUnitsArg>,
     /// true exposes the entry as a custom property of the file, under the exposed name it has
     /// or else its own name; false stops exposing it and keeps the exposed name.
@@ -87,6 +98,23 @@ pub struct VariableSetArgs {
     /// The entry's comment (at most 256 characters, one line); "" clears it.
     #[schemars(length(max = 256))]
     pub comment: Option<String>,
+    /// The lowest value the variable may take, in `units`: a range limit, with `max` or alone.
+    /// Set after the value or formula; a range that does not hold the variable's value is
+    /// refused. Variables only, not named dimensions.
+    pub min: Option<f64>,
+    /// The highest value the variable may take, in `units`, with `min` or alone; `min` must be
+    /// below it.
+    pub max: Option<f64>,
+    /// true leaves `min` itself out (more than `min`); default false (at least `min`).
+    pub min_exclusive: Option<bool>,
+    /// true leaves `max` itself out (less than `max`); default false (at most `max`).
+    pub max_exclusive: Option<bool>,
+    /// The only values the variable may take, in `units`, e.g. [1, 2, 3] (at most 64): a list
+    /// limit instead of a range. It must hold the variable's value.
+    #[schemars(length(min = 1, max = 64))]
+    pub allowed: Option<Vec<f64>>,
+    /// true removes the variable's limit, a range or a list.
+    pub clear_limit: Option<bool>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
 }
@@ -143,9 +171,9 @@ pub fn dimension_names(args: Option<&[DimensionNameArg]>) -> Result<Vec<Dimensio
     Ok(out)
 }
 
-/// `se_variable_set`'s checks: the id, the exposure and comment, exactly one of formula or
-/// value (or neither when an exposure or a comment is given), the name, the formula or the
-/// value with its unit.
+/// `se_variable_set`'s checks: the id, the exposure and comment, the limit, exactly one of
+/// formula or value (or neither when an exposure, a comment or a limit is given), the name, the
+/// formula or the value with its unit, and that a limit holds the value.
 ///
 /// # Errors
 ///
@@ -156,27 +184,32 @@ pub fn prepare_variable_set(
 ) -> Result<VariableSetSpec, String> {
     let document = document_id_for(&args.document, registered, Needs::Model)?;
     let marks = marks::marks_of(args)?;
-    let change = match (args.formula.as_deref(), args.value, args.units) {
-        (Some(f), None, _) => Change::Formula(f.to_owned()),
-        (None, Some(value), Some(units)) => Change::Value { value, units: units.units() },
-        (Some(_), Some(_), _) => return Err("Give `formula` or `value`, not both.".to_owned()),
-        (None, Some(_), None) => {
-            return Err("`value` needs `units`: \"in\", \"mm\", \"deg\" or \"none\".".to_owned());
-        }
-        (None, None, None) if !marks.is_empty() => Change::Keep,
-        (None, None, Some(_)) if !marks.is_empty() => {
-            return Err("`units` goes with `formula` or `value`; leave it out to set only the \
-                        exposure or the comment."
-                .to_owned());
-        }
-        (None, None, _) => {
-            return Err("Give `formula` (like \"Width/2\") or `value` with `units`; or, for a \
-                        variable that exists, `expose`, `expose_name` or `comment`."
-                .to_owned());
-        }
-    };
+    let limit = limits::limit_of(args)?;
+    let alone = !marks.is_empty() || limit.is_some();
+    let units_alone = matches!(limit, Some(LimitAsk::Put { .. }));
+    let change = change_of(args, (alone, units_alone))?;
     let spec = VariableSetSpec::new(document, &args.name, change)?.with_marks(marks);
-    Ok(spec.with_units(args.units.map(ValueUnitsArg::units)))
+    Ok(spec.with_limit(limit)?.with_units(args.units.map(ValueUnitsArg::units)))
+}
+
+/// The formula or value of the arguments; [`Change::Keep`] when neither is given and
+/// something else is (`alone`), also with `units` when a limit needs them (`units_alone`).
+fn change_of(
+    args: &VariableSetArgs,
+    (alone, units_alone): (bool, bool),
+) -> Result<Change, String> {
+    match (args.formula.as_deref(), args.value, args.units) {
+        (Some(f), None, _) => Ok(Change::Formula(f.to_owned())),
+        (None, Some(value), Some(units)) => Ok(Change::Value { value, units: units.units() }),
+        (Some(_), Some(_), _) => Err("Give `formula` or `value`, not both.".to_owned()),
+        (None, Some(_), None) => {
+            Err("`value` needs `units`: \"in\", \"mm\", \"deg\" or \"none\".".to_owned())
+        }
+        (None, None, None) if alone => Ok(Change::Keep),
+        (None, None, Some(_)) if units_alone => Ok(Change::Keep),
+        (None, None, Some(_)) if alone => Err(UNITS_ALONE.to_owned()),
+        (None, None, _) => Err(NOTHING_ASKED.to_owned()),
+    }
 }
 
 /// What the change sets, in words.
@@ -192,20 +225,21 @@ fn change_words(change: &Change) -> String {
 #[must_use]
 pub fn set_summary(spec: &VariableSetSpec) -> String {
     if matches!(spec.change, Change::Keep) {
-        return marks::kept_summary(spec);
+        return format!("{}{}", marks::kept_summary(spec), limits::summary(spec));
     }
     format!(
         "{} in {} would get {}: added when the name is new, otherwise edited after a check for \
-         loops between formulas.{}",
+         loops between formulas.{}{}",
         spec.name,
         spec.document,
         change_words(&spec.change),
-        marks::summary(&spec.marks)
+        marks::summary(&spec.marks),
+        limits::summary(spec)
     )
 }
 
-/// `se_variable_set`'s text: an error when the change was refused, a feature failed, or the
-/// exposure or comment did not come out as asked.
+/// `se_variable_set`'s text: an error when the change was refused, a feature failed, the
+/// exposure, comment or limit did not come out as asked, or a limit held an entry back.
 ///
 /// # Errors
 ///
@@ -220,7 +254,9 @@ pub fn set_text(spec: &VariableSetSpec, done: &VariableSetDone) -> Result<String
     }
     let fine = match &done.outcome {
         Ok(result) => {
-            marks::append(&mut out, (spec, &done.name), result) && result.failed.is_empty()
+            let marks_fine = marks::append(&mut out, (spec, &done.name), result);
+            let limits_fine = limits::append(&mut out, (spec, &done.name), result);
+            marks_fine && limits_fine && result.failed.is_empty()
         }
         Err(_) => false,
     };
@@ -280,8 +316,10 @@ fn refusal_text(
                 "It keeps the old formula."
             }
         ),
+        VariableRefusal::NotThere if spec.marks.is_empty() => limits::not_there_text(spec, name),
         VariableRefusal::NotThere => marks::not_there_text(spec, name),
         VariableRefusal::Exposure(block) => marks::blocked_text(block, name),
+        VariableRefusal::Limit(block) => limits::refusal_text(block, (spec, name)),
     }
 }
 

@@ -25,6 +25,12 @@ fn args(expose: Option<bool>, expose_name: Option<&str>, comment: Option<&str>) 
         expose,
         expose_name: expose_name.map(str::to_owned),
         comment: comment.map(str::to_owned),
+        min: None,
+        max: None,
+        min_exclusive: None,
+        max_exclusive: None,
+        allowed: None,
+        clear_limit: None,
         dry_run: None,
     }
 }

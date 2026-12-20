@@ -20,38 +20,17 @@
 use se_com::automation::{Handle, Target, Value};
 
 use super::super::naming::{Refused, attempt};
-use super::{Place, read_entry, translate};
+use super::{Place, translate};
 use crate::backend::BackendError;
 use crate::backend::com::properties::{call_value, count, item};
 use crate::backend::com::variables::{entry_name, exposed, query_args};
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::formula::same;
 use crate::backend::variable_set::marks::{implicit_name, same_exposed};
-use crate::backend::variable_set::{
-    ExposeBlock, MAX_SCAN, Marks, MarksDone, MarksState, SetResult, VariableRefusal,
-    VariableSetSpec,
-};
+use crate::backend::variable_set::{ExposeBlock, MAX_SCAN, Marks, MarksDone, MarksState};
 
 /// What an entry without a name is called in a refusal.
 const UNNAMED: &str = "an entry without a name";
-
-/// Set only the exposure and comment of an existing entry; a name the table does not have is
-/// refused, because nothing was given to add it with.
-pub(super) fn keep<A: Automation>(
-    reader: &mut Reader<'_, A>,
-    at: &Place<'_>,
-    spec: &VariableSetSpec,
-) -> Result<Result<SetResult, VariableRefusal>, BackendError> {
-    if at.entry.is_none() {
-        return Ok(Err(VariableRefusal::NotThere));
-    }
-    if let Some(block) = preflight(reader, at, &spec.marks)? {
-        return Ok(Err(VariableRefusal::Exposure(block)));
-    }
-    let marks = set(reader, at, &spec.marks)?;
-    let entry = read_entry(reader, at.variables, at.name)?;
-    Ok(Ok(SetResult { entry, marks, ..SetResult::default() }))
-}
 
 /// Why the entry of the place cannot be exposed as `marks` asks; `None` when it can, or when
 /// `marks` does not expose it. Run before anything is sent: it only reads. A new variable has
