@@ -22,6 +22,7 @@ use crate::backend::{FeatureStatus, ModelingMode};
 
 pub(super) use self::extent::{
     ExtentArgs, NEEDS_MATERIAL_AHEAD, NEEDS_MATERIAL_BETWEEN, chosen_extent, chosen_side,
+    plane_pair, side_between,
 };
 pub use self::extent::{extrude_dry_run, prepare_extrude_on};
 

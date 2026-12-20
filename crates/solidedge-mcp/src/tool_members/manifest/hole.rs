@@ -5,10 +5,13 @@
 //!
 //! `HoleDataCollection.Add` takes several arguments at once (kind, diameter, counterbore and
 //! countersink sizes), so it is used; each of those sizes is offered through the hole data member
-//! that holds it and is read back. `Holes.AddFinite`, `Holes.AddThroughAll` and
-//! `Holes.AddThroughNext` are chosen by `depth`, `through_all` and `through_next`, and
-//! `Holes2d.Add` takes the centres of `at`. The centre (`Hole2d`) is only passed to a dimension
-//! call, so none of its members is used.
+//! that holds it and is read back. `Holes.AddFinite`, `Holes.AddThroughAll`,
+//! `Holes.AddThroughNext` and `Holes.AddFromTo` are chosen by `depth`, `through_all`,
+//! `through_next` and `from_plane` with `to_plane`, and `Holes2d.Add` takes the centres of
+//! `at`. The centre (`Hole2d`) is only passed to a dimension call, so none of its members is
+//! used. A modelled thread between two planes (an `Ex` form of the from/to add) was not
+//! measured, so it stays unlisted and counts as missing. The planes of a from/to hole come
+//! from `RefPlanes` and `RefPlane`, which are left out here as for the extrusions.
 //!
 //! Members that are not something a caller sets when placing a hole are marked not applicable,
 //! each with a short reason: other ways to add a hole (synchronous, multi-body), and what the
@@ -193,6 +196,7 @@ const HOLES: TypeManifest = TypeManifest {
         ("AddFinite", Offered("depth")),
         ("AddThroughAll", Offered("through_all")),
         ("AddThroughNext", Offered("through_next")),
+        ("AddFromTo", Offered("from_plane")),
         ("AddFiniteEx", Offered("physical_thread")),
         ("AddThroughAllEx", Offered("physical_thread")),
         ("AddThroughNextEx", Offered("through_next")),

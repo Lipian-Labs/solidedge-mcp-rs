@@ -32,6 +32,10 @@ const NO_CALCULATED: &str = "A through-all hole is as long as the part is thick 
 /// Why a through-next hole has no calculated volume.
 const NO_CALCULATED_NEXT: &str = "A through-next hole is as long as the way to the next face of \
     the body, so no volume is calculated to compare with.";
+/// Why a hole between two planes has no calculated volume.
+const NO_CALCULATED_BETWEEN: &str = "A hole between two planes is as long as the distance between \
+    them where it meets material, which is not read here, so no volume is calculated to compare \
+    with.";
 /// What a dry run of a tapped hole cannot check.
 const SIZE_LATER: &str = "The size is checked when the hole is made: Solid Edge has no call \
     that lists the sizes of a hole database, and a dry run sends nothing.";
@@ -79,6 +83,7 @@ fn extent_words(extent: HoleExtent, units: Units) -> String {
     match extent {
         HoleExtent::ThroughAll => "through all".to_owned(),
         HoleExtent::ThroughNext => "through to the next face".to_owned(),
+        HoleExtent::FromTo { from, to } => format!("from {from} to {to}"),
         HoleExtent::Finite { depth, bottom_angle_deg: None } => {
             format!("{} deep with a flat bottom", in_units(depth, units))
         }
@@ -119,6 +124,17 @@ fn shape_words(spec: &HoleSpec) -> String {
     )
 }
 
+/// `, into its right side`: the side of the plane the holes go into, after a comma; nothing
+/// for holes between two planes, which take no side.
+fn side_words(spec: &HoleSpec) -> String {
+    match spec.shape.extent {
+        HoleExtent::FromTo { .. } => String::new(),
+        HoleExtent::Finite { .. } | HoleExtent::ThroughAll | HoleExtent::ThroughNext => {
+            format!(", into its {} side", spec.side.label())
+        }
+    }
+}
+
 /// A centre in the caller's unit.
 fn centre_words(centre: Point, units: Units) -> String {
     format!("({}, {})", in_units(centre.x, units), in_units(centre.y, units))
@@ -153,6 +169,7 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     match (spec.shape.extent, made) {
         (HoleExtent::ThroughAll, _) => NO_CALCULATED.to_owned(),
         (HoleExtent::ThroughNext, _) => NO_CALCULATED_NEXT.to_owned(),
+        (HoleExtent::FromTo { .. }, _) => NO_CALCULATED_BETWEEN.to_owned(),
         (HoleExtent::Finite { .. }, None) => not_yet_words(cut),
         (HoleExtent::Finite { .. }, Some(_)) => not_read_words(cut),
     }
@@ -170,12 +187,12 @@ pub fn hole_dry_run(spec: &HoleSpec) -> String {
     };
     let tolerances = tolerance_words(spec, None).map(|t| format!(" {t}")).unwrap_or_default();
     dry_run_text(&format!(
-        "{} would get {} {} on reference plane {}, into its {} side, at {}. {}{tolerances}{later}",
+        "{} would get {} {} on reference plane {}{}, at {}. {}{tolerances}{later}",
         spec.document,
         spec.centres.len(),
         shape_words(spec),
         spec.plane,
-        spec.side.label(),
+        side_words(spec),
         centres.join(", "),
         calculated_words(spec, None)
     ))
@@ -324,12 +341,12 @@ fn opening(spec: &HoleSpec, done: &HoleDone) -> String {
         .unwrap_or_default();
     let first = done.holes.first();
     let mut out = format!(
-        "Placed {} {} in {} on reference plane {}{plane}, into its {} side.\n",
+        "Placed {} {} in {} on reference plane {}{plane}{}.\n",
         done.holes.len(),
         shape_words(spec),
         spec.document,
         spec.plane,
-        spec.side.label()
+        side_words(spec)
     );
     if let (HoleKind::Tapped(thread), Some(read)) =
         (&spec.shape.kind, first.and_then(|h| h.thread.as_ref()))

@@ -4,6 +4,8 @@
 //! Edge is needed. Checks: the tool exists only in `full` mode, a dry run and refused arguments
 //! send nothing, sizes and centres arrive in metres and angles in degrees, and the texts of
 //! placed holes, of a hole that only partly met material and of a hole that removed nothing.
+//! The through-next form is in `live_holes/next.rs` and the from/to form in
+//! `live_holes/between.rs`.
 //! The tapped form is in `live_holes/tapped.rs` (pipe thread sizes in `live_holes/pipe.rs`), the
 //! tapered form in `live_holes/tapered.rs`,
 //! a counterdrill and the options (chamfers and the like) in `live_holes/options.rs`, the
@@ -208,7 +210,9 @@ mod support {
             let each = s.removes.unwrap_or(CYLINDER);
             let depth = match spec.shape.extent {
                 HoleExtent::Finite { depth, .. } => Some(depth),
-                HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
+                HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => {
+                    None
+                }
             };
             let mut volume = BEFORE;
             let mut holes = Vec::new();
@@ -333,6 +337,9 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_holes/between.rs"]
+mod between;
 #[cfg(test)]
 #[path = "live_holes/next.rs"]
 mod next;
