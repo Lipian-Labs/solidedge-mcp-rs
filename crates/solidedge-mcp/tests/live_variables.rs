@@ -4,7 +4,8 @@
 //! changing call and answers what the test scripts, so no Solid Edge is needed. Checks: the
 //! tool exists only in `full` mode with its annotations, dry runs and refused arguments send
 //! nothing, the request arrives as checked data, and the texts of a change, a refusal and a
-//! failed feature. Every name is invented; expected text is written by hand.
+//! failed feature. The exposure and comment are in `live_variables/marks.rs`, the limit in
+//! `live_variables/limits.rs`. Every name is invented; expected text is written by hand.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -80,6 +81,8 @@ mod support {
             failed: Vec::new(),
             features_read: true,
             marks: None,
+            limit: None,
+            held: Vec::new(),
         }
     }
 
@@ -332,6 +335,9 @@ mod support {
 
 use support::*;
 
+#[cfg(test)]
+#[path = "live_variables/limits.rs"]
+mod limits;
 #[cfg(test)]
 #[path = "live_variables/marks.rs"]
 mod marks;

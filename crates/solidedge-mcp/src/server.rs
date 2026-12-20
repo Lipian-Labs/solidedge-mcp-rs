@@ -1952,7 +1952,13 @@ impl SolidEdgeServer {
     /// `expose_name` sets the name it is exposed under (refused, with nothing changed, when
     /// another exposed entry has it); `comment` sets its comment ("" clears it). These three
     /// are read back, and they alone are enough for an existing variable or named dimension,
-    /// with no `formula` or `value`. `dry_run: true` checks only. `full` mode only.
+    /// with no `formula` or `value`. A variable takes a limit: a range (`min`, `max`, each
+    /// allowed unless `min_exclusive` or `max_exclusive` is true) or a list of `allowed`
+    /// values, in `units`; `clear_limit: true` removes it. A limit is set after the value or
+    /// formula, or alone, refused when it does not hold the variable's value, and read back. A
+    /// value outside the present limit is refused before anything is sent (Solid Edge would
+    /// keep the old value with no error), and an entry its limit holds back after the change
+    /// is an error. `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
         title = "Set a variable in a Solid Edge part",
         read_only_hint = false,

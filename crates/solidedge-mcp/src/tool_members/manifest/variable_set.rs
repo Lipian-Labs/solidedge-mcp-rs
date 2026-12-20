@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The manifest of `se_variable_set`, from `backend/com/modeling/variable.rs`, its part
-//! `variable/marks.rs` (exposure and comment) and the helpers of `backend/com/variables.rs`
-//! they call (the query's arguments, an entry's name and whether it is exposed), and the
-//! arguments of `live/variable_set.rs` (`VariableSetArgs`).
+//! The manifest of `se_variable_set`, from `backend/com/modeling/variable.rs`, its parts
+//! `variable/marks.rs` (exposure and comment) and `variable/limits.rs` (limit), and the helpers
+//! of `backend/com/variables.rs` they call (the query's arguments, an entry's name and whether
+//! it is exposed), and the arguments of `live/variable_set.rs` (`VariableSetArgs`).
 //!
 //! # The types, as the index has them
 //!
@@ -34,14 +34,22 @@
 //! also read on the other entries before an exposed name is put, since Solid Edge raises a
 //! message box for a name that is in use.
 //!
+//! The limit of a variable (`variable/limits.rs`): `SetValueRangeValues` is offered by `min`
+//! (with `max`, `min_exclusive` and `max_exclusive`), `SetValueDiscreteValues` by `allowed`
+//! and `ClearLimitsOrDiscreteValues` by `clear_limit`. `HasVariableLimit`,
+//! `GetValueRangeValues` and `GetValueDiscreteValues` read the limit before the change and back
+//! after it, and `GetValueOutOfRange` tells an entry its limit held back; they are used. A
+//! named dimension has no `HasVariableLimit` and its limits were not measured, so the tool puts
+//! none on it and nothing of the limit is listed on `Dimension`.
+//!
 //! Not applicable: what every object and collection has, the member that tells the kinds of
-//! entry apart, and `IsSuppressVariable`.
+//! entry apart, `IsSuppressVariable`, and `GetRange` (the range as formatted text).
 //!
 //! Left unlisted, so they count as missing: on `Variables`, the clipboard members (a link to
 //! another document is pasted), renaming (`PutName`) and the look-ups by object or name; on
-//! the list, `Add` and `Remove`; on `variable`, renaming (`VariableTableName`), limits,
-//! ranges and discrete values, links to other documents, deleting, the read only flag, and
-//! the other ways to read and set a value.
+//! the list, `Add` and `Remove`; on `variable`, renaming (`VariableTableName`), the other ways
+//! to set and read a range or a list (not measured), links to other documents, deleting, the
+//! read only flag, and the other ways to read and set a value.
 //!
 //! Types left out though the code touches them: the document (`Variables`, `Models`,
 //! `DesignEdgebarFeatures`), and what the re-read after a change reads, as for the feature
@@ -57,6 +65,8 @@ mod dimension;
 
 /// The library of the variable table and its variables.
 const FRAMEWORK: &str = "SolidEdgeFramework";
+/// The reason given for the range as formatted text.
+const RANGE_TEXT: &str = "the range as formatted text; the tool reads GetValueRangeValues";
 
 /// `Document.Variables`: the variable table.
 const VARIABLES: TypeManifest = TypeManifest {
@@ -94,8 +104,16 @@ const VARIABLE: TypeManifest = TypeManifest {
         ("ExposeName", Offered("expose_name")),
         ("SetComment", Offered("comment")),
         ("GetComment", Used),
+        ("SetValueRangeValues", Offered("min")),
+        ("SetValueDiscreteValues", Offered("allowed")),
+        ("ClearLimitsOrDiscreteValues", Offered("clear_limit")),
+        ("HasVariableLimit", Used),
+        ("GetValueRangeValues", Used),
+        ("GetValueDiscreteValues", Used),
+        ("GetValueOutOfRange", Used),
         ("DisplayName", Used),
         ("Name", Used),
+        ("GetRange", NotApplicable(RANGE_TEXT)),
         ("Type", NotApplicable(ENTRY_KIND)),
         ("IsSuppressVariable", NotApplicable(SUPPRESSION)),
         ("SystemName", NotApplicable(BOOKKEEPING)),

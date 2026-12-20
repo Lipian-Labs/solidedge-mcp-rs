@@ -25,6 +25,12 @@ fn args(
         expose: None,
         expose_name: None,
         comment: None,
+        min: None,
+        max: None,
+        min_exclusive: None,
+        max_exclusive: None,
+        allowed: None,
+        clear_limit: None,
         dry_run: None,
     }
 }
