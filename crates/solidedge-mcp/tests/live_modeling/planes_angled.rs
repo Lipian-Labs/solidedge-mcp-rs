@@ -5,7 +5,7 @@
 //! and a sketch on one have no base plane. Every name is invented; expected text is written by
 //! hand.
 
-use solidedge_mcp::backend::{Placement, PlaneId, PlaneParent};
+use solidedge_mcp::backend::{PlaneId, PlaneParent, PlanePlacement};
 
 use super::*;
 
@@ -43,7 +43,7 @@ async fn the_angle_and_the_pivot_arrive_as_given_and_the_answer_shows_the_normal
     {
         let s = backend.0.lock().unwrap();
         assert_eq!(s.calls, ["plane", "plane"]);
-        let place = Placement::Angle { degrees: 30.0, pivot: PlaneParent::Base(2) };
+        let place = PlanePlacement::Angle { degrees: 30.0, pivot: PlaneParent::Base(2) };
         let first = (s.planes[0].from, s.planes[0].base, s.planes[0].place);
         assert_eq!(first, (PlaneParent::Base(1), None, place));
         assert!((s.planes[0].amount() - 30.0_f64.to_radians()).abs() < 1e-12);

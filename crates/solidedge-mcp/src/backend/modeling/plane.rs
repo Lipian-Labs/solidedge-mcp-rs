@@ -141,7 +141,7 @@ impl PlaneSite {
 
 /// How a new plane is placed against its parent.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Placement {
+pub enum PlanePlacement {
     /// Parallel to the parent, `metres` away, not zero: positive to the parent's right side,
     /// negative to its left. `units` is the unit the caller gave, for texts.
     Offset {
@@ -161,7 +161,7 @@ pub enum Placement {
     },
 }
 
-impl Placement {
+impl PlanePlacement {
     /// The offset in metres or the angle in degrees, with its sign.
     fn signed(&self) -> f64 {
         match *self {
@@ -182,7 +182,7 @@ pub struct PlaneSpec {
     /// parallel to none (an angled plane, or a plane parallel to one).
     pub base: Option<u8>,
     /// How it is placed.
-    pub place: Placement,
+    pub place: PlanePlacement,
     /// The name to put, trimmed, when one was asked.
     pub name: Option<String>,
 }
@@ -208,7 +208,7 @@ impl PlaneSpec {
             ));
         }
         let PlaneSite { parent: from, base } = site;
-        let place = Placement::Offset { metres, units };
+        let place = PlanePlacement::Offset { metres, units };
         Ok(Self { document, from, base, place, name: None })
     }
 
@@ -226,7 +226,7 @@ impl PlaneSpec {
     ) -> Result<Self, String> {
         angle::check_angle(degrees)?;
         angle::check_pivot(site, pivot)?;
-        let place = Placement::Angle { degrees, pivot: pivot.parent };
+        let place = PlanePlacement::Angle { degrees, pivot: pivot.parent };
         Ok(Self { document, from: site.parent, base: None, place, name: None })
     }
 
@@ -253,8 +253,8 @@ impl PlaneSpec {
     #[must_use]
     pub fn amount(&self) -> f64 {
         match self.place {
-            Placement::Offset { metres, .. } => metres.abs(),
-            Placement::Angle { degrees, .. } => degrees.abs().to_radians(),
+            PlanePlacement::Offset { metres, .. } => metres.abs(),
+            PlanePlacement::Angle { degrees, .. } => degrees.abs().to_radians(),
         }
     }
 
@@ -274,7 +274,7 @@ impl PlaneSpec {
     /// Whether the plane is placed at an angle (and so is read back with its normal).
     #[must_use]
     pub fn is_angled(&self) -> bool {
-        matches!(self.place, Placement::Angle { .. })
+        matches!(self.place, PlanePlacement::Angle { .. })
     }
 }
 

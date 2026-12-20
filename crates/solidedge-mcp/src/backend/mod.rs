@@ -68,7 +68,9 @@ pub use modeling::hole::{
     HoleExtent, HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, PipeRead, Taper,
     TaperBy, Thread, ThreadDepth, ThreadFamily, ThreadRead, Tolerance, Tolerances,
 };
-pub use modeling::plane::{MadePlane, Placement, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec};
+pub use modeling::plane::{
+    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec,
+};
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,

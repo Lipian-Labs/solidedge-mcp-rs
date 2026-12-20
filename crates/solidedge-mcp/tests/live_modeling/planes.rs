@@ -6,7 +6,7 @@
 //! that reads back wrong is an error result, and a sketch takes a plane id or a number.
 //! Every name is invented; expected text is written by hand.
 
-use solidedge_mcp::backend::modeling::plane::{PLANE_ADDED, PLANE_MAY_BE_ADDED, Placement};
+use solidedge_mcp::backend::modeling::plane::{PLANE_ADDED, PLANE_MAY_BE_ADDED, PlanePlacement};
 use solidedge_mcp::backend::{PlaneId, PlaneParent};
 
 use super::*;
@@ -111,7 +111,9 @@ async fn the_offset_arrives_in_metres_with_its_sign_and_the_answer_names_the_pla
             let s = backend.0.lock().unwrap();
             assert_eq!(s.calls, ["plane"]);
             let sent = &s.planes[0];
-            let Placement::Offset { metres: offset, .. } = sent.place else { panic!("{sent:?}") };
+            let PlanePlacement::Offset { metres: offset, .. } = sent.place else {
+                panic!("{sent:?}")
+            };
             assert!((offset - metres).abs() < 1e-12, "{offset}");
             assert!((sent.amount() - metres.abs()).abs() < 1e-12, "{}", sent.amount());
             assert_eq!((sent.side(), sent.name.as_deref()), (side, None));

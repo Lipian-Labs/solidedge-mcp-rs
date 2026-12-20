@@ -27,7 +27,7 @@ fn an_angled_plane_is_prepared_with_its_pivot_and_the_side_of_its_sign() {
     for (degrees, pivot, parent, side) in cases {
         let asked = PlaneArgs { angle: Some(degrees), pivot: Some(pivot), ..angled() };
         let spec = prepare_plane(&asked, &reg(), &planes()).unwrap();
-        let place = Placement::Angle { degrees, pivot: parent };
+        let place = PlanePlacement::Angle { degrees, pivot: parent };
         assert_eq!((spec.from, spec.base, spec.place), (PlaneParent::Base(1), None, place));
         assert_eq!(spec.side(), side, "{degrees}");
         assert!((spec.amount() - degrees.abs().to_radians()).abs() < 1e-12, "{degrees}");

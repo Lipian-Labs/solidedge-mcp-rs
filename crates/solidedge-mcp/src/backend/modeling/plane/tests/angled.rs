@@ -28,7 +28,7 @@ fn the_sign_of_the_angle_picks_the_side_and_the_angle_is_sent_in_radians_without
         let spec = angled(degrees, base(2)).unwrap();
         assert_eq!(spec.side(), side, "{degrees}");
         assert!((spec.amount() - radians).abs() < 1e-12, "{degrees}: {}", spec.amount());
-        let place = Placement::Angle { degrees, pivot: PlaneParent::Base(2) };
+        let place = PlanePlacement::Angle { degrees, pivot: PlaneParent::Base(2) };
         assert_eq!((spec.from, spec.base, spec.place), (PlaneParent::Base(1), None, place));
         assert!(spec.is_angled(), "{degrees}");
     }
@@ -89,7 +89,7 @@ fn a_pivot_that_crosses_the_parent_or_is_not_known_to_be_parallel_is_taken() {
     for pivot in [PlaneId(2), PlaneId(4)] {
         let site = PlaneSite::made(pivot, DOC, &planes()).unwrap();
         let spec = angled(-45.0, site).unwrap();
-        let place = Placement::Angle { degrees: -45.0, pivot: PlaneParent::Made(pivot) };
+        let place = PlanePlacement::Angle { degrees: -45.0, pivot: PlaneParent::Made(pivot) };
         assert_eq!(spec.place, place);
     }
     let from_angled = PlaneSite::made(PlaneId(4), DOC, &planes()).unwrap();

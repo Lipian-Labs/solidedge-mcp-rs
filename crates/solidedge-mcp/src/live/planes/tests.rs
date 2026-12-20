@@ -94,7 +94,7 @@ fn a_plane_from_a_base_plane_or_a_made_plane_is_prepared_in_metres() {
     }
     let inches = PlaneArgs { offset: Some(-2.0), units: Some(UnitsArg::In), ..args() };
     let spec = prepare_plane(&inches, &reg(), &planes()).unwrap();
-    let Placement::Offset { metres, .. } = spec.place else { panic!("{spec:?}") };
+    let PlanePlacement::Offset { metres, .. } = spec.place else { panic!("{spec:?}") };
     assert!((metres + 0.0508).abs() < 1e-12, "{metres}");
 }
 

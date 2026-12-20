@@ -36,7 +36,7 @@ use super::{call_object, get_object, integer, object, refusal};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader, degrades, fatal};
 use crate::backend::modeling::plane::{
-    MAX_PLANES, PLANE_ADDED, PLANE_MAY_BE_ADDED, Placement, PlaneDone, PlaneId, PlaneParent,
+    MAX_PLANES, PLANE_ADDED, PLANE_MAY_BE_ADDED, PlaneDone, PlaneId, PlaneParent, PlanePlacement,
     PlaneSpec,
 };
 use crate::backend::modeling::{DocId, Needs};
@@ -121,8 +121,8 @@ fn sources(
 ) -> Result<(Source, Option<Source>), BackendError> {
     let parent = source(registry, (spec.document, spec.from))?;
     let pivot = match spec.place {
-        Placement::Angle { pivot, .. } => Some(source(registry, (spec.document, pivot))?),
-        Placement::Offset { .. } => None,
+        PlanePlacement::Angle { pivot, .. } => Some(source(registry, (spec.document, pivot))?),
+        PlanePlacement::Offset { .. } => None,
     };
     Ok((parent, pivot))
 }

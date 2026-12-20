@@ -17,7 +17,7 @@ use super::{quoted_name, safe_text};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::in_units;
 use crate::backend::modeling::plane::{
-    MadePlane, Placement, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec,
+    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec,
 };
 use crate::backend::modeling::{DocId, MAX_ELEMENTS, Point, Registered, SketchSpec};
 
@@ -215,7 +215,7 @@ pub fn prepare_sketch_on(
 /// plane 1 about its line with reference plane 2`.
 fn place_words(spec: &PlaneSpec) -> String {
     match spec.place {
-        Placement::Offset { units, .. } => {
+        PlanePlacement::Offset { units, .. } => {
             let distance = in_units(spec.amount(), units);
             let parallel = match (spec.from, spec.base) {
                 (PlaneParent::Made(_), Some(base)) => {
@@ -226,7 +226,7 @@ fn place_words(spec: &PlaneSpec) -> String {
             };
             format!("{distance} to the {} of {}{parallel}", spec.side_word(), spec.from)
         }
-        Placement::Angle { degrees, pivot } => {
+        PlanePlacement::Angle { degrees, pivot } => {
             format!("{degrees} degrees from {} about its line with {pivot}", spec.from)
         }
     }

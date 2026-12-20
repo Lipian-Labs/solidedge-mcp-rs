@@ -94,7 +94,9 @@ fn the_sign_of_the_offset_picks_the_side_and_the_distance_is_sent_without_it() {
         let spec = PlaneSpec::new(DOC, site(), (offset, units)).unwrap();
         assert_eq!((spec.side(), spec.side_word()), (side, word), "{offset}");
         assert!((spec.amount() - distance).abs() < 1e-12, "{offset}: {}", spec.amount());
-        let Placement::Offset { metres, units: given } = spec.place else { panic!("{spec:?}") };
+        let PlanePlacement::Offset { metres, units: given } = spec.place else {
+            panic!("{spec:?}")
+        };
         assert_eq!(metres.is_sign_positive(), offset > 0.0, "{offset}");
         assert_eq!((spec.from, spec.base, given), (PlaneParent::Base(1), Some(1), units));
         assert!(!spec.is_angled());
