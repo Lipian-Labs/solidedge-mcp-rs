@@ -1764,7 +1764,11 @@ impl SolidEdgeServer {
     /// UNC"), an optional `thread_depth` (the full depth by default), `left_handed` and
     /// `physical_thread`; then one of `depth` (with an optional V `bottom_angle`),
     /// `through_all: true` and `through_next: true` (to the next face of the body),
-    /// into the plane's `side` "right" (default) or "left"; lengths in `units`. A tapped
+    /// into the plane's `side` "right" (default) or "left", or `from_plane` with `to_plane`
+    /// (each 1 to 3 or a plane id se_plane answered; the hole runs from one plane to the
+    /// other, with no `side`, `bottom_angle` or modelled thread; measured with a simple hole,
+    /// and the order of the planes may matter for a counterbore or countersink); lengths in
+    /// `units`. A tapped
     /// hole's sizes come from the hole database Solid Edge is set to use, and
     /// an unknown size is refused (Solid Edge has no list of sizes; a dry run cannot check it).
     /// Its thread is
@@ -1811,7 +1815,8 @@ impl SolidEdgeServer {
         Parameters(args): Parameters<live::holes::HoleArgs>,
     ) -> CallToolResult {
         let registered = self.backend.modeling_registry();
-        let spec = match live::holes::prepare_hole(&args, &registered) {
+        let planes = self.backend.made_planes();
+        let spec = match live::holes::prepare_hole_on(&args, &registered, &planes) {
             Ok(spec) => spec,
             Err(text) => return error_result(text),
         };

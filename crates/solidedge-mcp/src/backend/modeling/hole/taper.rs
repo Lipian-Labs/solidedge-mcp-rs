@@ -187,7 +187,7 @@ impl HoleShape {
     pub fn taper_other_end(&self, taper: Taper) -> Option<f64> {
         match self.extent {
             HoleExtent::Finite { depth, .. } => Some(taper.other_diameter(self.diameter, depth)),
-            HoleExtent::ThroughAll | HoleExtent::ThroughNext => None,
+            HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => None,
         }
     }
 

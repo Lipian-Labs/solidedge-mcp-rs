@@ -165,7 +165,9 @@ impl ToleranceOf {
 fn finite_depth(extent: HoleExtent) -> Result<f64, String> {
     match extent {
         HoleExtent::Finite { depth, .. } => Ok(depth),
-        HoleExtent::ThroughAll | HoleExtent::ThroughNext => Err(DEPTH_NEEDS_DEPTH.to_owned()),
+        HoleExtent::ThroughAll | HoleExtent::ThroughNext | HoleExtent::FromTo { .. } => {
+            Err(DEPTH_NEEDS_DEPTH.to_owned())
+        }
     }
 }
 

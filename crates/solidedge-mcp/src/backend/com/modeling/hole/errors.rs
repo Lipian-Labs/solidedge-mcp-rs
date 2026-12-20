@@ -6,7 +6,7 @@
 use super::Undone;
 use crate::backend::BackendError;
 use crate::backend::modeling::hole::thread::MAX_THREAD_TEXT;
-use crate::backend::modeling::hole::{HoleKind, HoleMade, HoleSpec, in_units};
+use crate::backend::modeling::hole::{HoleExtent, HoleKind, HoleMade, HoleSpec, in_units};
 use crate::backend::modeling::{DocId, Point};
 use crate::live::safe_text;
 
@@ -62,12 +62,21 @@ pub(super) fn undone(
 
 /// Why a hole Solid Edge added with a failed status was deleted, up to the holes that stay.
 fn removed_nothing(spec: &HoleSpec, place: &str, cleaned: &str) -> String {
+    let causes = match spec.shape.extent {
+        HoleExtent::FromTo { from, to } => format!(
+            "the centre is off the part, there is no material between {from} and {to} there \
+             (the planes lie outside the body), or its sizes do not fit the material there"
+        ),
+        HoleExtent::Finite { .. } | HoleExtent::ThroughAll | HoleExtent::ThroughNext => format!(
+            "the centre is off the part, the hole points away from the material (it went to the \
+             {} side; try the other `side`), or its sizes do not fit the material there (a \
+             counterbore or countersink too wide or too deep)",
+            spec.side.label()
+        ),
+    };
     format!(
         "the hole at {place} removed no material: Solid Edge added it with a failed status and \
-         no error, {cleaned}. Likely causes: the centre is off the part, the hole points away \
-         from the material (it went to the {} side; try the other `side`), or its sizes do not \
-         fit the material there (a counterbore or countersink too wide or too deep).",
-        spec.side.label()
+         no error, {cleaned}. Likely causes: {causes}."
     )
 }
 

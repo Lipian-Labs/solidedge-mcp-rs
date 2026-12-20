@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! From/to extrusions (issue 108): the two planes of an `Extent::FromTo` as objects for the
-//! add call. The add itself and the check after it are those of `extent`.
+//! From/to extrusions and holes (issue 108): the two planes of an `Extent::FromTo` or a
+//! `HoleExtent::FromTo` as objects for the add call. The add itself and the check after it
+//! are those of `extent`, and for a hole those of `hole`.
 //!
 //! # Members used
 //!
@@ -10,6 +11,8 @@
 //!   `ExtrudedCutouts.AddFromTo(profile, profile side, from plane, to plane)` (methods): the
 //!   profile side the other adds send, then two `RefPlane` objects, in either order. There is
 //!   no side of the profile plane. Each answers the new feature, whose `ExtentType` reads 15.
+//!   `Holes.AddFromTo(profile, from plane, to plane, hole data)` takes the same two planes,
+//!   with no profile side and the hole data last (see `hole`).
 //! - `PartDocument.RefPlanes` (property), `RefPlanes.Count` (property) and
 //!   `RefPlanes.Item(index)` (method, 1-based) for a base plane, as `se_plane` gets a parent.
 //!   A plane `se_plane` made is the handle the registry keeps.
@@ -48,6 +51,17 @@ impl Planes {
             Value::Int(PROFILE_SIDE),
             Value::Object(self.from),
             Value::Object(self.to),
+        ]
+    }
+
+    /// The arguments of `Holes.AddFromTo` for `profile` and the hole data `data`: the profile,
+    /// the two planes, then the hole data. A hole takes no profile side.
+    pub(super) fn hole_arguments(&self, profile: Handle, data: Handle) -> Vec<Value> {
+        vec![
+            Value::Object(profile),
+            Value::Object(self.from),
+            Value::Object(self.to),
+            Value::Object(data),
         ]
     }
 

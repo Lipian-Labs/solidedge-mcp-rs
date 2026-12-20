@@ -2,10 +2,11 @@
 //! The extent of `se_extrude` and `se_cut_extrude`: the choice between `distance`,
 //! `through_all`, `through_next` and `from_plane` with `to_plane`, the side that goes with it,
 //! `se_extrude`'s checks, the dry-run text of an extrusion and the line that names the extent
-//! read back from the made feature.
+//! read back from the made feature. `se_hole` takes its two planes and the refusal of a `side`
+//! with them from here too.
 
 use super::{ExtrudeArgs, SideArg, UnitsArg, document_id, dry_run_text, sketch_id};
-use crate::backend::modeling::plane::MadePlane;
+use crate::backend::modeling::plane::{MadePlane, PlaneParent};
 use crate::backend::modeling::{
     DocId, Extent, ExtrudeSpec, FeatureDone, Registered, Side, extent_type_words, length,
 };
@@ -84,12 +85,36 @@ pub(in crate::live) fn chosen_extent(
 
 /// The from/to extent of `args`, which names at least one plane.
 fn between_planes(args: &ExtentArgs<'_>, site: (DocId, &[MadePlane])) -> Result<Extent, String> {
-    let (Some(from), Some(to)) = (args.from_plane, args.to_plane) else {
+    let (from, to) = plane_pair((args.from_plane, args.to_plane), site)?;
+    Extent::from_to(from, to)
+}
+
+/// The planes `from_plane` and `to_plane` name, of which at least one was given: both are
+/// needed, each a base plane or one of the planes `se_plane` made in the document of `site`.
+/// Also the planes of a from/to hole.
+///
+/// # Errors
+///
+/// The text of an error result: one plane without the other, or a plane that is not known.
+pub(in crate::live) fn plane_pair(
+    (from, to): (Option<&PlaneArg>, Option<&PlaneArg>),
+    site: (DocId, &[MadePlane]),
+) -> Result<(PlaneParent, PlaneParent), String> {
+    let (Some(from), Some(to)) = (from, to) else {
         return Err(BOTH_PLANES.to_owned());
     };
     let from = plane_site(from, "from_plane", site)?.parent;
     let to = plane_site(to, "to_plane", site)?.parent;
-    Extent::from_to(from, to)
+    Ok((from, to))
+}
+
+/// The refusal of a `side` given with `from_plane` and `to_plane`; `what` is the feature in
+/// words, `cut`, `extrusion` or `hole`.
+pub(in crate::live) fn side_between(what: &str) -> String {
+    format!(
+        "`side` does not apply between `from_plane` and `to_plane`: the {what} runs from one \
+         plane to the other. Leave `side` out."
+    )
 }
 
 /// The side for `extent`: `side`, or "right" when it is left out. `what` is the feature in
@@ -105,10 +130,7 @@ pub(in crate::live) fn chosen_side(
     what: &str,
 ) -> Result<Side, String> {
     if let (Extent::FromTo { .. }, Some(_)) = (extent, side) {
-        return Err(format!(
-            "`side` does not apply between `from_plane` and `to_plane`: the {what} runs from \
-             one plane to the other. Leave `side` out."
-        ));
+        return Err(side_between(what));
     }
     let side = side.map_or(Side::Right, SideArg::side);
     extent.check_side(side, what)?;
