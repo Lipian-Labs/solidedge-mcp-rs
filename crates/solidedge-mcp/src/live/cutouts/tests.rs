@@ -4,7 +4,7 @@
 use super::*;
 use crate::backend::features::FeatureInfo;
 use crate::backend::modeling::{FeatureDone, SketchId, VolumeAccuracy};
-use crate::backend::{ModelingMode, Text};
+use crate::backend::{ModelingMode, PlaneId, PlaneParent, Text};
 
 fn reg() -> Registered {
     Registered {
@@ -22,6 +22,8 @@ fn args(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>)
         units: Some(UnitsArg::Mm),
         through_all,
         through_next: None,
+        from_plane: None,
+        to_plane: None,
         side,
         dry_run: None,
     }
@@ -30,6 +32,21 @@ fn args(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>)
 /// [`args`] of a cut to the next face.
 fn next(distance: Option<f64>, through_all: Option<bool>, side: Option<SideArg>) -> CutExtrudeArgs {
     CutExtrudeArgs { through_next: Some(true), ..args(distance, through_all, side) }
+}
+
+/// A cut from base plane 1 to `plane-1`, with no depth, unit or side.
+fn between() -> CutExtrudeArgs {
+    CutExtrudeArgs {
+        units: None,
+        from_plane: Some(PlaneArg::Base(1)),
+        to_plane: Some(PlaneArg::Made("plane-1".into())),
+        ..args(None, None, None)
+    }
+}
+
+/// `plane-1`, made in doc-1 parallel to base plane 1.
+fn made() -> [MadePlane; 1] {
+    [MadePlane { id: PlaneId(1), document: DocId(1), base: 1 }]
 }
 
 fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {
@@ -104,23 +121,64 @@ fn through_next_needs_no_depth_and_goes_to_one_side() {
 
 #[test]
 fn exactly_one_extent_is_taken() {
-    let several = "Give only one of `distance`, `through_all: true` and `through_next: true`.";
+    let several = "Give only one of `distance`, `through_all: true`, `through_next: true` and \
+                   `from_plane` with `to_plane`.";
     for more in [
         args(Some(5.0), Some(true), None),
         next(Some(5.0), None, None),
         next(None, Some(true), None),
         next(Some(5.0), Some(true), None),
+        CutExtrudeArgs { distance: Some(5.0), ..between() },
+        CutExtrudeArgs { through_all: Some(true), ..between() },
+        CutExtrudeArgs { through_next: Some(true), ..between() },
+        CutExtrudeArgs { from_plane: Some(PlaneArg::Base(2)), ..next(None, None, None) },
     ] {
-        assert_eq!(prepare_cut_extrude(&more, &reg()).unwrap_err(), several, "{more:?}");
+        let err = prepare_cut_extrude_on(&more, &reg(), &made()).unwrap_err();
+        assert_eq!(err, several, "{more:?}");
     }
     let mut unasked = args(None, Some(false), None);
     unasked.through_next = Some(false);
     for neither in [args(None, None, None), args(None, Some(false), None), unasked] {
         let err = prepare_cut_extrude(&neither, &reg()).unwrap_err();
         let said = "Give the cut depth as `distance` with `units`, or `through_all: true`, or \
-                    `through_next: true`.";
+                    `through_next: true`, or `from_plane` with `to_plane`.";
         assert_eq!(err, said);
     }
+}
+
+#[test]
+fn a_from_to_cut_takes_two_planes_and_no_side() {
+    let spec = prepare_cut_extrude_on(&between(), &reg(), &made()).unwrap();
+    let (from, to) = (PlaneParent::Base(1), PlaneParent::Made(PlaneId(1)));
+    assert_eq!(spec.extent, CutExtent::FromTo { from, to });
+    for side in [SideArg::Right, SideArg::Left, SideArg::Symmetric] {
+        let sided = CutExtrudeArgs { side: Some(side), ..between() };
+        let err = prepare_cut_extrude_on(&sided, &reg(), &made()).unwrap_err();
+        let said = "`side` does not apply between `from_plane` and `to_plane`: the cut runs \
+                    from one plane to the other. Leave `side` out.";
+        assert_eq!(err, said, "{side:?}");
+    }
+}
+
+#[test]
+fn a_from_to_cut_refuses_one_plane_alone_the_same_plane_twice_and_an_unknown_plane() {
+    let both = "`from_plane` and `to_plane` go together: give both, the two planes the feature \
+                runs between.";
+    let twice = "`from_plane` and `to_plane` both name reference plane 1;";
+    let to = |plane: Option<PlaneArg>| CutExtrudeArgs { to_plane: plane, ..between() };
+    for (asked, expected) in [
+        (to(None), both),
+        (CutExtrudeArgs { from_plane: None, ..between() }, both),
+        (to(Some(PlaneArg::Base(1))), twice),
+        (to(Some(PlaneArg::Base(4))), "`to_plane` is 4;"),
+        (to(Some(PlaneArg::Made("plane-7".into()))), "No plane plane-7 was made"),
+        (to(Some(PlaneArg::Made("top".into()))), "`to_plane` is \"top\";"),
+    ] {
+        let err = prepare_cut_extrude_on(&asked, &reg(), &made()).unwrap_err();
+        assert!(err.starts_with(expected), "{expected}: {err}");
+    }
+    let unknown = prepare_cut_extrude(&between(), &reg()).unwrap_err();
+    assert!(unknown.starts_with("No plane plane-1 was made in this session"), "{unknown}");
 }
 
 #[test]
@@ -159,8 +217,17 @@ fn dry_runs_name_the_extent() {
 }
 
 #[test]
+fn a_from_to_dry_run_names_the_two_planes_and_no_side() {
+    let spec = prepare_cut_extrude_on(&between(), &reg(), &made()).unwrap();
+    let said = "Dry run: sketch-2 would cut from reference plane 1 to plane-1 in doc-1. Material \
+                must lie between the two planes where the profile reaches; a dry run cannot \
+                check that.\n";
+    assert!(cut_extrude_dry_run(&spec).starts_with(said), "{}", cut_extrude_dry_run(&spec));
+}
+
+#[test]
 fn a_through_cut_names_the_extent_read_back() {
-    for (raw, said) in [(16, "through all"), (14, "through next")] {
+    for (raw, said) in [(16, "through all"), (14, "through next"), (15, "from and to")] {
         let mut cut = done(FeatureStatus::Ok, 2.0e-5, 1.5e-5);
         cut.feature.extent_type = Some(raw);
         let text = cut_text("Extruded cutout", DocId(1), &cut).unwrap();

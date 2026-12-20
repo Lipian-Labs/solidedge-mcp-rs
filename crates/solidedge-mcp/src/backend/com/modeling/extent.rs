@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Through-all and through-next extrusions (issue 108): the protrusion's add calls, and the
-//! check every such protrusion and cutout gets after its add.
+//! Through-all, through-next and from/to extrusions (issue 108): the protrusion's add calls,
+//! and the check every such protrusion and cutout gets after its add.
 //!
 //! # Members used
 //!
@@ -10,8 +10,11 @@
 //!   `ExtrudedProtrusions.AddThroughAll(profile, profile side, plane side)` (methods): the
 //!   arguments of `ExtrudedCutouts.AddThroughAll`. Each answers the new feature. `Models` has
 //!   no such call, so the first feature of a part needs a distance.
+//! - `ExtrudedProtrusions.AddFromTo` and `ExtrudedCutouts.AddFromTo`: see `from_to`. `Models`
+//!   has no from/to call either.
 //! - The made feature (`ExtrudedProtrusion` or `ExtrudedCutout`): `Status` (1216476310 OK,
-//!   1216476311 failed), `ExtentType` (14 through next, 16 through all) and `Delete()`.
+//!   1216476311 failed), `ExtentType` (14 through next, 15 from/to, 16 through all) and
+//!   `Delete()`. `ExtentSide` raises for a from/to feature, so it is not read.
 //!
 //! # A feature with nothing ahead of it
 //!
@@ -20,19 +23,23 @@
 //! read from the feature the add answered, and the volume is read again. A feature that
 //! failed, or left an accurately read volume as it was, is deleted again and the call ends
 //! with an error that says to try the other side. The sketch is not touched: it stays
-//! registered and visible, as after a refusal.
+//! registered and visible, as after a refusal. A from/to feature that cannot be made (a cut
+//! between planes outside the part) fails the same way and gets the same check; its error
+//! names the planes instead of a side.
 
 use se_com::automation::{Handle, Target, Value};
 
 use super::added::after_add;
 use super::feature::{ModelCall, PROFILE_SIDE, Part, added_to_model, finish, open_part};
+use super::from_to::{self, Planes};
 use super::refusal;
+use super::registry::Registry;
 use super::volume::{VolumeRead, body_facts};
 use crate::backend::BackendError;
 use crate::backend::com::{Act, Automation, Reader};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::{
-    CUT_VOLUME_TOLERANCE, Extent, ExtrudeSpec, FeatureDone, Side, VolumeAccuracy,
+    CUT_VOLUME_TOLERANCE, Extent, ExtrudeSpec, FeatureDone, Needs, Side, VolumeAccuracy,
 };
 
 /// The kind of feature made, in words, and the names of the members read from it and called
@@ -64,13 +71,17 @@ pub(super) const CUTOUT: Made = Made {
     delete: "ExtrudedCutout.Delete",
 };
 
-/// What a through-all or through-next add was asked, for its check and its error.
+/// Why a from/to feature that was deleted again failed.
+const BETWEEN_PLANES: &str = "it cannot be made between those two planes (a cut needs the body \
+    between them where the profile reaches)";
+
+/// What a through-all, through-next or from/to add was asked, for its check and its error.
 pub(super) struct Through<'a> {
     /// The kind of feature.
     pub(super) made: &'a Made,
-    /// Through all or through next.
+    /// Through all, through next, or from and to.
     pub(super) extent: Extent,
-    /// The side of the profile plane.
+    /// The side of the profile plane; not used from and to.
     pub(super) side: Side,
     /// The sketch's profile.
     pub(super) profile: Handle,
@@ -87,33 +98,57 @@ enum Why {
     NoChange,
 }
 
-/// A through-all or through-next protrusion from `profile` in the part `doc`. A part with no
+/// A through-all, through-next or from/to protrusion from the sketch of `spec`. A part with no
 /// body yet is refused before anything changes: its first feature needs a distance.
 pub(super) fn protrusion<A: Automation>(
     reader: &mut Reader<'_, A>,
-    (doc, profile): (Handle, Handle),
+    registry: &Registry,
     spec: &ExtrudeSpec,
 ) -> Result<FeatureDone, BackendError> {
+    let doc = registry.doc(spec.document, Needs::Part)?;
+    let profile = registry.sketch(spec.sketch, spec.document)?.profile;
     let (part, existing) = open_part(reader, doc)?;
     if existing == 0 {
         reader.release(part.models);
         return Err(no_body(spec));
     }
     let before = body_facts(reader, part.models)?.volume;
-    let (member, method) = match spec.extent {
-        Extent::ThroughNext => ("AddThroughNext", "ExtrudedProtrusions.AddThroughNext"),
-        Extent::ThroughAll | Extent::Finite(_) => {
-            ("AddThroughAll", "ExtrudedProtrusions.AddThroughAll")
-        }
-    };
-    let args =
-        vec![Value::Object(profile), Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant())];
-    let call = ModelCall { collection: "ExtrudedProtrusions", member, method, args };
+    let (call, planes) = protrusion_call(reader, registry, (spec, profile))?;
     let (made, extent, side) = (&PROTRUSION, spec.extent, spec.side);
-    add_through(reader, part, &call, &Through { made, extent, side, profile, before })
+    let done = add_through(reader, part, &call, &Through { made, extent, side, profile, before });
+    if let Some(planes) = planes {
+        planes.release(reader);
+    }
+    done
 }
 
-/// The error for a through-all or through-next protrusion in a part without a body.
+/// The add call of the protrusion `spec` from `profile`, with the planes fetched for a
+/// from/to one, for the caller to release after the call.
+fn protrusion_call<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    registry: &Registry,
+    (spec, profile): (&ExtrudeSpec, Handle),
+) -> Result<(ModelCall, Option<Planes>), BackendError> {
+    let sided = || {
+        vec![Value::Object(profile), Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant())]
+    };
+    let (member, method, args, planes) = match spec.extent {
+        Extent::FromTo { from, to } => {
+            let planes = from_to::planes(reader, registry, (spec.document, from, to))?;
+            let args = planes.arguments(profile);
+            ("AddFromTo", "ExtrudedProtrusions.AddFromTo", args, Some(planes))
+        }
+        Extent::ThroughNext => {
+            ("AddThroughNext", "ExtrudedProtrusions.AddThroughNext", sided(), None)
+        }
+        Extent::ThroughAll | Extent::Finite(_) => {
+            ("AddThroughAll", "ExtrudedProtrusions.AddThroughAll", sided(), None)
+        }
+    };
+    Ok((ModelCall { collection: "ExtrudedProtrusions", member, method, args }, planes))
+}
+
+/// The error for a through-all, through-next or from/to protrusion in a part without a body.
 fn no_body(spec: &ExtrudeSpec) -> BackendError {
     let words = spec.extent.words().unwrap_or("such an");
     BackendError::NotFound {
@@ -202,17 +237,22 @@ fn undone(ask: &Through<'_>, why: Why, kept: Option<String>) -> BackendError {
         Why::Failed => "its status reads failed",
         Why::NoChange => "the body's volume did not change",
     };
+    let cause = match ask.extent {
+        Extent::FromTo { .. } => BETWEEN_PLANES.to_owned(),
+        _ => format!(
+            "nothing lies ahead of the profile on its {} side (try the other `side`)",
+            ask.side.label()
+        ),
+    };
     let cleaned = kept.map_or_else(
         || "so it was deleted again".to_owned(),
         |kept| format!("and deleting it did not work, so it stays in the feature list ({kept})"),
     );
     BackendError::Failed {
         cause: format!(
-            "Solid Edge made the {words} {} with no error, but it failed ({reason}): nothing \
-             lies ahead of the profile on its {} side (try the other `side`), {cleaned}. The \
-             sketch was not changed",
-            ask.made.word,
-            ask.side.label()
+            "Solid Edge made the {words} {} with no error, but it failed ({reason}): {cause}, \
+             {cleaned}. The sketch was not changed",
+            ask.made.word
         ),
     }
 }

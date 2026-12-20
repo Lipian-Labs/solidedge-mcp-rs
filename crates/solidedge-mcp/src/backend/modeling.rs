@@ -445,8 +445,8 @@ pub struct FeatureDone {
     pub after: Option<usize>,
     /// The last entry of the list after the change.
     pub feature: Option<FeatureInfo>,
-    /// The made feature's `ExtentType`, read back for a through-all or through-next extrusion
-    /// ([`extent_type_words`]); `None` for every other feature.
+    /// The made feature's `ExtentType`, read back for a through-all, through-next or from/to
+    /// extrusion ([`extent_type_words`]); `None` for every other feature.
     pub extent_type: Option<i64>,
     /// The model body's volume afterwards, in cubic metres.
     pub volume: Option<f64>,

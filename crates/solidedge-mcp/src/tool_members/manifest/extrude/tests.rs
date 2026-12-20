@@ -7,11 +7,12 @@ use crate::tool_members::manifest::checks::{
 };
 use crate::tool_members::manifest::revolve::SE_REVOLVE;
 
-/// The COM source of `se_extrude`: the add, the through-all and through-next adds with their
-/// check, the body re-read and the feature list re-read.
-const SOURCES: [&str; 4] = [
+/// The COM source of `se_extrude`: the add, the through-all, through-next and from/to adds with
+/// their check, the planes of a from/to add, the body re-read and the feature list re-read.
+const SOURCES: [&str; 5] = [
     include_str!("../../../backend/com/modeling/feature.rs"),
     include_str!("../../../backend/com/modeling/extent.rs"),
+    include_str!("../../../backend/com/modeling/from_to.rs"),
     include_str!("../../../backend/com/modeling/volume.rs"),
     include_str!("../../../backend/com/features.rs"),
 ];
@@ -41,7 +42,7 @@ fn the_manifest_lists_each_type_once_and_each_member_once() {
 fn every_offered_member_names_an_argument_of_the_tool() {
     let fields = struct_body(include_str!("../../../live/modeling.rs"), "ExtrudeArgs");
     assert!(fields.contains("pub distance:"), "`ExtrudeArgs` was not found");
-    for argument in ["pub through_next:", "pub through_all:"] {
+    for argument in ["pub through_next:", "pub through_all:", "pub from_plane:", "pub to_plane:"] {
         assert!(fields.contains(argument), "`ExtrudeArgs` has no `{argument}`");
     }
     let unknown = unknown_arguments(&SE_EXTRUDE, fields);

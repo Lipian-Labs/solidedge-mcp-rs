@@ -44,7 +44,8 @@
 //!   metres, computed through `Model.ComputePhysicalPropertiesWithSpecifiedDensity`, else
 //!   `Body.Volume`) and `Body.Shells` -> `Shells.Count`: the members listed in `volume`.
 //! - Cutouts: the members listed in `cutout`.
-//! - Through-all and through-next extrusions: the members listed in `extent`.
+//! - Through-all and through-next extrusions: the members listed in `extent`; from/to ones
+//!   also those in `from_to`.
 //! - Holes (`se_hole`): the members listed in `hole`.
 //! - Suppression (`se_feature_suppress`): the members listed in `suppress`.
 //! - Sweeps (`se_sweep`): the members listed in `sweep`.
@@ -231,6 +232,7 @@ mod constrain;
 mod cutout;
 mod extent;
 mod feature;
+mod from_to;
 mod hole;
 mod naming;
 mod plane;

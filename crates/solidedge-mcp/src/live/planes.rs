@@ -61,8 +61,9 @@ pub struct PlaneArgs {
 }
 
 /// The plane `arg` names in `document`, with the base plane it is or is parallel to. `what`
-/// is the argument's name; `planes` are the planes `se_plane` made.
-fn plane_site(
+/// is the argument's name; `planes` are the planes `se_plane` made. Also the planes of a
+/// from/to extrusion.
+pub(super) fn plane_site(
     arg: &PlaneArg,
     what: &str,
     (document, planes): (DocId, &[MadePlane]),

@@ -1604,13 +1604,16 @@ impl SolidEdgeServer {
 
     /// Extrude a sketch se_sketch ended into a protrusion: `distance` in `units`, or
     /// `through_next: true` (to the next face of the body ahead of the profile), or
-    /// `through_all: true` (through the whole body); `side` "right" (default), "left" or, for a
-    /// `distance` only, "symmetric". The first feature of a part creates its model and needs a
-    /// `distance`. Re-reads the feature list and reports the new entry's name, type and status
-    /// (an error when it is not OK) and the body volume. A through-next or through-all
+    /// `through_all: true` (through the whole body), or `from_plane` with `to_plane` (between
+    /// two planes, each a base reference plane 1, 2 or 3 or a plane id se_plane made, in either
+    /// order; both are needed and `side` is left out); `side` "right" (default), "left" or,
+    /// for a `distance` only, "symmetric". The first feature of a part creates its model and
+    /// needs a `distance`. Re-reads the feature list and reports the new entry's name, type and
+    /// status (an error when it is not OK) and the body volume. A through-next or through-all
     /// protrusion with nothing ahead of the profile fails in Solid Edge with no error: it is
-    /// deleted again and is an error result (try the other side). `dry_run: true` checks only.
-    /// `full` mode only.
+    /// deleted again and is an error result (try the other side); a from/to one that fails is
+    /// deleted again too. Between planes that do not touch the part it adds a separate lump.
+    /// `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
         title = "Extrude a sketch in a Solid Edge part",
         read_only_hint = false,
@@ -1622,7 +1625,9 @@ impl SolidEdgeServer {
         &self,
         Parameters(args): Parameters<live::modeling::ExtrudeArgs>,
     ) -> CallToolResult {
-        let spec = match live::modeling::prepare_extrude(&args, &self.backend.modeling_registry()) {
+        let registered = self.backend.modeling_registry();
+        let planes = self.backend.made_planes();
+        let spec = match live::modeling::prepare_extrude_on(&args, &registered, &planes) {
             Ok(spec) => spec,
             Err(text) => return error_result(text),
         };
@@ -1679,11 +1684,14 @@ impl SolidEdgeServer {
 
     /// Cut material from a part's body with a sketch se_sketch ended: `distance` in `units`,
     /// or `through_all: true` (through the whole body), or `through_next: true` (to the next
-    /// face of the body ahead of the profile); `side` "right" (default), "left" or, for a
-    /// `distance` only, "symmetric". The part must already have a body. Reads the body volume
-    /// before and after and reports the volume removed; a cut that removes nothing or gets a
-    /// failed status is an error result: try the other side. A finite cutout stays in the
-    /// feature list then; a through-all or through-next one is deleted again. `dry_run: true`
+    /// face of the body ahead of the profile), or `from_plane` with `to_plane` (what the
+    /// profile covers between two planes, each a base reference plane 1, 2 or 3 or a plane id
+    /// se_plane made, in either order; both are needed and `side` is left out); `side` "right"
+    /// (default), "left" or, for a `distance` only, "symmetric". The part must already have a
+    /// body. Reads the body volume before and after and reports the volume removed; a cut that
+    /// removes nothing or gets a failed status is an error result: try the other side, or for
+    /// from/to planes with the body between them. A finite cutout stays in the feature list
+    /// then; a through-all, through-next or from/to one is deleted again. `dry_run: true`
     /// checks only. `full` mode only.
     #[tool(annotations(
         title = "Cut an extruded sketch from a Solid Edge part",
@@ -1697,7 +1705,8 @@ impl SolidEdgeServer {
         Parameters(args): Parameters<live::cutouts::CutExtrudeArgs>,
     ) -> CallToolResult {
         let registered = self.backend.modeling_registry();
-        let spec = match live::cutouts::prepare_cut_extrude(&args, &registered) {
+        let planes = self.backend.made_planes();
+        let spec = match live::cutouts::prepare_cut_extrude_on(&args, &registered, &planes) {
             Ok(spec) => spec,
             Err(text) => return error_result(text),
         };

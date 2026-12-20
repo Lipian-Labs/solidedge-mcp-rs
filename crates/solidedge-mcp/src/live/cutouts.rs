@@ -11,10 +11,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use super::modeling::{
-    CUBIC_INCHES_PER_M3, ExtentArgs, NEEDS_MATERIAL_AHEAD, RevolveArgs, SideArg, UnitsArg,
-    chosen_extent, document_id, dry_run_text, feature_text, sketch_id,
+    CUBIC_INCHES_PER_M3, ExtentArgs, NEEDS_MATERIAL_AHEAD, NEEDS_MATERIAL_BETWEEN, RevolveArgs,
+    SideArg, UnitsArg, chosen_extent, chosen_side, document_id, dry_run_text, feature_text,
+    sketch_id,
 };
+use super::planes::PlaneArg;
 use crate::backend::FeatureStatus;
+use crate::backend::modeling::plane::MadePlane;
 use crate::backend::modeling::{
     CutCheck, CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Registered, Side, angle,
 };
@@ -28,7 +31,8 @@ pub struct CutExtrudeArgs {
     /// The sketch id se_sketch returned, e.g. "sketch-1".
     #[schemars(length(max = 32))]
     pub sketch: String,
-    /// The cut depth, above zero; give this, `through_all` or `through_next`.
+    /// The cut depth, above zero; give this, `through_all`, `through_next` or `from_plane`
+    /// with `to_plane`.
     pub distance: Option<f64>,
     /// The unit of `distance`: "in" or "mm".
     pub units: Option<UnitsArg>,
@@ -37,7 +41,16 @@ pub struct CutExtrudeArgs {
     /// true: cut to the next face of the body ahead of the profile (the first place the cut
     /// leaves the material), to the "left" or "right" side only.
     pub through_next: Option<bool>,
-    /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side).
+    /// The plane to cut from, given with `to_plane` (both or neither): a base reference plane
+    /// (1, 2 or 3) or the id of a plane se_plane made, e.g. "plane-1". The cut removes what
+    /// the profile covers between the two planes; they may come in either order and need not
+    /// be the sketch's plane. Takes no `side`.
+    pub from_plane: Option<PlaneArg>,
+    /// The plane to cut to, given with `from_plane`, named the same way; not the same plane
+    /// as `from_plane`.
+    pub to_plane: Option<PlaneArg>,
+    /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side). Leave
+    /// it out with `from_plane` and `to_plane`.
     pub side: Option<SideArg>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
@@ -46,8 +59,8 @@ pub struct CutExtrudeArgs {
 /// Input of `se_cut_revolve`: as `se_revolve`'s.
 pub type CutRevolveArgs = RevolveArgs;
 
-/// `se_cut_extrude`'s checks: exactly one of `distance` (with `units`), `through_all` and
-/// `through_next`, the last two to one side only.
+/// `se_cut_extrude`'s checks when no plane `se_plane` made is known (see
+/// [`prepare_cut_extrude_on`], which the server calls).
 ///
 /// # Errors
 ///
@@ -56,13 +69,34 @@ pub fn prepare_cut_extrude(
     args: &CutExtrudeArgs,
     registered: &Registered,
 ) -> Result<CutExtrudeSpec, String> {
+    prepare_cut_extrude_on(args, registered, &[])
+}
+
+/// `se_cut_extrude`'s checks: exactly one of `distance` (with `units`), `through_all`,
+/// `through_next` and `from_plane` with `to_plane`, planes of the document (a base plane or
+/// one of `planes`, the planes `se_plane` made); through all and through next to one side
+/// only, and no `side` from and to.
+///
+/// # Errors
+///
+/// The text of an error result.
+pub fn prepare_cut_extrude_on(
+    args: &CutExtrudeArgs,
+    registered: &Registered,
+    planes: &[MadePlane],
+) -> Result<CutExtrudeSpec, String> {
     let document = document_id(&args.document, registered)?;
     let (sketch, _) = sketch_id(&args.sketch, document, registered)?;
-    let (distance, units) = (args.distance, args.units);
-    let (through_all, through_next) = (args.through_all, args.through_next);
-    let asked = ExtentArgs { distance, units, through_all, through_next };
-    let extent = chosen_extent(&asked, "cut depth")?;
-    let side = args.side.map_or(Side::Right, SideArg::side);
+    let asked = ExtentArgs {
+        distance: args.distance,
+        units: args.units,
+        through_all: args.through_all,
+        through_next: args.through_next,
+        from_plane: args.from_plane.as_ref(),
+        to_plane: args.to_plane.as_ref(),
+    };
+    let extent = chosen_extent(&asked, "cut depth", (document, planes))?;
+    let side = chosen_side(extent, args.side, "cut")?;
     CutExtrudeSpec::new(document, sketch, extent, side)
 }
 
@@ -91,19 +125,18 @@ pub fn prepare_cut_revolve(
 /// The text of an extruded cut's dry run.
 #[must_use]
 pub fn cut_extrude_dry_run(spec: &CutExtrudeSpec) -> String {
+    let to_side = format!(" to the {} side", spec.side.label());
     let (extent, note) = match spec.extent {
-        CutExtent::Finite(depth) => (format!("{depth} m deep"), String::new()),
+        CutExtent::Finite(depth) => (format!("{depth} m deep{to_side}"), String::new()),
         CutExtent::ThroughAll | CutExtent::ThroughNext => {
             let words = spec.extent.words().unwrap_or_default();
-            (words.to_owned(), format!(" {NEEDS_MATERIAL_AHEAD}"))
+            (format!("{words}{to_side}"), format!(" {NEEDS_MATERIAL_AHEAD}"))
+        }
+        CutExtent::FromTo { from, to } => {
+            (format!("from {from} to {to}"), format!(" {NEEDS_MATERIAL_BETWEEN}"))
         }
     };
-    dry_run_text(&format!(
-        "{} would cut {extent} to the {} side in {}.{note}",
-        spec.sketch,
-        spec.side.label(),
-        spec.document
-    ))
+    dry_run_text(&format!("{} would cut {extent} in {}.{note}", spec.sketch, spec.document))
 }
 
 /// The text of a revolved cut's dry run.

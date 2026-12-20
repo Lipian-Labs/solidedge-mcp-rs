@@ -6,17 +6,19 @@
 //! `Model.ExtrudedCutouts` and `Model.RevolvedCutouts` (properties),
 //! `ExtrudedCutouts.AddFinite(profile, profile side, plane side, depth)`,
 //! `ExtrudedCutouts.AddThroughAll(profile, profile side, plane side)`,
-//! `ExtrudedCutouts.AddThroughNext(profile, profile side, plane side)` and
+//! `ExtrudedCutouts.AddThroughNext(profile, profile side, plane side)`,
+//! `ExtrudedCutouts.AddFromTo(profile, profile side, from plane, to plane)` (see `from_to`) and
 //! `RevolvedCutouts.AddFinite(profile, axis, profile side, plane side, angle)` (methods). Each
 //! takes one profile object, not an array; profile side 1 cuts the inside of a closed profile.
 //! A finite cut that misses the body is added anyway with a failed status, so nothing here
-//! decides whether it cut: the caller compares the volumes. A through-all or through-next cut
-//! is checked after its add, and deleted again when it failed (see `extent`).
+//! decides whether it cut: the caller compares the volumes. A through-all, through-next or
+//! from/to cut is checked after its add, and deleted again when it failed (see `extent`).
 
 use se_com::automation::{Handle, Value};
 
 use super::extent::{CUTOUT, Through, add_through};
 use super::feature::{ModelCall, PROFILE_SIDE, add_to_model, finish, open_part};
+use super::from_to::{self, Planes};
 use super::registry::Registry;
 use super::volume::body_facts;
 use crate::backend::BackendError;
@@ -25,16 +27,16 @@ use crate::backend::modeling::{
     CutDone, CutExtent, CutExtrudeSpec, CutRevolveSpec, DocId, Extent, Needs, Side,
 };
 
-/// A cutout to add: the call, and for a through-all or through-next one its extent and side,
-/// so it is checked after the add.
+/// A cutout to add: the call, and for a through-all, through-next or from/to one its extent
+/// and side, so it is checked after the add.
 struct Cut {
     /// The add call.
     call: ModelCall,
-    /// The extent and side of a through-all or through-next cut.
+    /// The extent and side of a through-all, through-next or from/to cut.
     through: Option<(Extent, Side)>,
 }
 
-/// An extruded cutout: finite, through all or through next.
+/// An extruded cutout: finite, through all, through next, or from and to.
 pub(in crate::backend::com) fn cut_extrude<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
@@ -42,24 +44,46 @@ pub(in crate::backend::com) fn cut_extrude<A: Automation>(
 ) -> Result<CutDone, BackendError> {
     let doc = registry.doc(spec.document, Needs::Part)?;
     let entry = registry.sketch(spec.sketch, spec.document)?;
-    let profile = Value::Object(entry.profile);
+    let (call, planes) = extrude_call(reader, registry, (spec, entry.profile))?;
+    let through = spec.extent.words().map(|_| (spec.extent, spec.side));
+    let done = cut(reader, spec.document, (doc, entry.profile), &Cut { call, through });
+    if let Some(planes) = planes {
+        planes.release(reader);
+    }
+    done
+}
+
+/// The add call of the extruded cutout `spec` from `profile`, with the planes fetched for a
+/// from/to one, for the caller to release after the call.
+fn extrude_call<A: Automation>(
+    reader: &mut Reader<'_, A>,
+    registry: &Registry,
+    (spec, profile): (&CutExtrudeSpec, Handle),
+) -> Result<(ModelCall, Option<Planes>), BackendError> {
+    let profile_value = Value::Object(profile);
     let (side, plane_side) = (Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant()));
-    let (member, method, args) = match spec.extent {
+    let (member, method, args, planes) = match spec.extent {
         CutExtent::Finite(depth) => (
             "AddFinite",
             "ExtrudedCutouts.AddFinite",
-            vec![profile, side, plane_side, Value::Float(depth)],
+            vec![profile_value, side, plane_side, Value::Float(depth)],
+            None,
         ),
         CutExtent::ThroughAll => {
-            ("AddThroughAll", "ExtrudedCutouts.AddThroughAll", vec![profile, side, plane_side])
+            let args = vec![profile_value, side, plane_side];
+            ("AddThroughAll", "ExtrudedCutouts.AddThroughAll", args, None)
         }
         CutExtent::ThroughNext => {
-            ("AddThroughNext", "ExtrudedCutouts.AddThroughNext", vec![profile, side, plane_side])
+            let args = vec![profile_value, side, plane_side];
+            ("AddThroughNext", "ExtrudedCutouts.AddThroughNext", args, None)
+        }
+        CutExtent::FromTo { from, to } => {
+            let planes = from_to::planes(reader, registry, (spec.document, from, to))?;
+            let args = planes.arguments(profile);
+            ("AddFromTo", "ExtrudedCutouts.AddFromTo", args, Some(planes))
         }
     };
-    let call = ModelCall { collection: "ExtrudedCutouts", member, method, args };
-    let through = spec.extent.words().map(|_| (spec.extent, spec.side));
-    cut(reader, spec.document, (doc, entry.profile), &Cut { call, through })
+    Ok((ModelCall { collection: "ExtrudedCutouts", member, method, args }, planes))
 }
 
 /// A finite revolved cutout about the sketch's axis.
@@ -91,7 +115,7 @@ pub(in crate::backend::com) fn cut_revolve<A: Automation>(
 }
 
 /// Refuse a part without a body, read its volume, add the cut and re-read everything. A
-/// through-all or through-next cut that failed is deleted again and is an error.
+/// through-all, through-next or from/to cut that failed is deleted again and is an error.
 fn cut<A: Automation>(
     reader: &mut Reader<'_, A>,
     document: DocId,

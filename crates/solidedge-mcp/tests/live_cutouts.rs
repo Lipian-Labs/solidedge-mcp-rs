@@ -201,11 +201,13 @@ mod support {
 
         fn cut_extrude(&self, spec: &CutExtrudeSpec) -> Result<CutDone, BackendError> {
             self.0.lock().unwrap().extrudes.push(*spec);
-            // The extent type is read back only from a through-all or through-next cutout.
+            // The extent type is read back only from a through-all, through-next or from/to
+            // cutout.
             let (method, extent_type) = match spec.extent {
                 CutExtent::Finite(_) => ("ExtrudedCutouts.AddFinite", None),
                 CutExtent::ThroughAll => ("ExtrudedCutouts.AddThroughAll", Some(16)),
                 CutExtent::ThroughNext => ("ExtrudedCutouts.AddThroughNext", Some(14)),
+                CutExtent::FromTo { .. } => ("ExtrudedCutouts.AddFromTo", Some(15)),
             };
             let mut done = self.cut(("cut_extrude", method, EXTRUDED_CUTOUT))?;
             if let Some(error) = self.0.lock().unwrap().fail.clone() {
@@ -380,7 +382,8 @@ async fn bad_extents_sides_ids_and_axes_are_refused_with_nothing_sent() {
     for (args, expected) in [
         (
             cut(json!({"distance": 5, "units": "mm", "through_all": true})),
-            "Give only one of `distance`, `through_all: true` and `through_next: true`.",
+            "Give only one of `distance`, `through_all: true`, `through_next: true` and \
+             `from_plane` with `to_plane`.",
         ),
         (cut(json!({})), "Give the cut depth as `distance` with `units`"),
         (cut(json!({"distance": 5})), "`units` is needed with `distance`"),

@@ -1,32 +1,35 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_cut_extrude`, from `backend/com/modeling/cutout.rs` (the add), the steps
 //! of `feature.rs` it shares with the protrusions, the `extent` module (the check after a
-//! through-all or through-next add), the `volume` module (the body read before and after) and
-//! `backend/com/features.rs` (the feature list re-read), and the arguments of `live/cutouts.rs`
-//! (`CutExtrudeArgs`).
+//! through-all, through-next or from/to add), the `from_to` module (the planes of a from/to
+//! add), the `volume` module (the body read before and after) and `backend/com/features.rs`
+//! (the feature list re-read), and the arguments of `live/cutouts.rs` (`CutExtrudeArgs`).
 //!
-//! `ExtrudedCutouts.AddFinite`, `ExtrudedCutouts.AddThroughAll` and
-//! `ExtrudedCutouts.AddThroughNext` are chosen by `distance`, `through_all` and `through_next`;
-//! all take the plane side of `side`. The made feature is not kept: the tool reads the last
-//! entry of the ordered feature list, which is that feature, so the five members the list's
-//! reader reads are used on `ExtrudedCutout`. After a through-all or through-next add the tool
-//! also reads `Status` and `ExtentType` from the feature the add answered, and calls `Delete`
-//! on one that failed.
+//! `ExtrudedCutouts.AddFinite`, `ExtrudedCutouts.AddThroughAll`,
+//! `ExtrudedCutouts.AddThroughNext` and `ExtrudedCutouts.AddFromTo` are chosen by `distance`,
+//! `through_all`, `through_next` and `from_plane` with `to_plane`; all but the last take the
+//! plane side of `side`. The made feature is not kept: the tool reads the last entry of the
+//! ordered feature list, which is that feature, so the five members the list's reader reads
+//! are used on `ExtrudedCutout`. After a through-all, through-next or from/to add the tool also
+//! reads `Status` and `ExtentType` from the feature the add answered, and calls `Delete` on one
+//! that failed.
 //!
 //! Not applicable: the adds that take several bodies, and on the made feature what any feature
 //! offers (topology, display, the feature tree, editing) and `Depth`, which `distance` gives
 //! to the add call.
 //!
-//! Left unlisted, so they count as missing: the other extents (from and to, to a key point, a
-//! second direction), offsets from a face, draft and crown treatments, several profiles at
-//! once, the profile side (the tool always cuts the inside of the profile) and the extent side
-//! of the made feature.
+//! Left unlisted, so they count as missing: the other extents (to a key point, a second
+//! direction), offsets from a face, draft and crown treatments, several profiles at once, the
+//! profile side (the tool always cuts the inside of the profile) and the extent side of the
+//! made feature.
 //!
 //! Types left out though the code touches them, since every feature tool shares them and
 //! `se_hole` leaves them out too: the part document (`Models`, `DesignEdgebarFeatures`),
 //! `Models` (only `Count` and `Item`: a cut adds nothing through it), `Model` (the feature
 //! collection, the body and its volume), `Body`, `Shells`, `EdgebarFeatures`, the window and
-//! view the tool frames, and the sketch's `Profile`, whose `Visible` is put to false.
+//! view the tool frames, and the sketch's `Profile`, whose `Visible` is put to false. Also
+//! `RefPlanes` and `RefPlane` (a base plane of a from/to extent, fetched as `se_sketch` fetches
+//! its plane, which leaves them out too).
 
 use super::Mark::{NotApplicable, Offered, Used};
 use super::reasons::{
@@ -45,6 +48,7 @@ const EXTRUDED_CUTOUTS: TypeManifest = TypeManifest {
         ("AddFinite", Offered("distance")),
         ("AddThroughAll", Offered("through_all")),
         ("AddThroughNext", Offered("through_next")),
+        ("AddFromTo", Offered("from_plane")),
         ("AddFiniteMultiBody", NotApplicable(MULTI_BODY)),
         ("AddFromToMultiBody", NotApplicable(MULTI_BODY)),
         ("AddThroughAllMultiBody", NotApplicable(MULTI_BODY)),

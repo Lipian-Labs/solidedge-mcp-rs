@@ -242,7 +242,8 @@ impl Backend for StandIn {
                 return Err(error);
             }
         }
-        // The extent type is read back only from a through-all or through-next feature.
+        // The extent type is read back only from a through-all, through-next or from/to
+        // feature.
         let (method, extent_type) = match spec.extent {
             solidedge_mcp::backend::Extent::Finite(_) => {
                 ("Models.AddFiniteExtrudedProtrusion", None)
@@ -252,6 +253,9 @@ impl Backend for StandIn {
             }
             solidedge_mcp::backend::Extent::ThroughNext => {
                 ("ExtrudedProtrusions.AddThroughNext", Some(14))
+            }
+            solidedge_mcp::backend::Extent::FromTo { .. } => {
+                ("ExtrudedProtrusions.AddFromTo", Some(15))
             }
         };
         Ok(FeatureDone { extent_type, ..self.feature(method, "Extrude 1") })
