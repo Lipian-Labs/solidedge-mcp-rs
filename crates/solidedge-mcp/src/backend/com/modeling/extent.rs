@@ -209,10 +209,12 @@ fn read_back<A: Automation>(
 ) -> Result<(Option<Why>, Option<i64>), BackendError> {
     let target = Target::from(feature);
     let status = reader.integer(target, "Status", ask.made.status)?.map(FeatureStatus::from_raw);
-    let extent_type = reader.integer(target, "ExtentType", ask.made.extent_type)?;
+    // A failed feature is deleted at once: nothing else is read from it first, so no later
+    // read can fail and leave it in the part.
     if status == Some(FeatureStatus::Failed) {
-        return Ok((Some(Why::Failed), extent_type));
+        return Ok((Some(Why::Failed), None));
     }
+    let extent_type = reader.integer(target, "ExtentType", ask.made.extent_type)?;
     let after = body_facts(reader, part.models)?.volume;
     Ok((unchanged(ask.before, after).then_some(Why::NoChange), extent_type))
 }
