@@ -2,18 +2,19 @@
 //! Angled planes against the scripted double: the angled add (the parent, the angle in radians
 //! without its sign, the side, the pivot plane, the pivot origin and `local` false), the base
 //! planes fetched for it and released, a made plane as pivot, the normal read back, a plane
-//! that reads back wrong, and a sketch on an angled plane. Names and numbers are invented,
-//! except the constants the code under test sends or compares.
+//! that reads back wrong, and a sketch on an angled plane: its two fixed construction lines,
+//! what happens when Solid Edge refuses one of their steps, and its frame read back. Names and
+//! numbers are invented, except the constants the code under test sends or compares.
 
 use se_com::automation::Value;
 
-use super::super::fake::{Fake, missing, timeout};
+use super::super::fake::{Fake, disconnected, missing, refused, timeout};
 use super::super::{DIAMETER, DOC, inch, step};
 use super::{STATUS_FAILED, add, offset_from, with_part, with_planes};
-use crate::backend::ErrorKind;
-use crate::backend::com::modeling::sketch;
-use crate::backend::modeling::plane::{PlaneId, PlaneParent, PlaneSite, PlaneSpec};
-use crate::backend::modeling::{Element, SketchId, SketchSpec};
+use crate::backend::com::modeling::{Registry, sketch};
+use crate::backend::modeling::plane::{PlaneId, PlaneParent, PlaneSite, PlaneSpec, SketchFrame};
+use crate::backend::modeling::{Element, SketchDone, SketchId, SketchSpec};
+use crate::backend::{BackendError, ErrorKind};
 
 /// The normal the scripted angled plane reads back.
 const NORMAL: [f64; 3] = [0.5, 0.0, 0.866];
@@ -155,24 +156,166 @@ fn an_unknown_pivot_sends_nothing() {
     assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
 
-#[test]
-fn a_sketch_on_an_angled_plane_adds_nothing_to_the_base_axes_and_is_no_section() {
-    let fake = with_angled();
-    let mut registry = with_part(&fake);
-    add(&fake, &mut registry, &angled(30.0, PlaneSite::of_base(2).unwrap())).unwrap();
+/// Where the scripted profile puts the sketch points (0, 0), (1, 0) and (0, 1), in metres.
+const ORIGIN: [f64; 3] = [0.5, 0.0, 0.25];
+const ALONG_X: [f64; 3] = [0.5, -1.0, 0.25];
+const ALONG_Y: [f64; 3] = [1.0, 0.0, -0.25];
+/// The three by-reference outputs of a convert, as logged.
+const OUTPUTS: &str = "byref F64,byref F64,byref F64";
+/// The construction lines as logged: from -0.05 to 0.05 m along the sketch's x, then its y.
+const X_LINE: &str = "call lines.AddBy2Points(-0.05,0,0.05,0)";
+const Y_LINE: &str = "call lines.AddBy2Points(0,-0.05,0,0.05)";
+
+/// The convert of the sketch point `point` (`x,y`) as logged.
+fn convert_line(point: &str) -> String {
+    format!("call_by_ref profile.Convert2DCoordinate({point},{OUTPUTS})")
+}
+
+/// The member of the convert of `point`, as the double keys it.
+fn convert_member(point: &str) -> String {
+    format!("Convert2DCoordinate({point},{OUTPUTS})")
+}
+
+/// The scripted model of [`with_angled`] whose profile also draws the two construction lines
+/// (`xline`, `yline`), makes them construction elements and fixes them, and converts the
+/// sketch points (0, 0), (1, 0) and (0, 1) to [`ORIGIN`], [`ALONG_X`] and [`ALONG_Y`].
+fn with_angled_sketch() -> Fake {
+    let mut f = with_angled();
+    f.obj("lines", "AddBy2Points(-0.05,0,0.05,0)", "xline");
+    f.obj("lines", "AddBy2Points(0,-0.05,0,0.05)", "yline");
+    f.val("profile", "ToggleConstruction", Value::Empty);
+    f.obj("rels", "AddFix", "fix");
+    for (point, at) in [("0,0", ORIGIN), ("1,0", ALONG_X), ("0,1", ALONG_Y)] {
+        let outputs = at.iter().map(|v| Value::Float(*v)).collect();
+        f.val("profile", &convert_member(point), Value::Array(outputs));
+    }
+    f
+}
+
+/// The circle of 1/4 in diameter centred at (1/2, 1/2) in, sketched on the plane 30 degrees
+/// from base plane 1 about base plane 2 (`plane-1`); the log holds only the sketch.
+fn sketch_on_angled(fake: &Fake) -> (Result<SketchDone, BackendError>, Registry) {
+    let mut registry = with_part(fake);
+    add(fake, &mut registry, &angled(30.0, PlaneSite::of_base(2).unwrap())).unwrap();
     fake.clear_log();
     let circle = Element::Circle { centre: inch(0.5, 0.5), radius: DIAMETER / 2.0 };
     let spec = SketchSpec::on_angled(DOC, PlaneId(1), (vec![circle], None)).unwrap();
-    let done = step(&fake, &mut registry, |r, g| sketch(r, g, &spec)).unwrap();
+    let done = step(fake, &mut registry, |r, g| sketch(r, g, &spec));
+    (done, registry)
+}
+
+/// Whether every line of `expected` is in `log`, in that order.
+fn in_order(log: &[String], expected: &[&str]) -> bool {
+    let at: Vec<Option<usize>> =
+        expected.iter().map(|e| log.iter().position(|l| l == e)).collect();
+    at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1])
+}
+
+#[test]
+fn a_sketch_on_an_angled_plane_is_located_against_two_fixed_construction_lines() {
+    let fake = with_angled_sketch();
+    let (done, registry) = sketch_on_angled(&fake);
+    let done = done.unwrap();
     assert_eq!(done.id, Some(SketchId(1)));
     let log = fake.log();
-    assert!(log.contains(&"call profiles.Add(made)".to_owned()), "{log:?}");
-    assert!(log.contains(&"call dims.AddCircularDiameter(circle)".to_owned()), "{log:?}");
-    for absent in ["ProjectRefPlane", "AddDistanceBetweenObjects", "AddPointOn", "planes.Item"] {
+    let expected = [
+        "call profiles.Add(made)",
+        "call circles.AddByCenterRadius(0.0127,0.0127,0.003175)",
+        X_LINE,
+        "call profile.ToggleConstruction(xline)",
+        Y_LINE,
+        "call profile.ToggleConstruction(yline)",
+        "get profile.Relations2d",
+        "call rels.AddFix(xline)",
+        "call rels.AddFix(yline)",
+        "call dims.AddCircularDiameter(circle)",
+        "call dims.AddDistanceBetweenObjects(yline,0,0.0127,0,false,circle,0.0127,0.0127,0,true)",
+        "call dims.AddDistanceBetweenObjects(xline,0.0127,0,0,false,circle,0.0127,0.0127,0,true)",
+        "call profile.End(1)",
+    ];
+    assert!(in_order(&log, &expected), "{log:?}");
+    for absent in ["ProjectRefPlane", "planes.Item"] {
         assert!(!log.iter().any(|l| l.contains(absent)), "{absent}: {log:?}");
     }
-    assert_eq!(done.constraints.free.len(), 2, "{:?}", done.constraints.free);
-    assert!(done.constraints.free.iter().all(|f| f.contains("base axes are not known")));
+    let report = &done.constraints;
+    assert_eq!(report.dimensions.len(), 3, "{report:?}");
+    assert!(report.dimensions_refused.is_empty() && report.free.is_empty(), "{report:?}");
+    assert_eq!((report.construction_axes, report.under_defined), (true, Some(false)));
     assert!(registry.sections().is_empty(), "{:?}", registry.sections());
+    // The construction lines, the fix and the collections are released.
     assert_eq!(fake.live_names(), ["doc", "made", "profile"]);
+}
+
+#[test]
+fn the_frame_is_read_last_with_three_converts() {
+    let fake = with_angled_sketch();
+    let done = sketch_on_angled(&fake).0.unwrap();
+    let log = fake.log();
+    let tail: Vec<String> = log.iter().rev().take(3).rev().cloned().collect();
+    assert_eq!(tail, [convert_line("0,0"), convert_line("1,0"), convert_line("0,1")]);
+    // Each direction is the converted point minus the origin.
+    let frame = SketchFrame { origin: ORIGIN, x: [0.0, -1.0, 0.0], y: [0.5, 0.0, -0.5] };
+    assert_eq!(done.frame, Some(frame));
+}
+
+#[test]
+fn a_refused_construction_step_leaves_the_base_axes_open_and_says_why() {
+    let fail_fix: fn(&mut Fake) = |f| f.fail("rels", "AddFix", refused);
+    let fail_toggle: fn(&mut Fake) = |f| f.fail("profile", "ToggleConstruction", refused);
+    for (script, cause, fixes) in [
+        (fail_fix, "Relations2d.AddFix failed", 1),
+        (fail_toggle, "Profile.ToggleConstruction failed", 0),
+    ] {
+        let mut fake = with_angled_sketch();
+        script(&mut fake);
+        let done = sketch_on_angled(&fake).0.unwrap();
+        assert_eq!(done.id, Some(SketchId(1)), "{cause}");
+        let log = fake.log();
+        assert_eq!(log.iter().filter(|l| l.contains("AddFix")).count(), fixes, "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("AddDistanceBetweenObjects")), "{log:?}");
+        let report = &done.constraints;
+        assert!(!report.construction_axes, "{cause}");
+        let opening = "construction lines along the sketch's x and y axes: ";
+        assert!(report.free[0].starts_with(&format!("{opening}{cause}")), "{report:?}");
+        let why = "(not added: the construction lines along the sketch's axes could not be made)";
+        assert_eq!(
+            report.free[1..],
+            [
+                format!("distance of element 1 from the base y axis {why}"),
+                format!("distance of element 1 from the base x axis {why}"),
+            ]
+        );
+        assert_eq!(fake.live_names(), ["doc", "made", "profile"], "{cause}");
+    }
+}
+
+#[test]
+fn a_late_construction_step_fails_the_sketch_and_deletes_its_profile_set() {
+    let mut fake = with_angled_sketch();
+    fake.fail("rels", "AddFix", timeout);
+    let (done, registry) = sketch_on_angled(&fake);
+    assert_eq!(done.unwrap_err().kind(), ErrorKind::Timeout);
+    assert!(registry.view().sketches.is_empty());
+    assert!(fake.log().contains(&"call set.Delete".to_owned()), "{:?}", fake.log());
+    assert_eq!(fake.live_names(), ["doc", "made"]);
+}
+
+#[test]
+fn a_frame_that_is_refused_or_not_three_numbers_is_unknown_and_the_sketch_stands() {
+    let refuse_x: fn(&mut Fake) = |f| f.fail("profile", &convert_member("1,0"), refused);
+    let one_number: fn(&mut Fake) =
+        |f| f.val("profile", &convert_member("0,0"), Value::Array(vec![Value::Float(0.5)]));
+    for script in [refuse_x, one_number] {
+        let mut fake = with_angled_sketch();
+        script(&mut fake);
+        let (done, registry) = sketch_on_angled(&fake);
+        let done = done.unwrap();
+        assert_eq!((done.id, done.frame), (Some(SketchId(1)), None));
+        assert_eq!(registry.view().sketches.len(), 1);
+        assert!(!fake.log().contains(&convert_line("0,1")), "{:?}", fake.log());
+    }
+    let mut fake = with_angled_sketch();
+    fake.fail("profile", &convert_member("0,0"), disconnected);
+    let err = sketch_on_angled(&fake).0.unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Disconnected);
 }

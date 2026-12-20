@@ -33,17 +33,19 @@
 //!   each base axis, or a point-on relation where that distance is zero.
 //!
 //! The base axes are the lines `Profile.ProjectRefPlane` gives for the two other base
-//! reference planes; they pass through the plane's origin. A sketch on an angled plane has
-//! none, so what needs them is left open there (`no_base`). Lines that run at no class's
-//! angle keep a free angle; [`ConstraintPlan::free`] lists what the rules leave open. Whether
-//! the result is fully defined is Solid Edge's to say: `ProfileSet.IsUnderDefined`, reported in
+//! reference planes; they pass through the plane's origin. On an angled plane (and a plane
+//! parallel to one) the tool records no base plane and nothing projects, so the base axes are
+//! two fixed construction lines the backend draws through the sketch's origin along its x
+//! and y axes; the plan is the same as on any other plane. When those lines cannot be made,
+//! what needs the base axes is left open (`no_base`). Lines that run at no class's angle keep
+//! a free angle; [`ConstraintPlan::free`] lists what the rules leave open. Whether the result
+//! is fully defined is Solid Edge's to say: `ProfileSet.IsUnderDefined`, reported in
 //! [`ConstraintReport::under_defined`].
 
 mod classes;
 mod no_base;
 
 use self::classes::{Class, class_of, closure_skips, direction, group_free_lines};
-use self::no_base::drop_base;
 use super::modeling::{
     Element, KEY_ARC_END, KEY_ARC_START, KEY_LINE_END, KEY_LINE_START, Point, SketchSpec,
     TOLERANCE_M,
@@ -64,7 +66,8 @@ pub enum Ref {
     Element(usize),
     /// The axis of revolution line.
     Axis,
-    /// The base axis along the plane's x direction (a projected reference plane).
+    /// The base axis along the plane's x direction (a projected reference plane, or on an
+    /// angled plane a fixed construction line along the sketch's x axis).
     BaseX,
     /// The base axis along the plane's y direction.
     BaseY,
@@ -510,9 +513,6 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         locate(&mut plan, Ref::Element(first), key, at);
         located.push(first);
     }
-    if spec.plane.is_none() {
-        drop_base(&mut plan, spec);
-    }
     plan
 }
 
@@ -555,6 +555,9 @@ pub struct ConstraintReport {
     /// `ProfileSet.IsUnderDefined` after the profile was ended: whether Solid Edge finds the
     /// sketch insufficiently constrained; `None` when it did not answer.
     pub under_defined: Option<bool>,
+    /// Whether the base axes were two fixed construction lines drawn through the sketch's
+    /// origin along its x and y axes (a sketch on an angled plane).
+    pub construction_axes: bool,
 }
 
 /// `StatusOfDimension` for a driving dimension.

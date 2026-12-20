@@ -35,6 +35,13 @@ pub(crate) struct Script {
 pub(crate) const PLANE_STATUS_OK: i64 = 1_216_476_310;
 /// The normal every angled plane reads back.
 pub(crate) const ANGLED_NORMAL: [f64; 3] = [0.5, 0.0, 0.866];
+/// The frame every sketch on a made plane reads back: origin (metres), x and y directions.
+pub(crate) const MADE_PLANE_FRAME: solidedge_mcp::backend::SketchFrame =
+    solidedge_mcp::backend::SketchFrame {
+        origin: [0.0, 0.0, 0.0],
+        x: [0.0, -1.0, 0.0],
+        y: [0.866, 0.0, -0.5],
+    };
 
 /// A [`Backend`] that only models, in memory.
 #[derive(Debug, Default)]
@@ -224,15 +231,18 @@ impl Backend for StandIn {
         let next = s.registry.sketches.len().checked_add(1).unwrap();
         let id = SketchId(u32::try_from(next).unwrap());
         s.registry.sketches.push((id, spec.document, spec.axis.is_some()));
+        // A sketch on an angled plane is located against construction lines.
+        let construction_axes = spec.plane.is_none();
         Ok(SketchDone {
             id: Some(id),
             plane_name: Some("Front (xz)".to_owned()),
             elements: spec.elements.len(),
-            constraints: s.report.clone(),
+            constraints: ConstraintReport { construction_axes, ..s.report.clone() },
             axis: spec.axis.is_some(),
             validation: spec.validation(),
             status: 0,
             leftover: None,
+            frame: spec.on.map(|_| MADE_PLANE_FRAME),
         })
     }
 

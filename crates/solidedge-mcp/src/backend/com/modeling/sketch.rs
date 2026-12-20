@@ -3,9 +3,15 @@
 //! checked geometry, its relations and dimensions, its axis of revolution, then `Profile.End`;
 //! registered when that passes. A sketch that fails, or whose profile `Profile.End` refuses,
 //! deletes its profile set again.
+//!
+//! The base axes are the other two base planes projected (`Profile.ProjectRefPlane`); on an
+//! angled plane two fixed construction lines (`axes`). A registered sketch on a made plane
+//! then reads back its frame (`frame`).
 
 use se_com::automation::{Handle, Value};
 
+use self::axes::construction_axes;
+use self::frame::read_frame;
 use super::closed::has_room;
 use super::constrain::{Objects, constrain};
 use super::registry::Registry;
@@ -202,6 +208,11 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
     reader.release(opened.set);
     let ended = (spec, opened.profile, built.axis);
     let id = (built.status == 0).then(|| register(reader, registry, ended));
+    // Last, and only a check for the caller: the sketch is ended and registered by then.
+    let frame = match (id, spec.on) {
+        (Some(_), Some(_)) => read_frame(reader, opened.profile)?,
+        _ => None,
+    };
     Ok(SketchDone {
         id,
         plane_name: opened.plane_name,
@@ -211,6 +222,7 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
         validation: spec.validation(),
         status: built.status,
         leftover,
+        frame,
     })
 }
 
@@ -245,25 +257,30 @@ fn register<A: Automation>(
     id
 }
 
-/// Draw, constrain and end the profile of `opened`, and read whether it is under-defined.
+/// Draw, constrain and end the profile of `opened`, and read whether it is under-defined. The
+/// base axes, projected or drawn, are released before the profile is ended.
 fn build<A: Automation>(
     reader: &mut Reader<'_, A>,
     opened: &Opened,
     spec: &SketchSpec,
 ) -> Result<Built, BackendError> {
     let profile = opened.profile;
-    let drawn = draw_all(reader, profile, spec)?;
-    let plan = constraints::plan(spec);
-    // A sketch on an angled plane has no base plane, and its plan nothing that needs one.
-    let base = match spec.plane.filter(|_| plan.needs_base()) {
-        Some(plane) => {
+    let mut drawn = draw_all(reader, profile, spec)?;
+    let mut plan = constraints::plan(spec);
+    // After the elements and the axis line, so construction lines shift no element's place.
+    let base = match (plan.needs_base(), spec.plane) {
+        (false, _) => None,
+        (true, Some(plane)) => {
             base_axes(reader, profile, opened.planes, opened.available, i64::from(plane))?
         }
-        None => None,
+        (true, None) => {
+            construction_axes(reader, (profile, &mut drawn.collections), (&mut plan, spec))?
+        }
     };
     reader.release(opened.planes);
     let objects = Objects { drawn: &drawn.elements, axis: drawn.axis_line, base };
     let mut report = constrain(reader, profile, &plan, &objects, spec)?;
+    report.construction_axes = base.is_some() && spec.plane.is_none();
     let axis = match drawn.axis_line {
         Some(line) => Some(set_axis(reader, profile, line)?),
         None => None,
@@ -355,3 +372,6 @@ pub(super) fn base_axes<A: Automation>(
         }
     }
 }
+
+mod axes;
+mod frame;

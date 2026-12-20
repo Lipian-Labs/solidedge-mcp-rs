@@ -5,7 +5,8 @@
 //! next answer and may trigger a scripted effect on another property. Every get, call and put
 //! is logged with its arguments, objects shown by their scripted names. A call with
 //! by-reference arguments is logged with each one's kind (`byref F64`, `byref F64[]`); its
-//! answer is looked up by name, and an array value gives the by-reference outputs.
+//! answer is looked up with its arguments as logged first, then by name, and an array value
+//! gives the by-reference outputs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -291,8 +292,13 @@ impl Automation for Fake {
     ) -> Result<CallOutputs, AutomationError> {
         let object = self.name_of(target)?;
         let shown: Vec<String> = args.iter().map(|a| self.shown_argument(a)).collect();
-        self.log.lock().unwrap().push(format!("call_by_ref {object}.{name}({})", shown.join(",")));
-        let answer = self.answers.lock().unwrap().get(&key(&object, name)).cloned();
+        let member = format!("{name}({})", shown.join(","));
+        self.log.lock().unwrap().push(format!("call_by_ref {object}.{member}"));
+        let answer = {
+            let answers = self.answers.lock().unwrap();
+            let exact = answers.get(&key(&object, &member));
+            exact.or_else(|| answers.get(&key(&object, name))).cloned()
+        };
         let (value, outputs) = match answer {
             None => return Err(missing()),
             Some(Answer::Fail(f)) => return Err(f()),

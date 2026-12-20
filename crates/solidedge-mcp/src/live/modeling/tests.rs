@@ -136,6 +136,7 @@ fn refused_sketch(leftover: Option<Leftover>) -> Result<String, String> {
         validation: spec.validation(),
         status: 1,
         leftover,
+        frame: None,
     };
     sketch_text(&spec, &done)
 }

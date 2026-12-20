@@ -109,17 +109,61 @@ fn a_plane_parallel_to_an_angled_plane_says_so_and_has_no_base_plane() {
 }
 
 #[test]
-fn a_sketch_on_an_angled_plane_leaves_the_base_axes_out_and_says_so() {
+fn a_sketch_on_an_angled_plane_plans_the_base_axes_as_any_other() {
     let spec = prepare_sketch_on(&sketch_args(made("plane-4")), &reg(), &planes()).unwrap();
     assert_eq!((spec.plane, spec.on), (None, Some(PlaneId(4))));
     assert_eq!(spec.plane_words(), "plane-4 (an angled plane)");
     let summary = crate::live::modeling::sketch_summary(&spec);
     let start = "doc-1 on plane-4 (an angled plane) would get 0 line(s), 0 arc(s) and 1 \
-                 circle(s) in 1 closed loop(s), 0 relation(s) and 1 driving dimension(s)";
+                 circle(s) in 1 closed loop(s), 2 relation(s) and 1 driving dimension(s)";
     assert!(summary.starts_with(start), "{summary}");
-    let why = "(not added: the plane is angled, and its base axes are not known)";
-    for left in ["base y axis", "base x axis"] {
-        let line = format!("- point on: element 1 centre on the {left} {why}");
+    for axis in ["base y axis", "base x axis"] {
+        let line = format!("\n- point on: element 1 centre on the {axis}");
         assert!(summary.contains(&line), "{line}: {summary}");
     }
+    assert!(!summary.contains("Left open"), "{summary}");
+}
+
+/// A valid sketch registered as sketch-5 on the angled plane-4, fully defined, with
+/// `construction_axes` and `frame` as given.
+fn angled_sketch_text(construction_axes: bool, frame: Option<SketchFrame>) -> String {
+    let spec = prepare_sketch_on(&sketch_args(made("plane-4")), &reg(), &planes()).unwrap();
+    let constraints = crate::backend::constraints::ConstraintReport {
+        construction_axes,
+        under_defined: Some(false),
+        ..crate::backend::constraints::ConstraintReport::default()
+    };
+    let done = SketchDone {
+        id: Some(SketchId(5)),
+        plane_name: Some("Tilt".to_owned()),
+        elements: 1,
+        constraints,
+        axis: false,
+        validation: spec.validation(),
+        status: 0,
+        leftover: None,
+        frame,
+    };
+    crate::live::modeling::sketch_text(&spec, &done).unwrap()
+}
+
+#[test]
+fn the_sketch_text_says_how_it_is_located_and_where_its_axes_lie() {
+    let frame = SketchFrame {
+        origin: [0.0059, 0.0, 0.0141],
+        x: [0.0, -1.0, 0.0],
+        y: [0.707_11, -0.000_01, -0.707_11],
+    };
+    let text = angled_sketch_text(true, Some(frame));
+    let end = "Solid Edge reports the sketch as fully defined.\n\
+               The sketch is located against two fixed construction lines through its origin, \
+               along its x and y axes.\n\
+               Sketch axes in the part: origin (5.9, 0, 14.1) mm; x along (0, -1, 0); y along \
+               (0.7071, 0, -0.7071).\n\
+               Next: se_extrude or se_revolve with sketch \"sketch-5\".\n";
+    assert!(text.ends_with(end), "{text}");
+    // Neither line when the sketch has neither.
+    let plain = angled_sketch_text(false, None);
+    let end = "fully defined.\nNext: se_extrude or se_revolve with sketch \"sketch-5\".\n";
+    assert!(plain.ends_with(end), "{plain}");
 }

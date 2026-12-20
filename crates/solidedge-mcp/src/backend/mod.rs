@@ -69,7 +69,7 @@ pub use modeling::hole::{
     TaperBy, Thread, ThreadDepth, ThreadFamily, ThreadRead, Tolerance, Tolerances,
 };
 pub use modeling::plane::{
-    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec,
+    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec, SketchFrame,
 };
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,

@@ -18,9 +18,13 @@
 //!
 //! A made plane is kept in the session registry under an id (`plane-1`, ...), as sketches
 //! are, with the base plane it is parallel to: a sketch on it has the same two base axes as a
-//! sketch on that base plane. An angled plane, and a plane parallel to one, is parallel to no
-//! base plane: its `base` is `None`, and a sketch on it gets no relation or dimension to the
-//! base axes.
+//! sketch on that base plane. The tool records no base plane for an angled plane, or for a
+//! plane parallel to one: its `base` is `None`, and a sketch on it is located against two fixed
+//! construction lines through the sketch's origin along its x and y axes (see
+//! `backend/constraints.rs`).
+//!
+//! A sketch on a made plane reads back its frame ([`SketchFrame`]): where its origin and its x
+//! and y axes lie in the part.
 
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -213,7 +217,7 @@ impl PlaneSpec {
     }
 
     /// A checked plane in `document` at `degrees` to `site`, turning about the line where
-    /// `site` meets `pivot`. No base plane is recorded for it, and its sketch axes are not known.
+    /// `site` meets `pivot`. No base plane is recorded for it.
     ///
     /// # Errors
     ///
@@ -315,6 +319,21 @@ impl PlaneDone {
     }
 }
 
+/// Where a sketch on a made plane lies in the part, read back after it was ended
+/// (`Profile.Convert2DCoordinate` of the sketch points (0, 0), (1, 0) and (0, 1) metres).
+/// Measured on Solid Edge 2026: on base plane 1 the origin is (0, 0, 0), x is +X and y is +Y;
+/// 30 degrees off base plane 1 about base plane 2 (side 2) the origin is (0, 0, 0), x is
+/// (0, -1, 0) and y is (0.866, 0, -0.5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SketchFrame {
+    /// The sketch's origin in part coordinates, in metres.
+    pub origin: [f64; 3],
+    /// The direction of its x axis: the point one metre along it minus the origin.
+    pub x: [f64; 3],
+    /// The direction of its y axis, likewise.
+    pub y: [f64; 3],
+}
+
 impl SketchSpec {
     /// The same sketch on the made plane `id`; [`SketchSpec::plane`] stays the base plane
     /// that plane is parallel to.
@@ -324,9 +343,9 @@ impl SketchSpec {
         self
     }
 
-    /// A checked sketch of `document` on the made plane `id`, which is parallel to no base
-    /// plane: [`SketchSpec::plane`] is `None`, and the sketch gets no relation or dimension to
-    /// the base axes.
+    /// A checked sketch of `document` on the made plane `id`, for which the tool records no
+    /// base plane: [`SketchSpec::plane`] is `None`, and the sketch is located against two fixed
+    /// construction lines through its origin along its x and y axes.
     ///
     /// # Errors
     ///

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The manifest of `se_sketch`, from `backend/com/modeling/sketch.rs` (the profile and its
-//! elements), `constrain.rs` (the relations and dimensions), `naming.rs` (the name and formula
-//! of a dimension) and `unfinished.rs` (the clean-up), and the arguments of `live/modeling.rs`
-//! (`SketchArgs`) and `live/variable_set.rs` (`DimensionNameArg`). One file per type.
+//! elements) with `sketch/axes.rs` (the construction lines on an angled plane) and
+//! `sketch/frame.rs` (the sketch's frame), `constrain.rs` (the relations and dimensions),
+//! `naming.rs` (the name and formula of a dimension) and `unfinished.rs` (the clean-up), and
+//! the arguments of `live/modeling.rs` (`SketchArgs`) and `live/variable_set.rs`
+//! (`DimensionNameArg`). One file per type.
 //!
 //! A sketch is one profile set (`ProfileSets.Add`) with one profile on the base reference
 //! plane of `plane` (`Profiles.Add`). `elements` gives the lines, arcs and circles, each to
 //! one add call of its collection; `axis` gives one more line, which
 //! `Profile.SetAxisOfRevolution` takes. The relations and the driving dimensions are not
 //! arguments: the tool works them out from the geometry (`backend/constraints.rs`), so their
-//! add calls are used, except `Relations2d.AddEqual`, which takes the pairs of `equal`.
+//! add calls are used, except `Relations2d.AddEqual`, which takes the pairs of `equal`. On an
+//! angled plane the base axes are two lines the tool draws, makes construction elements
+//! (`Profile.ToggleConstruction`) and fixes (`Relations2d.AddFix`); on a made plane the
+//! sketch's frame is read with `Profile.Convert2DCoordinate`.
 //! `dimension_names` names a made dimension and gives it a formula; an offered member of
 //! `Dimension` names the field of one entry, as in `dimension_names.name`.
 //!
@@ -21,10 +26,11 @@
 //! Left unlisted, so they count as missing: the other element kinds (ellipses, elliptical
 //! arcs, splines, conics, points, text, boundaries, patterns, blocks), the other ways to add a
 //! line, an arc or a circle (fillets and chamfers among them), projecting or including edges
-//! and faces, offsets, construction elements, trimming and extending a line, a name for the
-//! sketch, turning it into a sketch of the feature tree, the other relations, the other
-//! dimensions and their axis, and on a made dimension its tolerances, its limits and discrete
-//! values, its comment, exposing it, and the other ways to say what it measures.
+//! and faces, offsets, the other ways to make construction elements, trimming and extending
+//! a line, a name for the sketch, turning it into a sketch of the feature tree, the other
+//! relations, the other dimensions and their axis, and on a made dimension its tolerances,
+//! its limits and discrete values, its comment, exposing it, and the other ways to say what it
+//! measures.
 //!
 //! Types left out though the code touches them: the part document (`RefPlanes`,
 //! `ProfileSets`, and `Name` to tell a closed document), `RefPlanes` and `RefPlane` (the
