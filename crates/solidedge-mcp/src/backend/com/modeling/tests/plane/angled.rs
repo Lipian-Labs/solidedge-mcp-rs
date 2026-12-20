@@ -206,8 +206,7 @@ fn sketch_on_angled(fake: &Fake) -> (Result<SketchDone, BackendError>, Registry)
 
 /// Whether every line of `expected` is in `log`, in that order.
 fn in_order(log: &[String], expected: &[&str]) -> bool {
-    let at: Vec<Option<usize>> =
-        expected.iter().map(|e| log.iter().position(|l| l == e)).collect();
+    let at: Vec<Option<usize>> = expected.iter().map(|e| log.iter().position(|l| l == e)).collect();
     at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1])
 }
 

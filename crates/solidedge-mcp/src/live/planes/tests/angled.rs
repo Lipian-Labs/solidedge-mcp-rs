@@ -152,14 +152,14 @@ fn the_sketch_text_says_how_it_is_located_and_where_its_axes_lie() {
     let frame = SketchFrame {
         origin: [0.0059, 0.0, 0.0141],
         x: [0.0, -1.0, 0.0],
-        y: [0.707_11, -0.000_01, -0.707_11],
+        y: [0.600_01, -0.000_01, -0.800_01],
     };
     let text = angled_sketch_text(true, Some(frame));
     let end = "Solid Edge reports the sketch as fully defined.\n\
                The sketch is located against two fixed construction lines through its origin, \
                along its x and y axes.\n\
                Sketch axes in the part: origin (5.9, 0, 14.1) mm; x along (0, -1, 0); y along \
-               (0.7071, 0, -0.7071).\n\
+               (0.6, 0, -0.8).\n\
                Next: se_extrude or se_revolve with sketch \"sketch-5\".\n";
     assert!(text.ends_with(end), "{text}");
     // Neither line when the sketch has neither.

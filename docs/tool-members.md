@@ -57,15 +57,15 @@ For each modeling tool, the API types it drives and how many of their members th
 | `ProfileSets` | 8 | 1 | 0 | 5 | 2 |
 | `ProfileSet` | 12 | 3 | 0 | 6 | 3 |
 | `Profiles` | 9 | 0 | 1 | 5 | 3 |
-| `Profile` | 75 | 7 | 1 | 40 | 27 |
+| `Profile` | 75 | 9 | 1 | 39 | 26 |
 | `Lines2d` | 8 | 0 | 1 | 5 | 2 |
 | `Line2d` | 51 | 1 | 0 | 42 | 8 |
 | `Arcs2d` | 9 | 0 | 1 | 5 | 3 |
 | `Circles2d` | 7 | 0 | 1 | 5 | 1 |
-| `Relations2d` | 29 | 9 | 1 | 3 | 16 |
+| `Relations2d` | 29 | 10 | 1 | 3 | 15 |
 | `Dimensions` | 36 | 5 | 0 | 8 | 23 |
 | `Dimension` | 145 | 5 | 2 | 89 | 49 |
-| All types | 389 | 31 | 8 | 213 | 137 |
+| All types | 389 | 34 | 8 | 212 | 135 |
 
 ## `se_sweep`
 
