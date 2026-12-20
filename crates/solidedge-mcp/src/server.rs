@@ -1535,8 +1535,9 @@ impl SolidEdgeServer {
     /// the answer gives the normal read back. `name` names the plane (at most 64 characters).
     /// The plane is read back (name, status, whether it is global, the count of reference
     /// planes) and gets an id (`plane-1`, ...) that se_sketch takes as its `plane`; a sketch
-    /// on an angled plane gets no relation or dimension to the base axes. A plane that does
-    /// not read back as a real reference plane is deleted again and is an error result.
+    /// on an angled plane is located against two fixed construction lines along its axes. A
+    /// plane that does not read back as a real reference plane is deleted again and is an
+    /// error result.
     /// Tangent planes are not offered, and a plane cannot be deleted with this tool.
     /// `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
@@ -1574,9 +1575,11 @@ impl SolidEdgeServer {
     /// meeting exactly one other, with an optional `axis` of revolution for se_revolve and
     /// optional `equal` pairs. Relations (key points, horizontal, vertical, parallel,
     /// perpendicular, concentric, tangent) and driving dimensions are derived from the geometry
-    /// and each is reported as added or refused. The profile is ended with closed-profile
-    /// validation; a valid one gets an id (`sketch-1`, ...). `dry_run: true` checks the geometry
-    /// and lists what would be added. `full` mode only.
+    /// and each is reported as added or refused. On an angled plane they are measured from two
+    /// fixed construction lines through the sketch's origin along its x and y axes. The profile
+    /// is ended with closed-profile validation; a valid one gets an id (`sketch-1`, ...), and
+    /// one on a plane se_plane made gives where its origin and axes lie in the part.
+    /// `dry_run: true` checks the geometry and lists what would be added. `full` mode only.
     #[tool(annotations(
         title = "Sketch a closed profile in a Solid Edge part",
         read_only_hint = false,

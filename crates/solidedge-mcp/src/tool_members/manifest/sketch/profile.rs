@@ -15,15 +15,17 @@ const CLIPBOARD: &str = "pastes the clipboard; the tool draws from its arguments
 const OTHER_CENTRES: &str = "centres of a hole or a mounting boss; the feature's own tool has them";
 /// The reason given for the annotations and pictures a profile can hold.
 const ANNOTATION: &str = "an annotation or a picture; it is not profile geometry";
-/// The reason given for the members that convert between the plane and the model.
+/// The reason given for the other members that convert between the plane and the model.
 const COORDINATES: &str =
     "converts between plane and model coordinates; the tool takes plane coordinates";
 /// The reason given for what can be asked of a drawn profile.
 const QUERY: &str = "a query on the drawn profile; not an option of drawing it";
 
 /// One profile: the sketch itself. The tool takes the three element collections it draws in,
-/// its relations and its dimensions, projects the two other base planes for the base axes,
-/// makes the line of `axis` the axis of revolution, and ends it.
+/// its relations and its dimensions, projects the two other base planes for the base axes (on
+/// an angled plane it makes two drawn lines construction elements instead), makes the line of
+/// `axis` the axis of revolution, and ends it. On a made plane it converts three sketch points
+/// to part coordinates to give the sketch's frame.
 pub(super) const PROFILE: TypeManifest = TypeManifest {
     library: PART,
     type_name: "Profile",
@@ -34,6 +36,7 @@ pub(super) const PROFILE: TypeManifest = TypeManifest {
         ("Relations2d", Used),
         ("Dimensions", Used),
         ("ProjectRefPlane", Used),
+        ("ToggleConstruction", Used),
         ("End", Used),
         ("SetAxisOfRevolution", Offered("axis")),
         ("Plane", NotApplicable(PLANE_GIVEN)),
@@ -56,7 +59,7 @@ pub(super) const PROFILE: TypeManifest = TypeManifest {
         ("Images2d", NotApplicable(ANNOTATION)),
         ("ComponentImages2d", NotApplicable(ANNOTATION)),
         ("Convert3DCoordinate", NotApplicable(COORDINATES)),
-        ("Convert2DCoordinate", NotApplicable(COORDINATES)),
+        ("Convert2DCoordinate", Used),
         ("GetMatrix", NotApplicable(COORDINATES)),
         ("OrderedGeometry", NotApplicable(QUERY)),
         ("CurveBody", NotApplicable(QUERY)),

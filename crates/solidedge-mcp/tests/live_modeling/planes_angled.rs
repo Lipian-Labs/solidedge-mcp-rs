@@ -2,8 +2,9 @@
 //! Angled planes (`se_plane` with `angle` and `pivot`) end to end, against the stand-in of
 //! `live_modeling.rs`: the angle and the pivot arrive as given, the answer names them and the
 //! normal read back, refused arguments send nothing, and a plane parallel to an angled plane
-//! and a sketch on one have no base plane. Every name is invented; expected text is written by
-//! hand.
+//! and a sketch on one have no base plane: the sketch plans the base axes as any other, is
+//! located against construction lines and says where its axes lie. Every name is invented;
+//! expected text is written by hand.
 
 use solidedge_mcp::backend::{PlaneId, PlaneParent, PlanePlacement};
 
@@ -83,7 +84,7 @@ async fn refused_angles_pivots_and_mixed_arguments_send_nothing() {
 }
 
 #[tokio::test]
-async fn a_plane_parallel_to_an_angled_plane_and_a_sketch_on_one_have_no_base_plane() {
+async fn a_sketch_on_a_plane_parallel_to_an_angled_plane_is_located_and_gives_its_axes() {
     let backend = seeded();
     let server = Arc::clone(&backend) as Arc<dyn Backend>;
     let client = connect("plane-angled-chain", Mode::Full, server).await;
@@ -100,11 +101,16 @@ async fn a_plane_parallel_to_an_angled_plane_and_a_sketch_on_one_have_no_base_pl
     .await;
     let start = "Dry run: doc-1 on plane-1 (an angled plane) would get 4 line(s)";
     assert!(dry.starts_with(start), "{dry}");
-    let why = "(not added: the plane is angled, and its base axes are not known)";
-    let left = format!("- point on: element 1 start on the base y axis {why}");
-    assert!(dry.contains(&left), "{dry}");
+    assert!(dry.contains("\n- point on: element 1 start on the base y axis\n"), "{dry}");
+    assert!(!dry.contains("not added"), "{dry}");
     let sketch = ok(&client, "se_sketch", sketch_on(json!("plane-2"))).await;
     assert!(sketch.starts_with("Sketch sketch-3 on plane-2 (an angled plane) ("), "{sketch}");
+    let located = "\nThe sketch is located against two fixed construction lines through its \
+                   origin, along its x and y axes.\n\
+                   Sketch axes in the part: origin (0, 0, 0) mm; x along (0, -1, 0); y along \
+                   (0.866, 0, -0.5).\n\
+                   Next: se_extrude or se_revolve with sketch \"sketch-3\".\n";
+    assert!(sketch.ends_with(located), "{sketch}");
     {
         let s = backend.0.lock().unwrap();
         assert_eq!(s.calls, ["plane", "plane", "sketch"]);

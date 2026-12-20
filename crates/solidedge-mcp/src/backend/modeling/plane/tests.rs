@@ -184,24 +184,20 @@ fn a_sketch_on_an_angled_plane_checks_its_geometry_as_any_other() {
 }
 
 #[test]
-fn a_sketch_on_an_angled_plane_plans_nothing_to_the_base_axes_and_says_so() {
-    use crate::backend::constraints::{Dimension, Ref, plan};
+fn a_sketch_on_an_angled_plane_plans_the_base_axes_as_on_a_base_plane() {
+    use crate::backend::constraints::{Dimension, Ref, Relation, plan};
     let circle = Element::Circle { centre: Point { x: 0.02, y: 0.0 }, radius: 0.005 };
-    let on_base = SketchSpec::new(DOC, 1, vec![circle], None).unwrap();
-    assert!(plan(&on_base).needs_base());
     let angled = SketchSpec::on_angled(DOC, PlaneId(4), (vec![circle], None)).unwrap();
     let planned = plan(&angled);
-    assert!(!planned.needs_base(), "{planned:?}");
-    assert!(planned.relations.is_empty(), "{planned:?}");
-    assert_eq!(planned.dimensions, [Dimension::Diameter(Ref::Element(0))]);
-    let why = "not added: the plane is angled, and its base axes are not known";
-    assert_eq!(
-        planned.free,
-        [
-            format!("point on: element 1 centre on the base x axis ({why})"),
-            format!("distance of element 1 from the base y axis ({why})"),
-        ]
-    );
+    assert!(planned.needs_base(), "{planned:?}");
+    assert_eq!(planned.relations, [Relation::PointOn(Ref::Element(0), 0, Ref::BaseX)]);
+    let centre = Point { x: 0.02, y: 0.0 };
+    let along = Point { x: 0.0, y: 0.0 };
+    let distance = Dimension::Distance { base: Ref::BaseY, along, to: Ref::Element(0), at: centre };
+    assert_eq!(planned.dimensions, [Dimension::Diameter(Ref::Element(0)), distance]);
+    assert!(planned.free.is_empty(), "{planned:?}");
+    let on_base = SketchSpec::new(DOC, 1, vec![circle], None).unwrap();
+    assert_eq!(plan(&on_base), planned);
 }
 
 mod angled;

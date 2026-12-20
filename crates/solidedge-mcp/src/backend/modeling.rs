@@ -269,8 +269,8 @@ pub struct SketchSpec {
     /// The document.
     pub document: DocId,
     /// The base reference plane, 1 to 3 (`RefPlanes.Item`): the plane the sketch is on, or the
-    /// one its made plane is parallel to; `None` on an angled plane, which is parallel to none
-    /// ([`SketchSpec::on_angled`]).
+    /// one its made plane is parallel to; `None` on an angled plane, for which the tool records
+    /// no base plane ([`SketchSpec::on_angled`]).
     pub plane: Option<u8>,
     /// The plane `se_plane` made that the sketch is on, when it is not on a base plane
     /// ([`SketchSpec::on_made`]).
@@ -443,6 +443,9 @@ pub struct SketchDone {
     /// What became of the profile set when `Profile.End` refused the profile; `None` for a
     /// valid one.
     pub leftover: Option<Leftover>,
+    /// Where a registered sketch on a plane `se_plane` made lies in the part; `None` on a base
+    /// plane (not read), for a refused profile, or when Solid Edge did not answer.
+    pub frame: Option<plane::SketchFrame>,
 }
 
 /// A feature `se_extrude` or `se_revolve` created, re-read afterwards.

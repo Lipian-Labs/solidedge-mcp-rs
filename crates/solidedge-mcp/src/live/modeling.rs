@@ -483,9 +483,10 @@ pub fn sketch_text(spec: &SketchSpec, done: &SketchDone) -> Result<String, Strin
         done.status
     );
     let constraints = constraint_text(&done.constraints);
+    let frame = super::planes::frame_lines(done);
     match done.id {
         Some(id) => Ok(format!(
-            "Sketch {id} on {body} (valid).{constraints}\nNext: se_extrude or se_revolve with sketch \"{id}\".\n"
+            "Sketch {id} on {body} (valid).{constraints}\n{frame}Next: se_extrude or se_revolve with sketch \"{id}\".\n"
         )),
         None => {
             let leftover = done.leftover.as_ref().map_or_else(

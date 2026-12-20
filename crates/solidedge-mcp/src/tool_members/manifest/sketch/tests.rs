@@ -10,12 +10,15 @@ use crate::tool_members::source::found;
 /// The file that draws the profile and its elements.
 const DRAWING: &str = include_str!("../../../backend/com/modeling/sketch.rs");
 
-/// The COM source of `se_sketch`: the profile and its elements, the relations and dimensions,
-/// the name of a dimension, the clean-up, and the check for closed documents. Parts of these
-/// files also serve `se_hole` and `se_sweep`, but every member they name is one `se_sketch`
-/// drives itself.
-const SOURCES: [&str; 5] = [
+/// The COM source of `se_sketch`: the profile and its elements, the construction lines of a
+/// sketch on an angled plane, its frame, the relations and dimensions, the name of a
+/// dimension, the clean-up, and the check for closed documents. Parts of these files also
+/// serve `se_hole` and `se_sweep`, but every member they name is one `se_sketch` drives
+/// itself.
+const SOURCES: [&str; 7] = [
     DRAWING,
+    include_str!("../../../backend/com/modeling/sketch/axes.rs"),
+    include_str!("../../../backend/com/modeling/sketch/frame.rs"),
     include_str!("../../../backend/com/modeling/constrain.rs"),
     include_str!("../../../backend/com/modeling/naming.rs"),
     include_str!("../../../backend/com/modeling/unfinished.rs"),

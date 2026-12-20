@@ -210,3 +210,25 @@ fn a_hexagon_gets_a_parallel_relation_and_an_angle_for_each_slanted_pair() {
     // Every direction is fixed, so the closure gives two of the six lengths.
     assert_eq!(count(&plan.dimensions, |x| matches!(x, Dimension::Length(_))), 4);
 }
+
+#[test]
+fn without_construction_lines_what_needs_the_base_axes_is_left_open_with_the_cause() {
+    let elements = vec![Element::Circle { centre: p(0.02, 0.0), radius: 0.005 }];
+    let spec = SketchSpec::new(DocId(1), 1, elements, None).unwrap();
+    let mut planned = plan(&spec);
+    planned.leave_base_open(&spec, "Relations2d.AddFix failed: refused");
+    assert!(!planned.needs_base(), "{planned:?}");
+    assert!(planned.relations.is_empty(), "{planned:?}");
+    assert_eq!(planned.dimensions, [Dimension::Diameter(Ref::Element(0))]);
+    let why = "not added: the construction lines along the sketch's axes could not be made";
+    assert_eq!(
+        planned.free,
+        [
+            "construction lines along the sketch's x and y axes: Relations2d.AddFix failed: \
+             refused"
+                .to_owned(),
+            format!("point on: element 1 centre on the base x axis ({why})"),
+            format!("distance of element 1 from the base y axis ({why})"),
+        ]
+    );
+}

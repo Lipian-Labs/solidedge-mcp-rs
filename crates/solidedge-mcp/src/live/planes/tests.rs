@@ -288,6 +288,7 @@ fn the_sketch_text_names_the_made_plane() {
         validation: spec.validation(),
         status: 0,
         leftover: None,
+        frame: None,
     };
     let text = crate::live::modeling::sketch_text(&spec, &done).unwrap();
     let start = "Sketch sketch-5 on plane-1 (parallel to reference plane 1) (\"Top of post\") \

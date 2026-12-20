@@ -4,7 +4,9 @@
 //! the `plane` argument of `se_sketch`, which names a base reference plane by number or a
 //! plane `se_plane` made by id. Everything here runs without Solid Edge: the server calls
 //! [`prepare_plane`] first (a dry run stops after it) and renders the backend's answer with
-//! [`plane_text`], which is an error when the plane did not read back as a real one.
+//! [`plane_text`], which is an error when the plane did not read back as a real one. The lines
+//! a sketch on a made plane adds to its answer (how it is located, and its frame) are
+//! `frame_lines`.
 
 use std::fmt::Write as _;
 
@@ -17,9 +19,11 @@ use super::{quoted_name, safe_text};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::in_units;
 use crate::backend::modeling::plane::{
-    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec,
+    MadePlane, PlaneDone, PlaneId, PlaneParent, PlanePlacement, PlaneSite, PlaneSpec, SketchFrame,
 };
-use crate::backend::modeling::{DocId, MAX_ELEMENTS, Point, Registered, SketchSpec};
+use crate::backend::modeling::{
+    DocId, MAX_ELEMENTS, Point, Registered, SketchDone, SketchSpec, Units,
+};
 
 /// The most characters of a plane's name or id shown in a text.
 const MAX_SHOWN_CHARS: usize = 100;
@@ -31,7 +35,8 @@ const PLANE_FORMS: &str = "give 1, 2 or 3 (a base reference plane) or the id of 
 
 /// The most characters of a plane id as given, spaces around it included.
 const MAX_PLANE_ID_CHARS: usize = 32;
-/// Decimals shown of each component of a plane's normal.
+/// Decimals shown of each component of a plane's normal, and of a sketch's frame (its
+/// directions, and its origin in millimetres).
 const NORMAL_DECIMALS: usize = 4;
 
 /// The refusal of `offset` given with `angle` or `pivot`.
@@ -232,7 +237,7 @@ fn place_words(spec: &PlaneSpec) -> String {
     }
 }
 
-/// One component of a normal, with at most [`NORMAL_DECIMALS`] decimals and no trailing
+/// One component of a normal or a frame, with at most [`NORMAL_DECIMALS`] decimals and no trailing
 /// zeros, e.g. `0.866` or `0`.
 fn component(value: f64) -> String {
     let text = format!("{value:.NORMAL_DECIMALS$}");
@@ -251,6 +256,36 @@ fn normal_line(spec: &PlaneSpec, done: &PlaneDone) -> String {
         (None, true) => "Normal: not answered.\n".to_owned(),
         (None, false) => String::new(),
     }
+}
+
+/// Three components as `(a, b, c)`, each as [`component`] shows it.
+fn triple(values: [f64; 3]) -> String {
+    let parts: Vec<String> = values.iter().map(|v| component(*v)).collect();
+    format!("({})", parts.join(", "))
+}
+
+/// The lines of a sketch on a made plane: how it is located when it got construction lines,
+/// and its frame when it was read, e.g. `Sketch axes in the part: origin (0, 0, 0) mm; x along
+/// (0, -1, 0); y along (0.866, 0, -0.5).`; nothing for a sketch with neither.
+pub(super) fn frame_lines(done: &SketchDone) -> String {
+    let mut out = String::new();
+    if done.constraints.construction_axes {
+        out.push_str(
+            "The sketch is located against two fixed construction lines through its origin, \
+             along its x and y axes.\n",
+        );
+    }
+    if let Some(SketchFrame { origin, x, y }) = done.frame {
+        let millimetres = origin.map(|v| v / Units::Millimetre.metres());
+        let _ = writeln!(
+            out,
+            "Sketch axes in the part: origin {} mm; x along {}; y along {}.",
+            triple(millimetres),
+            triple(x),
+            triple(y)
+        );
+    }
+    out
 }
 
 /// The text of a dry run.

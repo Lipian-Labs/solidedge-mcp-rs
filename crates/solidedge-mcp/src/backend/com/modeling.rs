@@ -50,6 +50,8 @@
 //! - Suppression (`se_feature_suppress`): the members listed in `suppress`.
 //! - Sweeps (`se_sweep`): the members listed in `sweep`.
 //! - Reference planes (`se_plane`): the members listed in `plane`.
+//! - The construction lines of a sketch on an angled plane, and the frame of a sketch on a
+//!   made plane: the members listed in `sketch`'s `axes` and `frame`.
 //!
 //! # Layout
 //!
