@@ -18,7 +18,7 @@ const NO_CALCULATED: &str = "A hole between two planes is as long as the distanc
 
 /// `plane-1`, made in doc-1 parallel to base plane 1.
 fn made() -> [MadePlane; 1] {
-    [MadePlane { id: PlaneId(1), document: DocId(1), base: 1 }]
+    [MadePlane { id: PlaneId(1), document: DocId(1), base: Some(1) }]
 }
 
 /// The simple hole of [`args`] from base plane 1 to `plane-1` in place of through all.

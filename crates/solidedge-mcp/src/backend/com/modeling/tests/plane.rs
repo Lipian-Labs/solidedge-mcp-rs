@@ -52,7 +52,7 @@ fn offset_from(base: u8, offset: f64) -> PlaneSpec {
 
 /// A plane `offset` millimetres from the made plane `id`, which is parallel to base plane 3.
 fn offset_from_made(id: PlaneId, offset: f64) -> PlaneSpec {
-    let site = PlaneSite { parent: PlaneParent::Made(id), base: 3 };
+    let site = PlaneSite { parent: PlaneParent::Made(id), base: Some(3) };
     PlaneSpec::new(DOC, site, (offset, Units::Millimetre)).unwrap()
 }
 
@@ -63,7 +63,7 @@ fn add(fake: &Fake, registry: &mut Registry, spec: &PlaneSpec) -> Result<PlaneDo
 /// The add call as logged: `parent`, the distance `spec` asks without its sign, the side, the
 /// pivot and its origin left out, and `local` false.
 fn add_line(parent: &str, spec: &PlaneSpec, side: i64) -> String {
-    let (distance, left_out) = (spec.distance(), format!("{:?}", Value::MISSING));
+    let (distance, left_out) = (spec.amount(), format!("{:?}", Value::MISSING));
     assert!(distance > 0.0, "{distance}");
     format!(
         "call planes.AddParallelByDistance({parent},{distance},{side},{left_out},{left_out},false)"
@@ -76,7 +76,7 @@ fn the_add_sends_the_absolute_distance_the_side_of_the_sign_and_local_false() {
         let fake = with_planes();
         let mut registry = with_part(&fake);
         let spec = offset_from(1, offset);
-        assert!((spec.distance() - 0.05).abs() < 1e-12, "{}", spec.distance());
+        assert!((spec.amount() - 0.05).abs() < 1e-12, "{}", spec.amount());
         let done = add(&fake, &mut registry, &spec).unwrap();
         assert_eq!(
             fake.log(),
@@ -97,7 +97,7 @@ fn the_add_sends_the_absolute_distance_the_side_of_the_sign_and_local_false() {
         assert_eq!(done.name.as_deref(), Some(SYSTEM_NAME));
         assert_eq!((done.status, done.global), (Some(STATUS_OK), Some(true)));
         assert_eq!((done.count_before, done.count_after), (Some(3), Some(4)));
-        assert_eq!((done.name_refused, done.removal), (None, None));
+        assert_eq!((done.name_refused, done.removal, done.normal), (None, None, None));
     }
 }
 
@@ -114,7 +114,7 @@ fn a_good_plane_is_registered_with_its_base_and_only_its_handle_is_kept() {
     add(&fake, &mut registry, &offset_from(2, 50.0)).unwrap();
     let planes = registry.made_planes();
     assert_eq!(planes.len(), 1);
-    assert_eq!((planes[0].id, planes[0].document, planes[0].base), (PlaneId(1), DOC, 2));
+    assert_eq!((planes[0].id, planes[0].document, planes[0].base), (PlaneId(1), DOC, Some(2)));
     assert_eq!(fake.live_names(), ["doc", "made"]);
 }
 
@@ -200,8 +200,9 @@ fn a_plane_on_a_made_plane_passes_the_kept_plane_and_fetches_no_base_plane() {
     let log = fake.log();
     assert!(log.contains(&add_line("made", &spec, 1)), "{log:?}");
     assert!(!log.iter().any(|l| l.starts_with("call planes.Item")), "{log:?}");
-    let bases: Vec<(PlaneId, u8)> = registry.made_planes().iter().map(|p| (p.id, p.base)).collect();
-    assert_eq!(bases, [(PlaneId(1), 3), (PlaneId(2), 3)]);
+    let bases: Vec<(PlaneId, Option<u8>)> =
+        registry.made_planes().iter().map(|p| (p.id, p.base)).collect();
+    assert_eq!(bases, [(PlaneId(1), Some(3)), (PlaneId(2), Some(3))]);
     // The parent stays with the registry: both planes and the document are still live.
     assert_eq!(fake.live_names(), ["doc", "made", "made"]);
 }
@@ -315,3 +316,5 @@ fn closing_a_document_or_losing_the_connection_forgets_its_planes() {
     let done = add(&fake, &mut registry, &spec.unwrap()).unwrap();
     assert_eq!(done.id, Some(PlaneId(2)));
 }
+
+mod angled;

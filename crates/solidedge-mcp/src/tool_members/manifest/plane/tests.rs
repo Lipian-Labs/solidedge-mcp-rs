@@ -40,5 +40,13 @@ fn every_offered_member_names_an_argument_of_the_tool() {
 fn the_other_adds_are_left_unlisted_so_they_count_as_missing() {
     let listed: Vec<&str> = REF_PLANES.members.iter().map(|(member, _)| *member).collect();
     let adds: Vec<&&str> = listed.iter().filter(|member| member.starts_with("Add")).collect();
-    assert_eq!(adds, [&"AddParallelByDistance"]);
+    assert_eq!(adds, [&"AddParallelByDistance", &"AddAngularByAngle"]);
+}
+
+#[test]
+fn both_adds_are_offered_by_the_argument_that_picks_them() {
+    let marks = REF_PLANES.members;
+    assert!(marks.contains(&("AddParallelByDistance", Offered("offset"))), "{marks:?}");
+    assert!(marks.contains(&("AddAngularByAngle", Offered("angle"))), "{marks:?}");
+    assert!(REF_PLANE.members.contains(&("GetNormal", Used)));
 }

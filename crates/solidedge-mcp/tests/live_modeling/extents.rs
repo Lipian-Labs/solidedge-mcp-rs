@@ -95,7 +95,7 @@ async fn more_than_one_extent_and_a_symmetric_through_extent_are_refused_with_no
 #[tokio::test]
 async fn a_from_to_extrusion_takes_a_base_plane_and_a_made_plane_but_not_one_twice() {
     let backend = seeded();
-    let plane = MadePlane { id: PlaneId(1), document: DocId(1), base: 1 };
+    let plane = MadePlane { id: PlaneId(1), document: DocId(1), base: Some(1) };
     backend.0.lock().unwrap().made_planes.push(plane);
     let client = connect("from-to", Mode::Full, Arc::clone(&backend) as Arc<dyn Backend>).await;
     let asked = extrude(json!({"from_plane": 1, "to_plane": "plane-1"}));

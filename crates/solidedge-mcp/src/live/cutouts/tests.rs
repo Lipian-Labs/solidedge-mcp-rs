@@ -46,7 +46,7 @@ fn between() -> CutExtrudeArgs {
 
 /// `plane-1`, made in doc-1 parallel to base plane 1.
 fn made() -> [MadePlane; 1] {
-    [MadePlane { id: PlaneId(1), document: DocId(1), base: 1 }]
+    [MadePlane { id: PlaneId(1), document: DocId(1), base: Some(1) }]
 }
 
 fn done(status: FeatureStatus, before: f64, after: f64) -> CutDone {

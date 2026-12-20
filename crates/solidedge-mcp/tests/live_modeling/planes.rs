@@ -6,7 +6,7 @@
 //! that reads back wrong is an error result, and a sketch takes a plane id or a number.
 //! Every name is invented; expected text is written by hand.
 
-use solidedge_mcp::backend::modeling::plane::{PLANE_ADDED, PLANE_MAY_BE_ADDED};
+use solidedge_mcp::backend::modeling::plane::{PLANE_ADDED, PLANE_MAY_BE_ADDED, PlanePlacement};
 use solidedge_mcp::backend::{PlaneId, PlaneParent};
 
 use super::*;
@@ -37,7 +37,8 @@ async fn the_plane_tool_says_what_it_takes_and_the_sketch_tool_takes_a_number_or
     let mut required: Vec<&str> =
         schema["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     required.sort_unstable();
-    assert_eq!(required, ["document", "from", "offset", "units"]);
+    // `offset` with `units`, or `angle` with `pivot`: the tool checks which.
+    assert_eq!(required, ["document", "from"]);
     let sketch = tools.iter().find(|t| t.name == "se_sketch").unwrap();
     let description = sketch.description.as_deref().unwrap();
     assert!(description.contains("the id of a plane se_plane made"), "{description}");
@@ -110,8 +111,11 @@ async fn the_offset_arrives_in_metres_with_its_sign_and_the_answer_names_the_pla
             let s = backend.0.lock().unwrap();
             assert_eq!(s.calls, ["plane"]);
             let sent = &s.planes[0];
-            assert!((sent.offset - metres).abs() < 1e-12, "{}", sent.offset);
-            assert!((sent.distance() - metres.abs()).abs() < 1e-12, "{}", sent.distance());
+            let PlanePlacement::Offset { metres: offset, .. } = sent.place else {
+                panic!("{sent:?}")
+            };
+            assert!((offset - metres).abs() < 1e-12, "{offset}");
+            assert!((sent.amount() - metres.abs()).abs() < 1e-12, "{}", sent.amount());
             assert_eq!((sent.side(), sent.name.as_deref()), (side, None));
         }
         client.cancel().await.unwrap();
@@ -159,10 +163,11 @@ async fn a_named_plane_a_plane_on_it_and_a_sketch_on_that_keep_the_base_plane() 
         let s = backend.0.lock().unwrap();
         assert_eq!(s.calls, ["plane", "plane", "sketch", "sketch"]);
         assert_eq!(s.planes[0].name.as_deref(), Some("Top of post"));
-        assert_eq!((s.planes[0].from, s.planes[0].base), (PlaneParent::Base(3), 3));
-        assert_eq!((s.planes[1].from, s.planes[1].base), (PlaneParent::Made(PlaneId(1)), 3));
-        assert_eq!((s.sketches[0].plane, s.sketches[0].on), (3, Some(PlaneId(2))));
-        assert_eq!((s.sketches[1].plane, s.sketches[1].on), (2, None));
+        assert_eq!((s.planes[0].from, s.planes[0].base), (PlaneParent::Base(3), Some(3)));
+        let second = (s.planes[1].from, s.planes[1].base);
+        assert_eq!(second, (PlaneParent::Made(PlaneId(1)), Some(3)));
+        assert_eq!((s.sketches[0].plane, s.sketches[0].on), (Some(3), Some(PlaneId(2))));
+        assert_eq!((s.sketches[1].plane, s.sketches[1].on), (Some(2), None));
     }
     // A plane of doc-1 is not a plane of doc-2.
     let mut other = sketch_on(json!("plane-1"));

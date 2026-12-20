@@ -77,8 +77,10 @@ fn section_sketch(
     sketch_id(text, doc, registered)?;
     sections.iter().find(|s| s.id == id).copied().ok_or_else(|| {
         format!(
-            "The plane of sketch {id} is not known to this server, so it cannot be checked \
-             against the path; draw the section again with se_sketch."
+            "The plane of sketch {id} is not known to this server as a base plane or a plane \
+             parallel to one (a sketch on an angled plane is not taken as a section), so it \
+             cannot be checked against the path; draw the section again with se_sketch on such \
+             a plane."
         )
     })
 }

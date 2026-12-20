@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Offset reference planes (`se_plane`, issue 108): the plain data and the checks that need no
-//! Solid Edge.
+//! Reference planes (`se_plane`, issue 108): parallel planes at an offset and planes at an
+//! angle; the plain data and the checks that need no Solid Edge.
 //!
 //! Measured on Solid Edge 2026, in an ordered part. `RefPlanes.AddParallelByDistance(parent,
 //! distance, side, [pivot], [pivot origin], [local], [flip normal])` answers a `RefPlane`. The
@@ -13,15 +13,22 @@
 //! one, `Name` can be put and `Delete` works. The parent can be a base plane or a made plane.
 //! A distance of zero or below is taken with no error, so the offset is checked here.
 //!
+//! The angled plane (see [`angle`]) turns about the line where its parent meets a second
+//! plane, the pivot.
+//!
 //! A made plane is kept in the session registry under an id (`plane-1`, ...), as sketches
 //! are, with the base plane it is parallel to: a sketch on it has the same two base axes as a
-//! sketch on that base plane.
+//! sketch on that base plane. An angled plane, and a plane parallel to one, is parallel to no
+//! base plane: its `base` is `None`, and a sketch on it gets no relation or dimension to the
+//! base axes.
 
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use super::{DocId, MAX_COORDINATE_M, SketchSpec, TOLERANCE_M, Units, parse_id};
+use super::{DocId, Element, MAX_COORDINATE_M, Point, SketchSpec, TOLERANCE_M, Units, parse_id};
 use crate::backend::features::FeatureStatus;
+
+pub mod angle;
 
 /// The most planes the registry keeps.
 pub const MAX_PLANES: usize = 64;
@@ -70,11 +77,12 @@ pub struct MadePlane {
     pub id: PlaneId,
     /// The document it is in.
     pub document: DocId,
-    /// The base reference plane it is parallel to, 1 to 3.
-    pub base: u8,
+    /// The base reference plane it is parallel to, 1 to 3; `None` for a plane parallel to
+    /// none (an angled plane, or a plane parallel to one).
+    pub base: Option<u8>,
 }
 
-/// The plane a new plane is parallel to.
+/// A plane a new plane is placed against: its parent, or the pivot of an angled plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlaneParent {
     /// A base reference plane, 1 to 3 (`RefPlanes.Item`).
@@ -98,8 +106,9 @@ impl fmt::Display for PlaneParent {
 pub struct PlaneSite {
     /// The plane named.
     pub parent: PlaneParent,
-    /// The base reference plane it is or is parallel to, 1 to 3.
-    pub base: u8,
+    /// The base reference plane it is or is parallel to, 1 to 3; `None` for a made plane
+    /// that is parallel to none.
+    pub base: Option<u8>,
 }
 
 impl PlaneSite {
@@ -107,7 +116,7 @@ impl PlaneSite {
     #[must_use]
     pub fn of_base(number: u8) -> Option<Self> {
         let parent = PlaneParent::Base(number);
-        BASE_PLANES.contains(&number).then_some(Self { parent, base: number })
+        BASE_PLANES.contains(&number).then_some(Self { parent, base: Some(number) })
     }
 
     /// The made plane `id`, which must be one of `planes` and belong to `document`.
@@ -130,26 +139,56 @@ impl PlaneSite {
     }
 }
 
-/// A reference plane to add: checked by [`PlaneSpec::new`].
+/// How a new plane is placed against its parent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlanePlacement {
+    /// Parallel to the parent, `metres` away, not zero: positive to the parent's right side,
+    /// negative to its left. `units` is the unit the caller gave, for texts.
+    Offset {
+        /// The signed offset in metres.
+        metres: f64,
+        /// The unit the caller gave.
+        units: Units,
+    },
+    /// At `degrees` to the parent, turning about the line where the parent meets `pivot`:
+    /// positive turns the normal from the parent's towards the pivot's (measured on base
+    /// planes), negative the other way. Checked by [`angle::check_angle`].
+    Angle {
+        /// The signed angle in degrees.
+        degrees: f64,
+        /// The plane whose line with the parent the new plane turns about.
+        pivot: PlaneParent,
+    },
+}
+
+impl PlanePlacement {
+    /// The offset in metres or the angle in degrees, with its sign.
+    fn signed(&self) -> f64 {
+        match *self {
+            Self::Offset { metres, .. } => metres,
+            Self::Angle { degrees, .. } => degrees,
+        }
+    }
+}
+
+/// A reference plane to add: checked by [`PlaneSpec::new`] or [`PlaneSpec::angled`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaneSpec {
     /// The document.
     pub document: DocId,
-    /// The plane the new one is parallel to.
+    /// The plane the new one is placed against.
     pub from: PlaneParent,
-    /// The base reference plane the new one is parallel to, 1 to 3.
-    pub base: u8,
-    /// The offset in metres, not zero: positive to the parent's right side, negative to its
-    /// left.
-    pub offset: f64,
-    /// The unit the caller gave, for texts.
-    pub units: Units,
+    /// The base reference plane the new one is parallel to, 1 to 3; `None` when it is
+    /// parallel to none (an angled plane, or a plane parallel to one).
+    pub base: Option<u8>,
+    /// How it is placed.
+    pub place: PlanePlacement,
     /// The name to put, trimmed, when one was asked.
     pub name: Option<String>,
 }
 
 impl PlaneSpec {
-    /// A checked plane in `document`, `offset` (in `units`) from `site`.
+    /// A checked plane in `document`, parallel to `site`, `offset` (in `units`) from it.
     ///
     /// # Errors
     ///
@@ -169,7 +208,26 @@ impl PlaneSpec {
             ));
         }
         let PlaneSite { parent: from, base } = site;
-        Ok(Self { document, from, base, offset: metres, units, name: None })
+        let place = PlanePlacement::Offset { metres, units };
+        Ok(Self { document, from, base, place, name: None })
+    }
+
+    /// A checked plane in `document` at `degrees` to `site`, turning about the line where
+    /// `site` meets `pivot`. No base plane is recorded for it, and its sketch axes are not known.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for an angle out of range or one that would put the plane on `site`, and
+    /// for a pivot that is `site` itself or parallel to it.
+    pub fn angled(
+        document: DocId,
+        site: PlaneSite,
+        (degrees, pivot): (f64, PlaneSite),
+    ) -> Result<Self, String> {
+        angle::check_angle(degrees)?;
+        angle::check_pivot(site, pivot)?;
+        let place = PlanePlacement::Angle { degrees, pivot: pivot.parent };
+        Ok(Self { document, from: site.parent, base: None, place, name: None })
     }
 
     /// The same plane, named `name` when given.
@@ -190,28 +248,38 @@ impl PlaneSpec {
         Ok(self)
     }
 
-    /// The distance `AddParallelByDistance` gets: the offset without its sign, in metres.
+    /// What the add gets as its size: the offset in metres, or the angle in radians, without
+    /// its sign.
     #[must_use]
-    pub fn distance(&self) -> f64 {
-        self.offset.abs()
+    pub fn amount(&self) -> f64 {
+        match self.place {
+            PlanePlacement::Offset { metres, .. } => metres.abs(),
+            PlanePlacement::Angle { degrees, .. } => degrees.abs().to_radians(),
+        }
     }
 
-    /// The side `AddParallelByDistance` gets: [`NORMAL_SIDE`] for a positive offset,
+    /// The side the add gets: [`NORMAL_SIDE`] for a positive offset or angle,
     /// [`REVERSE_NORMAL_SIDE`] for a negative one.
     #[must_use]
     pub fn side(&self) -> i64 {
-        if self.offset > 0.0 { NORMAL_SIDE } else { REVERSE_NORMAL_SIDE }
+        if self.place.signed() > 0.0 { NORMAL_SIDE } else { REVERSE_NORMAL_SIDE }
     }
 
-    /// `right` or `left`: the side of the parent the plane lies on.
+    /// `right` or `left`: the side of the parent a parallel plane lies on.
     #[must_use]
     pub fn side_word(&self) -> &'static str {
-        if self.offset > 0.0 { "right" } else { "left" }
+        if self.place.signed() > 0.0 { "right" } else { "left" }
+    }
+
+    /// Whether the plane is placed at an angle (and so is read back with its normal).
+    #[must_use]
+    pub fn is_angled(&self) -> bool {
+        matches!(self.place, PlanePlacement::Angle { .. })
     }
 }
 
 /// A reference plane `se_plane` added, read back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlaneDone {
     /// Its id, `None` when it read back wrong (it was not registered).
     pub id: Option<PlaneId>,
@@ -232,6 +300,9 @@ pub struct PlaneDone {
     /// What became of a plane that read back wrong: `Ok` when `RefPlane.Delete` removed it,
     /// else why it could not be removed. `None` for a good plane.
     pub removal: Option<Result<(), String>>,
+    /// `RefPlane.GetNormal` of a good angled plane: its unit normal in part coordinates.
+    /// `None` for a parallel plane (not read) or when it was not answered.
+    pub normal: Option<[f64; 3]>,
 }
 
 impl PlaneDone {
@@ -253,13 +324,30 @@ impl SketchSpec {
         self
     }
 
-    /// The sketch's plane in words: `reference plane 3`, or `plane-1 (parallel to reference
-    /// plane 3)`.
+    /// A checked sketch of `document` on the made plane `id`, which is parallel to no base
+    /// plane: [`SketchSpec::plane`] is `None`, and the sketch gets no relation or dimension to
+    /// the base axes.
+    ///
+    /// # Errors
+    ///
+    /// As [`SketchSpec::new`], for the geometry.
+    pub fn on_angled(
+        document: DocId,
+        id: PlaneId,
+        drawing: (Vec<Element>, Option<(Point, Point)>),
+    ) -> Result<Self, String> {
+        Self::drawn(document, None, drawing).map(|spec| spec.on_made(id))
+    }
+
+    /// The sketch's plane in words: `reference plane 3`, `plane-1 (parallel to reference
+    /// plane 3)`, or `plane-2 (an angled plane)`.
     #[must_use]
     pub fn plane_words(&self) -> String {
-        match self.on {
-            Some(id) => format!("{id} (parallel to reference plane {})", self.plane),
-            None => format!("reference plane {}", self.plane),
+        match (self.on, self.plane) {
+            (Some(id), Some(base)) => format!("{id} (parallel to reference plane {base})"),
+            (Some(id), None) => format!("{id} (an angled plane)"),
+            (None, Some(base)) => format!("reference plane {base}"),
+            (None, None) => "no known plane".to_owned(),
         }
     }
 }

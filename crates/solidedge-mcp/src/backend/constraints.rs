@@ -33,14 +33,17 @@
 //!   each base axis, or a point-on relation where that distance is zero.
 //!
 //! The base axes are the lines `Profile.ProjectRefPlane` gives for the two other base
-//! reference planes; they pass through the plane's origin. Lines that run at no class's
+//! reference planes; they pass through the plane's origin. A sketch on an angled plane has
+//! none, so what needs them is left open there (`no_base`). Lines that run at no class's
 //! angle keep a free angle; [`ConstraintPlan::free`] lists what the rules leave open. Whether
 //! the result is fully defined is Solid Edge's to say: `ProfileSet.IsUnderDefined`, reported in
 //! [`ConstraintReport::under_defined`].
 
 mod classes;
+mod no_base;
 
 use self::classes::{Class, class_of, closure_skips, direction, group_free_lines};
+use self::no_base::drop_base;
 use super::modeling::{
     Element, KEY_ARC_END, KEY_ARC_START, KEY_LINE_END, KEY_LINE_START, Point, SketchSpec,
     TOLERANCE_M,
@@ -506,6 +509,9 @@ pub fn plan(spec: &SketchSpec) -> ConstraintPlan {
         };
         locate(&mut plan, Ref::Element(first), key, at);
         located.push(first);
+    }
+    if spec.plane.is_none() {
+        drop_base(&mut plan, spec);
     }
     plan
 }

@@ -53,7 +53,7 @@ fn between() -> ExtrudeArgs {
 
 /// `plane-2`, made in doc-1 parallel to base plane 3.
 fn made() -> [MadePlane; 1] {
-    [MadePlane { id: PlaneId(2), document: DocId(1), base: 3 }]
+    [MadePlane { id: PlaneId(2), document: DocId(1), base: Some(3) }]
 }
 
 #[test]
