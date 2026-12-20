@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The two planes of a hole between two reference planes (issue 108): fetched once for every
 //! hole of the call, through `from_to` as for a from/to extrusion, before anything changes.
-//! `Holes.AddFromTo` takes them (see `hole`); the site releases a base plane fetched here.
+//! `Holes.AddFromTo`, or `Holes.AddFromToEx` for a modelled thread, takes them (see `hole`);
+//! the site releases a base plane fetched here.
 
 use super::Site;
 use crate::backend::BackendError;

@@ -22,6 +22,7 @@ use crate::backend::modeling::hole::{
     HoleDone, HoleExtent, HoleKind, HoleMade, HoleSpec, Located, Thread, ThreadRead, falls_short,
     in_units,
 };
+use crate::backend::modeling::plane::PlaneParent;
 use crate::backend::modeling::{CUT_VOLUME_TOLERANCE, Point, Units};
 use crate::live::modeling::{CUBIC_INCHES_PER_M3, dry_run_text};
 use crate::live::safe_text;
@@ -151,6 +152,20 @@ fn calculated(spec: &HoleSpec, made: Option<&HoleMade>) -> Option<f64> {
     spec.options.volume(&spec.shape.cut_at(cut))
 }
 
+/// Why a hole between two planes has no calculated volume, and for one with a head where the
+/// head sits and where the hole ends.
+fn between_words(spec: &HoleSpec, to: PlaneParent) -> String {
+    if !spec.shape.kind.has_head() {
+        return NO_CALCULATED_BETWEEN.to_owned();
+    }
+    format!(
+        "The {} sits on reference plane {} (`plane`), where the hole starts, and the hole ends \
+         on {to}. {NO_CALCULATED_BETWEEN}",
+        spec.shape.kind.label(),
+        spec.plane
+    )
+}
+
 /// [`calculated`] as a sentence, or why there is none.
 fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     if let Some(volume) = calculated(spec, made) {
@@ -169,7 +184,7 @@ fn calculated_words(spec: &HoleSpec, made: Option<&HoleMade>) -> String {
     match (spec.shape.extent, made) {
         (HoleExtent::ThroughAll, _) => NO_CALCULATED.to_owned(),
         (HoleExtent::ThroughNext, _) => NO_CALCULATED_NEXT.to_owned(),
-        (HoleExtent::FromTo { .. }, _) => NO_CALCULATED_BETWEEN.to_owned(),
+        (HoleExtent::FromTo { to, .. }, _) => between_words(spec, to),
         (HoleExtent::Finite { .. }, None) => not_yet_words(cut),
         (HoleExtent::Finite { .. }, Some(_)) => not_read_words(cut),
     }
