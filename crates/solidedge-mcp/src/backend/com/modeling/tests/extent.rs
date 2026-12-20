@@ -227,7 +227,7 @@ fn a_refused_delete_says_the_failed_feature_stays() {
 #[test]
 fn an_error_while_checking_the_new_feature_says_it_was_added() {
     for case in cases() {
-        for member in ["Status", "ExtentType", "Delete"] {
+        for member in ["Status", "Delete"] {
             let mut fake = scripted(&case);
             fake.val(case.object, "Status", Value::Int(STATUS_FAILED));
             fake.fail(case.object, member, timeout);
@@ -237,6 +237,18 @@ fn an_error_while_checking_the_new_feature_says_it_was_added() {
             assert!(err.to_string().contains(FEATURE_ADDED), "{member}: {err}");
             assert_eq!(count(&fake.log(), case.sent), 1, "{member}");
         }
+    }
+}
+
+#[test]
+fn a_failed_feature_is_deleted_without_reading_its_extent_type() {
+    for case in cases() {
+        let mut fake = scripted(&case);
+        fake.val(case.object, "Status", Value::Int(STATUS_FAILED));
+        fake.fail(case.object, "ExtentType", timeout);
+        let (cause, log) = failure(&case, &fake);
+        assert!(cause.contains("so it was deleted again"), "{cause}");
+        assert_eq!(count(&log, &format!("get {}.ExtentType", case.object)), 0, "{log:?}");
     }
 }
 

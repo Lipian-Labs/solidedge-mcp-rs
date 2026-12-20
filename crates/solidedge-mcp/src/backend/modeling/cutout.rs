@@ -6,9 +6,9 @@
 //! 2026). So the body's volume is read before and after, and a cut that did not lower it by more
 //! than [`CUT_VOLUME_TOLERANCE`] of the volume is reported as a miss ([`CutDone::check`]). An
 //! approximate volume (issue 63) is too coarse to tell a small cut from none, so with one a cut
-//! whose feature status is OK is not reported as a miss on its volume alone. A through-all or
-//! through-next cut that failed is not left in the model: the backend deletes it again and
-//! answers an error (see `extent`).
+//! whose feature status is OK is not reported as a miss on its volume alone. A through-all,
+//! through-next or from/to cut that failed is not left in the model: the backend deletes it
+//! again and answers an error (see `extent`).
 
 use super::{DocId, Extent, FeatureDone, RevolveSpec, Side, SketchId, VolumeAccuracy};
 use crate::backend::features::FeatureStatus;
@@ -17,7 +17,8 @@ use crate::backend::features::FeatureStatus;
 /// the rounding of a recomputed volume, far below any real cut.
 pub const CUT_VOLUME_TOLERANCE: f64 = 1e-9;
 
-/// How far an extruded cutout goes: a depth, through all, or to the next face.
+/// How far an extruded cutout goes: a depth, through all, to the next face, or from one plane
+/// to another.
 pub type CutExtent = Extent;
 
 /// An extruded cutout to create: checked by [`CutExtrudeSpec::new`].
@@ -27,14 +28,15 @@ pub struct CutExtrudeSpec {
     pub document: DocId,
     /// The sketch.
     pub sketch: SketchId,
-    /// The depth, through all, or through next.
+    /// The depth, through all, through next, or from and to.
     pub extent: CutExtent,
     /// The side of the profile plane.
     pub side: Side,
 }
 
 impl CutExtrudeSpec {
-    /// A checked extruded cutout: through all and through next go to one side only.
+    /// A checked extruded cutout: through all and through next go to one side only; from and
+    /// to takes no side, so `side` is not used then.
     ///
     /// # Errors
     ///

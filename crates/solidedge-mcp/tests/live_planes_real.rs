@@ -12,7 +12,8 @@
 //! extruded through next to the left, down to the block (3000 mm^3 more). Then it closes its
 //! part without saving. Each COM call times out after 30 s; on any error the test stops at
 //! once without retrying, and the part may then stay open: close it without saving. When
-//! Solid Edge is not running it says so and passes.
+//! Solid Edge is not running it says so and passes. The from/to extrusions between two such
+//! planes are in `live_planes_real/from_to.rs`.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -111,6 +112,10 @@ mod support {
 }
 
 use support::*;
+
+#[cfg(test)]
+#[path = "live_planes_real/from_to.rs"]
+mod from_to;
 
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and closes it without saving"]

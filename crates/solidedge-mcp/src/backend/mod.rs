@@ -622,14 +622,15 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::part_new`]; [`ErrorKind::NotFound`] for an id not registered.
     fn sketch(&self, spec: &SketchSpec) -> Result<SketchDone, BackendError>;
 
-    /// An extruded protrusion (a distance, through all or through next) from a registered
-    /// sketch, then the feature list re-read. A through-all or through-next one that failed is
-    /// deleted again and is an error.
+    /// An extruded protrusion (a distance, through all, through next, or from and to) from a
+    /// registered sketch, then the feature list re-read. A through-all, through-next or from/to
+    /// one that failed is deleted again and is an error.
     ///
     /// # Errors
     ///
     /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet and
-    /// the extent is not a distance.
+    /// the extent is not a distance, or a plane of a from/to extent is not registered for the
+    /// document.
     fn extrude(&self, spec: &ExtrudeSpec) -> Result<FeatureDone, BackendError>;
 
     /// A finite revolved protrusion from a registered sketch with an axis, then the feature
@@ -640,14 +641,15 @@ pub trait Backend: Send + Sync + fmt::Debug {
     /// As [`Backend::sketch`].
     fn revolve(&self, spec: &RevolveSpec) -> Result<FeatureDone, BackendError>;
 
-    /// An extruded cutout (finite, through all or through next) from a registered sketch into
-    /// the part's body, with the body's volume read before and after. A finite cut that misses
-    /// is still added; a through-all or through-next one that failed is deleted again and is an
-    /// error.
+    /// An extruded cutout (finite, through all, through next, or from and to) from a registered
+    /// sketch into the part's body, with the body's volume read before and after. A finite cut
+    /// that misses is still added; a through-all, through-next or from/to one that failed is
+    /// deleted again and is an error.
     ///
     /// # Errors
     ///
-    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet.
+    /// As [`Backend::sketch`]; [`ErrorKind::NotFound`] also when the part has no body yet, or a
+    /// plane of a from/to extent is not registered for the document.
     fn cut_extrude(&self, spec: &CutExtrudeSpec) -> Result<CutDone, BackendError>;
 
     /// A finite revolved cutout from a registered sketch with an axis, as

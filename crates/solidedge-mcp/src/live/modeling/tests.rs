@@ -78,6 +78,8 @@ fn features_check_sketch_ownership_axes_and_ranges() {
         units: Some(UnitsArg::Mm),
         through_all: None,
         through_next: None,
+        from_plane: None,
+        to_plane: None,
         side: None,
         dry_run: None,
     };

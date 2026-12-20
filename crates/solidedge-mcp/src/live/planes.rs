@@ -28,6 +28,9 @@ const MAX_REASON_CHARS: usize = 300;
 const PLANE_FORMS: &str = "give 1, 2 or 3 (a base reference plane) or the id of a plane \
     se_plane made, like plane-1";
 
+/// The most characters of a plane id as given, spaces around it included.
+const MAX_PLANE_ID_CHARS: usize = 32;
+
 /// A reference plane: a base plane by number, or a plane `se_plane` made by id.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -61,8 +64,9 @@ pub struct PlaneArgs {
 }
 
 /// The plane `arg` names in `document`, with the base plane it is or is parallel to. `what`
-/// is the argument's name; `planes` are the planes `se_plane` made.
-fn plane_site(
+/// is the argument's name; `planes` are the planes `se_plane` made. Also the planes of a
+/// from/to extrusion.
+pub(super) fn plane_site(
     arg: &PlaneArg,
     what: &str,
     (document, planes): (DocId, &[MadePlane]),
@@ -71,7 +75,8 @@ fn plane_site(
         PlaneArg::Base(number) => PlaneSite::of_base(*number)
             .ok_or_else(|| format!("`{what}` is {number}; {PLANE_FORMS}.")),
         PlaneArg::Made(text) => {
-            let Some(id) = PlaneId::parse(text) else {
+            let id = Some(text).filter(|t| t.len() <= MAX_PLANE_ID_CHARS);
+            let Some(id) = id.and_then(|t| PlaneId::parse(t)) else {
                 let shown = safe_text(text, MAX_SHOWN_CHARS);
                 return Err(format!("`{what}` is \"{shown}\"; {PLANE_FORMS}."));
             };

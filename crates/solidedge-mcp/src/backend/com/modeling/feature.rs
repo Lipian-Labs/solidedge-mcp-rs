@@ -2,8 +2,8 @@
 //! `se_extrude` and `se_revolve`: a finite protrusion from a registered sketch, then the
 //! feature list and the body re-read. The steps around the add ([`open_part`],
 //! [`add_to_model`], [`finish`]) are shared with the cutouts. An error of the add call or of a
-//! step after it says whether the feature is in the model (see `added`). A through-all or
-//! through-next extrusion is added and checked in `extent`.
+//! step after it says whether the feature is in the model (see `added`). A through-all,
+//! through-next or from/to extrusion is added and checked in `extent`.
 
 use se_com::automation::{Handle, Value};
 
@@ -38,7 +38,8 @@ enum Shape<'a> {
     Revolve(&'a RevolveSpec, Handle),
 }
 
-/// An extruded protrusion from a registered sketch: finite, through all or through next.
+/// An extruded protrusion from a registered sketch: finite, through all, through next, or
+/// from and to.
 pub(in crate::backend::com) fn extrude<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
@@ -68,8 +69,8 @@ fn add_feature<A: Automation>(
     let shape = match (*feature, entry.axis) {
         (Feature::Extrude(s), _) => match s.extent {
             Extent::Finite(distance) => Shape::Extrude(s.side, distance),
-            Extent::ThroughAll | Extent::ThroughNext => {
-                return protrusion(reader, (doc, entry.profile), s);
+            Extent::ThroughAll | Extent::ThroughNext | Extent::FromTo { .. } => {
+                return protrusion(reader, registry, s);
             }
         },
         (Feature::Revolve(s), Some(axis)) => Shape::Revolve(s, axis),

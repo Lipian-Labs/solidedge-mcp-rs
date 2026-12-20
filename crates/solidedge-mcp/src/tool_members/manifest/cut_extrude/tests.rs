@@ -8,11 +8,13 @@ use crate::tool_members::manifest::checks::{
 use crate::tool_members::manifest::cut_revolve::SE_CUT_REVOLVE;
 
 /// The COM source of `se_cut_extrude`: the add, the steps shared with the protrusions, the
-/// check after a through-all or through-next add, the body read and the feature list re-read.
-const SOURCES: [&str; 5] = [
+/// check after a through-all, through-next or from/to add, the planes of a from/to add, the
+/// body read and the feature list re-read.
+const SOURCES: [&str; 6] = [
     include_str!("../../../backend/com/modeling/cutout.rs"),
     include_str!("../../../backend/com/modeling/feature.rs"),
     include_str!("../../../backend/com/modeling/extent.rs"),
+    include_str!("../../../backend/com/modeling/from_to.rs"),
     include_str!("../../../backend/com/modeling/volume.rs"),
     include_str!("../../../backend/com/features.rs"),
 ];
@@ -41,6 +43,9 @@ fn the_manifest_lists_each_type_once_and_each_member_once() {
 fn every_offered_member_names_an_argument_of_the_tool() {
     let fields = struct_body(include_str!("../../../live/cutouts.rs"), "CutExtrudeArgs");
     assert!(fields.contains("pub distance:"), "`CutExtrudeArgs` was not found");
+    for argument in ["pub from_plane:", "pub to_plane:"] {
+        assert!(fields.contains(argument), "`CutExtrudeArgs` has no `{argument}`");
+    }
     let unknown = unknown_arguments(&SE_CUT_EXTRUDE, fields);
     assert!(unknown.is_empty(), "{unknown:#?}");
 }

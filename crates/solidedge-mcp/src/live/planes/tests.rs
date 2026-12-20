@@ -101,6 +101,7 @@ fn a_bad_document_parent_offset_or_name_is_refused() {
         (PlaneArgs { from: PlaneArg::Base(4), ..args() }, "`from` is 4; give 1, 2 or 3"),
         (PlaneArgs { from: made("Top"), ..args() }, "`from` is \"Top\"; give 1, 2 or 3"),
         (PlaneArgs { from: made("sketch-1"), ..args() }, "or the id of a plane se_plane made"),
+        (PlaneArgs { from: made(&format!("plane-1{}", " ".repeat(40))), ..args() }, "; give 1, 2"),
         (PlaneArgs { from: made("plane-9"), ..args() }, "No plane plane-9 was made"),
         (PlaneArgs { from: made("plane-3"), ..args() }, "Plane plane-3 belongs to doc-2"),
         (PlaneArgs { offset: 0.0, ..args() }, "`offset` is 0 mm; give a distance that is not"),

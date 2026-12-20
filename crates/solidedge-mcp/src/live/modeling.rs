@@ -20,8 +20,10 @@ use crate::backend::modeling::{
 };
 use crate::backend::{FeatureStatus, ModelingMode};
 
-pub use self::extent::extrude_dry_run;
-pub(super) use self::extent::{ExtentArgs, NEEDS_MATERIAL_AHEAD, chosen_extent};
+pub(super) use self::extent::{
+    ExtentArgs, NEEDS_MATERIAL_AHEAD, NEEDS_MATERIAL_BETWEEN, chosen_extent, chosen_side,
+};
+pub use self::extent::{extrude_dry_run, prepare_extrude_on};
 
 /// Cubic inches per cubic metre.
 pub(super) const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;
@@ -169,7 +171,8 @@ pub struct ExtrudeArgs {
     /// The sketch id se_sketch returned, e.g. "sketch-1".
     #[schemars(length(max = 32))]
     pub sketch: String,
-    /// The extrusion distance, above zero; give this, `through_all` or `through_next`.
+    /// The extrusion distance, above zero; give this, `through_all`, `through_next` or
+    /// `from_plane` with `to_plane`.
     pub distance: Option<f64>,
     /// The unit of `distance`: "in" or "mm".
     pub units: Option<UnitsArg>,
@@ -179,7 +182,16 @@ pub struct ExtrudeArgs {
     /// true: extrude to the next face of the body ahead of the profile, to the "left" or
     /// "right" side only. Not for the first feature of a part.
     pub through_next: Option<bool>,
-    /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side).
+    /// The plane to extrude from, given with `to_plane` (both or neither): a base reference
+    /// plane (1, 2 or 3) or the id of a plane se_plane made, e.g. "plane-1". The two planes
+    /// may come in either order and need not be the sketch's plane. Takes no `side`. Not for
+    /// the first feature of a part.
+    pub from_plane: Option<PlaneArg>,
+    /// The plane to extrude to, given with `from_plane`, named the same way; not the same
+    /// plane as `from_plane`.
+    pub to_plane: Option<PlaneArg>,
+    /// "right" (default), "left" or, for a `distance`, "symmetric" (half to each side). Leave
+    /// it out with `from_plane` and `to_plane`.
     pub side: Option<SideArg>,
     /// Check only; send nothing.
     pub dry_run: Option<bool>,
@@ -306,22 +318,14 @@ pub fn prepare_sketch(args: &SketchArgs, registered: &Registered) -> Result<Sket
     super::planes::prepare_sketch_on(args, registered, &[])
 }
 
-/// `se_extrude`'s checks: exactly one of `distance` (with `units`), `through_all` and
-/// `through_next`, the last two to one side only.
+/// `se_extrude`'s checks when no plane `se_plane` made is known (see [`prepare_extrude_on`],
+/// which the server calls).
 ///
 /// # Errors
 ///
 /// The text of an error result.
 pub fn prepare_extrude(args: &ExtrudeArgs, registered: &Registered) -> Result<ExtrudeSpec, String> {
-    let document = document_id(&args.document, registered)?;
-    let (sketch, _) = sketch_id(&args.sketch, document, registered)?;
-    let (distance, units) = (args.distance, args.units);
-    let (through_all, through_next) = (args.through_all, args.through_next);
-    let asked = ExtentArgs { distance, units, through_all, through_next };
-    let extent = chosen_extent(&asked, "extrusion distance")?;
-    let side = args.side.map_or(Side::Right, SideArg::side);
-    extent.check_side(side, "extrusion")?;
-    Ok(ExtrudeSpec { document, sketch, extent, side })
+    prepare_extrude_on(args, registered, &[])
 }
 
 /// `se_revolve`'s checks; the sketch must have an axis.

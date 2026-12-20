@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The through-all and through-next forms of `se_extrude` end to end, against the stand-in of
-//! `live_modeling.rs`: each arrives as its own extent, the dry run and the answer name it,
-//! more than one extent or a symmetric side is refused with nothing sent, and a backend error
-//! (a feature deleted again, a part without a body) is an error result.
+//! The through-all, through-next and from/to forms of `se_extrude` end to end, against the
+//! stand-in of `live_modeling.rs`: each arrives as its own extent, the dry run and the answer
+//! name it, more than one extent or a symmetric side is refused with nothing sent, a from/to
+//! extrusion takes a made plane and a base plane but not the same plane twice, and a backend
+//! error (a feature deleted again, a part without a body) is an error result.
+
+use solidedge_mcp::backend::{MadePlane, PlaneId, PlaneParent};
 
 use super::*;
 
 /// The refusal of more than one extent.
-const SEVERAL: &str = "Give only one of `distance`, `through_all: true` and `through_next: true`.";
+const SEVERAL: &str = "Give only one of `distance`, `through_all: true`, `through_next: true` \
+    and `from_plane` with `to_plane`.";
 
 /// `se_extrude`'s arguments on sketch-2 of doc-1, with `extra` added.
 fn extrude(extra: Value) -> Value {
@@ -64,7 +68,7 @@ async fn more_than_one_extent_and_a_symmetric_through_extent_are_refused_with_no
     let backend = seeded();
     let client = connect("extents", Mode::Full, Arc::clone(&backend) as Arc<dyn Backend>).await;
     let none = "Give the extrusion distance as `distance` with `units`, or `through_all: true`, \
-                or `through_next: true`.";
+                or `through_next: true`, or `from_plane` with `to_plane`.";
     for (extra, expected) in [
         (json!({"distance": 5, "units": "mm", "through_next": true}), SEVERAL),
         (json!({"distance": 5, "units": "mm", "through_all": true}), SEVERAL),
@@ -85,6 +89,27 @@ async fn more_than_one_extent_and_a_symmetric_through_extent_are_refused_with_no
         assert!(text.contains(expected), "{expected}: {text}");
     }
     assert!(calls(&backend).is_empty(), "{:?}", calls(&backend));
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_from_to_extrusion_takes_a_base_plane_and_a_made_plane_but_not_one_twice() {
+    let backend = seeded();
+    let plane = MadePlane { id: PlaneId(1), document: DocId(1), base: 1 };
+    backend.0.lock().unwrap().made_planes.push(plane);
+    let client = connect("from-to", Mode::Full, Arc::clone(&backend) as Arc<dyn Backend>).await;
+    let asked = extrude(json!({"from_plane": 1, "to_plane": "plane-1"}));
+    let text = ok(&client, "se_extrude", asked).await;
+    let opening = "Extruded protrusion in doc-1 through ExtrudedProtrusions.AddFromTo.\nFeature \
+                   list: 0 entries before, 1 after.\nExtent: from and to (ExtentType 15 read \
+                   back).\n";
+    assert!(text.starts_with(opening), "{text}");
+    let between = Extent::FromTo { from: PlaneParent::Base(1), to: PlaneParent::Made(PlaneId(1)) };
+    assert_eq!(sent(&backend), [(between, Side::Right)]);
+    let twice = extrude(json!({"from_plane": "plane-1", "to_plane": "plane-1"}));
+    let text = err(&client, "se_extrude", twice).await;
+    assert!(text.contains("`from_plane` and `to_plane` both name plane-1;"), "{text}");
+    assert_eq!(calls(&backend), ["extrude"]);
     client.cancel().await.unwrap();
 }
 

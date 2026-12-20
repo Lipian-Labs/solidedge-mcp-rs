@@ -21,17 +21,17 @@ For each modeling tool, the API types it drives and how many of their members th
 | Type | Members | Used | Offered | Not applicable | Missing |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `Models` | 57 | 2 | 1 | 52 | 2 |
-| `ExtrudedProtrusions` | 17 | 0 | 3 | 5 | 9 |
+| `ExtrudedProtrusions` | 17 | 0 | 4 | 5 | 8 |
 | `ExtrudedProtrusion` | 55 | 7 | 0 | 30 | 18 |
-| All types | 129 | 9 | 4 | 87 | 29 |
+| All types | 129 | 9 | 5 | 87 | 28 |
 
 ## `se_cut_extrude`
 
 | Type | Members | Used | Offered | Not applicable | Missing |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `ExtrudedCutouts` | 21 | 0 | 3 | 10 | 8 |
+| `ExtrudedCutouts` | 21 | 0 | 4 | 10 | 7 |
 | `ExtrudedCutout` | 55 | 7 | 0 | 32 | 16 |
-| All types | 76 | 7 | 3 | 42 | 24 |
+| All types | 76 | 7 | 4 | 42 | 23 |
 
 ## `se_revolve`
 

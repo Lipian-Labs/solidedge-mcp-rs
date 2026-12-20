@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The through-next form of `se_cut_extrude` end to end, against the stand-in of
-//! `live_cutouts.rs`: it arrives as its own extent, the dry run and the answer name it (as for
-//! through all), more than one extent or a symmetric side is refused with nothing sent, and a
-//! cutout the backend deleted again is an error result.
+//! The through-next and from/to forms of `se_cut_extrude` end to end, against the stand-in of
+//! `live_cutouts.rs`: each arrives as its own extent, the dry run and the answer name it (as
+//! for through all), more than one extent, a symmetric side, a side from and to, one plane
+//! alone, the same plane twice or a plane not made is refused with nothing sent, and a cutout
+//! the backend deleted again is an error result.
+
+use solidedge_mcp::backend::PlaneParent;
 
 use super::*;
 
 /// The refusal of more than one extent.
-const SEVERAL: &str = "Give only one of `distance`, `through_all: true` and `through_next: true`.";
+const SEVERAL: &str = "Give only one of `distance`, `through_all: true`, `through_next: true` \
+    and `from_plane` with `to_plane`.";
 
 /// `se_cut_extrude` on sketch-2 of doc-1, with `extra` added.
 fn cut(extra: Value) -> (&'static str, Value) {
@@ -59,6 +63,28 @@ async fn a_through_cut_arrives_as_its_own_extent_and_is_named_in_the_texts() {
 }
 
 #[tokio::test]
+async fn a_from_to_cut_arrives_with_its_two_planes_and_is_named_in_the_texts() {
+    let between = CutExtent::FromTo { from: PlaneParent::Base(2), to: PlaneParent::Base(1) };
+    let dry = "Dry run: sketch-2 would cut from reference plane 2 to reference plane 1 in doc-1. \
+               Material must lie between the two planes where the profile reaches; a dry run \
+               cannot check that.";
+    let done = "Extruded cutout in doc-1 through ExtrudedCutouts.AddFromTo.\nFeature list: 2 \
+                entries before, 3 after.\nExtent: from and to (ExtentType 15 read back).\n";
+    for dry_run in [true, false] {
+        let backend = seeded();
+        let client = connect(Mode::Full, Arc::clone(&backend)).await;
+        let (tool, mut args) = cut(json!({"from_plane": 2, "to_plane": 1}));
+        args["dry_run"] = json!(dry_run);
+        let text = answer(&client, (tool, args), false).await;
+        let opening = if dry_run { dry } else { done };
+        assert!(text.starts_with(opening), "{opening}: {text}");
+        let expected = if dry_run { Vec::new() } else { vec![(between, Side::Right)] };
+        assert_eq!(sent(&backend), expected, "dry run {dry_run}");
+        client.cancel().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_finite_cut_names_no_extent() {
     let client = connect(Mode::Full, seeded()).await;
     let text = answer(&client, cut(json!({"distance": 2, "units": "mm"})), false).await;
@@ -78,7 +104,25 @@ async fn more_than_one_extent_and_a_symmetric_through_next_cut_are_refused_with_
         (
             json!({"through_next": false}),
             "Give the cut depth as `distance` with `units`, or `through_all: true`, or \
-             `through_next: true`.",
+             `through_next: true`, or `from_plane` with `to_plane`.",
+        ),
+        (json!({"through_next": true, "from_plane": 1, "to_plane": 2}), SEVERAL),
+        (
+            json!({"from_plane": 1}),
+            "`from_plane` and `to_plane` go together: give both, the two planes the feature \
+             runs between.",
+        ),
+        (
+            json!({"from_plane": 2, "to_plane": 2}),
+            "`from_plane` and `to_plane` both name reference plane 2;",
+        ),
+        (
+            json!({"from_plane": 1, "to_plane": "plane-1"}),
+            "No plane plane-1 was made in this session (known: none).",
+        ),
+        (
+            json!({"from_plane": 1, "to_plane": 2, "side": "right"}),
+            "`side` does not apply between `from_plane` and `to_plane`",
         ),
         (
             json!({"through_next": true, "side": "symmetric"}),

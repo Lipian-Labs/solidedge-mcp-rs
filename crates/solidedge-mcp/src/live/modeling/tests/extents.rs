@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The extents of `se_extrude`: the choice between `distance`, `through_all` and
-//! `through_next`, the one-sided rule, the dry-run text and the extent named in the answer.
+//! The extents of `se_extrude`: the choice between `distance`, `through_all`, `through_next`
+//! and `from_plane` with `to_plane`, the one-sided rule, the side refused from and to, the
+//! dry-run text and the extent named in the answer.
 
 use super::reg;
 use crate::backend::features::FeatureInfo;
 use crate::backend::modeling::{
-    DocId, EXTENT_THROUGH_ALL, EXTENT_THROUGH_NEXT, Extent, FeatureDone, Side, VolumeAccuracy,
+    DocId, EXTENT_FROM_TO, EXTENT_THROUGH_ALL, EXTENT_THROUGH_NEXT, Extent, FeatureDone, Side,
+    VolumeAccuracy,
 };
-use crate::backend::{FeatureStatus, ModelingMode, Text};
+use crate::backend::{FeatureStatus, MadePlane, ModelingMode, PlaneId, PlaneParent, Text};
 use crate::live::modeling::{
     ExtrudeArgs, SideArg, UnitsArg, extrude_dry_run, feature_text, prepare_extrude,
+    prepare_extrude_on,
 };
+use crate::live::planes::PlaneArg;
 
 /// What a dry run of a through-all or through-next protrusion says it cannot check.
 const AHEAD: &str = "The part must already have a body, with material ahead of the profile on \
@@ -25,6 +29,8 @@ fn extrude(distance: Option<f64>) -> ExtrudeArgs {
         units: Some(UnitsArg::Mm),
         through_all: None,
         through_next: None,
+        from_plane: None,
+        to_plane: None,
         side: None,
         dry_run: None,
     }
@@ -33,6 +39,46 @@ fn extrude(distance: Option<f64>) -> ExtrudeArgs {
 /// [`extrude`] with the two through flags.
 fn through(distance: Option<f64>, all: Option<bool>, next: Option<bool>) -> ExtrudeArgs {
     ExtrudeArgs { through_all: all, through_next: next, ..extrude(distance) }
+}
+
+/// An extrusion from `plane-2` to base plane 3, with no distance, unit or side.
+fn between() -> ExtrudeArgs {
+    ExtrudeArgs {
+        units: None,
+        from_plane: Some(PlaneArg::Made("plane-2".into())),
+        to_plane: Some(PlaneArg::Base(3)),
+        ..extrude(None)
+    }
+}
+
+/// `plane-2`, made in doc-1 parallel to base plane 3.
+fn made() -> [MadePlane; 1] {
+    [MadePlane { id: PlaneId(2), document: DocId(1), base: 3 }]
+}
+
+#[test]
+fn a_from_to_extent_arrives_with_its_two_planes_and_takes_no_side() {
+    let spec = prepare_extrude_on(&between(), &reg(), &made()).unwrap();
+    let (from, to) = (PlaneParent::Made(PlaneId(2)), PlaneParent::Base(3));
+    assert_eq!(spec.extent, Extent::FromTo { from, to });
+    for side in [SideArg::Right, SideArg::Left, SideArg::Symmetric] {
+        let sided = ExtrudeArgs { side: Some(side), ..between() };
+        let err = prepare_extrude_on(&sided, &reg(), &made()).unwrap_err();
+        let said = "`side` does not apply between `from_plane` and `to_plane`: the extrusion \
+                    runs from one plane to the other. Leave `side` out.";
+        assert_eq!(err, said, "{side:?}");
+    }
+    let alone = ExtrudeArgs { from_plane: None, ..between() };
+    let err = prepare_extrude_on(&alone, &reg(), &made()).unwrap_err();
+    assert!(err.starts_with("`from_plane` and `to_plane` go together"), "{err}");
+}
+
+#[test]
+fn a_from_to_dry_run_names_the_two_planes_and_no_side() {
+    let spec = prepare_extrude_on(&between(), &reg(), &made()).unwrap();
+    let said = "Dry run: sketch-2 would be extruded from plane-2 to reference plane 3 in doc-1. \
+                The part must already have a body; a dry run cannot check that.\n";
+    assert!(extrude_dry_run(&spec).starts_with(said), "{}", extrude_dry_run(&spec));
 }
 
 #[test]
@@ -52,19 +98,24 @@ fn a_through_extent_needs_no_distance_or_units() {
 
 #[test]
 fn exactly_one_extent_is_taken() {
-    let several = "Give only one of `distance`, `through_all: true` and `through_next: true`.";
+    let several = "Give only one of `distance`, `through_all: true`, `through_next: true` and \
+                   `from_plane` with `to_plane`.";
     for more in [
         through(Some(5.0), Some(true), None),
         through(Some(5.0), None, Some(true)),
         through(None, Some(true), Some(true)),
         through(Some(5.0), Some(true), Some(true)),
+        ExtrudeArgs { distance: Some(5.0), ..between() },
+        ExtrudeArgs { through_next: Some(true), ..between() },
     ] {
-        assert_eq!(prepare_extrude(&more, &reg()).unwrap_err(), several, "{more:?}");
+        let err = prepare_extrude_on(&more, &reg(), &made()).unwrap_err();
+        assert_eq!(err, several, "{more:?}");
     }
     for neither in [extrude(None), through(None, Some(false), Some(false))] {
         let err = prepare_extrude(&neither, &reg()).unwrap_err();
         let said = "Give the extrusion distance as `distance` with `units`, or \
-                    `through_all: true`, or `through_next: true`.";
+                    `through_all: true`, or `through_next: true`, or `from_plane` with \
+                    `to_plane`.";
         assert_eq!(err, said);
     }
     let mut no_units = extrude(Some(5.0));
@@ -129,6 +180,7 @@ fn a_through_protrusion_names_the_extent_read_back() {
     for (method, raw, said) in [
         ("ExtrudedProtrusions.AddThroughNext", EXTENT_THROUGH_NEXT, "through next"),
         ("ExtrudedProtrusions.AddThroughAll", EXTENT_THROUGH_ALL, "through all"),
+        ("ExtrudedProtrusions.AddFromTo", EXTENT_FROM_TO, "from and to"),
     ] {
         let text = feature_text("Extruded protrusion", DocId(1), &done(method, Some(raw)));
         let text = text.unwrap();
