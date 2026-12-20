@@ -11,8 +11,8 @@ use crate::backend::variable_set::limits::{
     Limit, LimitGiven, database, ignored_words, list_words, shown, shown_units,
 };
 use crate::backend::variable_set::{
-    Change, HeldBack, LimitAsk, LimitBlock, LimitDone, LimitPut, LimitState, SetResult,
-    ValueUnits, VariableSetSpec,
+    Change, HeldBack, LimitAsk, LimitBlock, LimitDone, LimitPut, LimitState, SetResult, ValueUnits,
+    VariableSetSpec,
 };
 use crate::live::safe_text;
 

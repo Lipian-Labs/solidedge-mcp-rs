@@ -194,10 +194,7 @@ pub fn prepare_variable_set(
 
 /// The formula or value of the arguments; [`Change::Keep`] when neither is given and
 /// something else is (`alone`), also with `units` when a limit needs them (`units_alone`).
-fn change_of(
-    args: &VariableSetArgs,
-    (alone, units_alone): (bool, bool),
-) -> Result<Change, String> {
+fn change_of(args: &VariableSetArgs, (alone, units_alone): (bool, bool)) -> Result<Change, String> {
     match (args.formula.as_deref(), args.value, args.units) {
         (Some(f), None, _) => Ok(Change::Formula(f.to_owned())),
         (None, Some(value), Some(units)) => Ok(Change::Value { value, units: units.units() }),

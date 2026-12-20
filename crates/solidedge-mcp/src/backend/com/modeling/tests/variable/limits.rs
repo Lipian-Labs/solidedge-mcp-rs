@@ -10,6 +10,7 @@ use se_com::automation::Value;
 
 use super::super::fake::{Fake, disconnected};
 use super::{IN, inches, position, registered, sent, step, table};
+use crate::backend::ErrorKind;
 use crate::backend::com::modeling::variable_set;
 use crate::backend::modeling::{DocId, Registered};
 use crate::backend::variable_set::limits::{End, Limit, Range};
@@ -17,7 +18,6 @@ use crate::backend::variable_set::{
     Change, HeldBack, LimitAsk, LimitBlock, LimitDone, LimitPut, LimitState, ValueUnits,
     VariableRefusal, VariableSetDone, VariableSetSpec,
 };
-use crate::backend::ErrorKind;
 
 /// `HasVariableLimit`'s kind for a list.
 const KIND_LIST: i64 = 1;
@@ -204,12 +204,8 @@ fn a_dependent_its_limit_held_back_is_named() {
     fake.val("tubeod", "HasVariableLimit", has(true, KIND_LIST));
     fake.val("tubeod", "GetValueOutOfRange", Value::Float(5.0 * IN));
     let result = run(&fake, ("Width", inches(3.0)), None).outcome.unwrap();
-    let held = HeldBack {
-        name: "TubeOD".to_owned(),
-        value: 3.0 * IN,
-        refused: 5.0 * IN,
-        units: Some(1),
-    };
+    let held =
+        HeldBack { name: "TubeOD".to_owned(), value: 3.0 * IN, refused: 5.0 * IN, units: Some(1) };
     assert_eq!(result.held, [held]);
     assert_eq!(fake.live_names(), ["doc"]);
 }

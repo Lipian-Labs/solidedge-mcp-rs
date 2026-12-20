@@ -164,10 +164,7 @@ fn ranges_are_said_in_words() {
         (Range::High(end(3.0 * IN, false)), "at most 3 in"),
         (Range::Both(end(IN, false), end(3.0 * IN, false)), "1 in to 3 in (both allowed)"),
         (Range::Both(end(IN, true), end(3.0 * IN, true)), "1 in to 3 in (neither end allowed)"),
-        (
-            Range::Both(end(IN, false), end(3.0 * IN, true)),
-            "1 in to 3 in (1 in allowed, 3 in not)",
-        ),
+        (Range::Both(end(IN, false), end(3.0 * IN, true)), "1 in to 3 in (1 in allowed, 3 in not)"),
         (
             Range::Both(end(IN, true), end(3.0 * IN, false)),
             "1 in to 3 in (1 in not allowed, 3 in allowed)",

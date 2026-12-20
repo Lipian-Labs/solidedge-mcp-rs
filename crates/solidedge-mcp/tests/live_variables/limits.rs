@@ -76,10 +76,9 @@ async fn a_limit_arrives_as_checked_data_and_is_reported_from_the_read_back() {
     let args = json!({"document": "doc-1", "name": "Width", "value": 3, "units": "in", "min": 1,
                       "max": 3});
     let text = ok(&client, "se_variable_set", args).await;
-    for part in [
-        "Edited Width in doc-1 with the value 3 in.\n",
-        "Limit: 1 in to 3 in (both allowed).",
-    ] {
+    for part in
+        ["Edited Width in doc-1 with the value 3 in.\n", "Limit: 1 in to 3 in (both allowed)."]
+    {
         assert!(text.contains(part), "{part}: {text}");
     }
     {
