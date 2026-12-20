@@ -34,10 +34,15 @@ fn angled(degrees: f64, pivot: PlaneSite) -> PlaneSpec {
     PlaneSpec::angled(DOC, PlaneSite::of_base(1).unwrap(), (degrees, pivot)).unwrap()
 }
 
-/// The angled add as logged: `parent`, the angle `spec` asks in radians without its sign,
-/// `side`, `pivot`, the pivot origin and `local` false.
-fn angular_line(parent: &str, spec: &PlaneSpec, (side, pivot): (i64, &str)) -> String {
-    format!("call planes.AddAngularByAngle({parent},{},{side},{pivot},4,false)", spec.amount())
+/// The radians of `degrees`, worked out here and not taken from the spec under test.
+fn radians(degrees: f64) -> f64 {
+    degrees.to_radians()
+}
+
+/// The angled add as logged: `parent`, the angle in `radians` without its sign, `side`,
+/// `pivot`, the pivot origin and `local` false.
+fn angular_line(parent: &str, radians: f64, (side, pivot): (i64, &str)) -> String {
+    format!("call planes.AddAngularByAngle({parent},{radians},{side},{pivot},4,false)")
 }
 
 #[test]
@@ -46,7 +51,6 @@ fn the_angled_add_sends_both_base_planes_the_radians_the_side_and_reads_the_norm
         let fake = with_angled();
         let mut registry = with_part(&fake);
         let spec = angled(degrees, PlaneSite::of_base(2).unwrap());
-        assert!((spec.amount() - 30.0_f64.to_radians()).abs() < 1e-12, "{}", spec.amount());
         let done = add(&fake, &mut registry, &spec).unwrap();
         assert_eq!(
             fake.log(),
@@ -55,7 +59,7 @@ fn the_angled_add_sends_both_base_planes_the_radians_the_side_and_reads_the_norm
                 "get planes.Count".to_owned(),
                 "call planes.Item(1)".to_owned(),
                 "call planes.Item(2)".to_owned(),
-                angular_line("plane1", &spec, (side, "plane2")),
+                angular_line("plane1", radians(30.0), (side, "plane2")),
                 "get made.Name".to_owned(),
                 "get made.Status".to_owned(),
                 "get made.Global".to_owned(),
@@ -84,7 +88,7 @@ fn a_made_plane_as_pivot_is_the_kept_plane_and_only_the_parent_is_fetched() {
     let done = add(&fake, &mut registry, &spec).unwrap();
     assert_eq!(done.id, Some(PlaneId(2)));
     let log = fake.log();
-    assert!(log.contains(&angular_line("plane1", &spec, (2, "made"))), "{log:?}");
+    assert!(log.contains(&angular_line("plane1", radians(30.0), (2, "made"))), "{log:?}");
     assert!(!log.contains(&"call planes.Item(2)".to_owned()), "{log:?}");
     assert_eq!(fake.live_names(), ["doc", "made", "made"]);
 }
@@ -100,7 +104,7 @@ fn a_made_plane_as_parent_is_the_kept_plane_and_only_the_pivot_is_fetched() {
     assert_eq!(spec.from, PlaneParent::Made(PlaneId(1)));
     add(&fake, &mut registry, &spec).unwrap();
     let log = fake.log();
-    assert!(log.contains(&angular_line("made", &spec, (2, "plane3"))), "{log:?}");
+    assert!(log.contains(&angular_line("made", radians(45.0), (2, "plane3"))), "{log:?}");
     assert!(!log.contains(&"call planes.Item(1)".to_owned()), "{log:?}");
 }
 
@@ -119,7 +123,7 @@ fn an_angled_plane_that_reads_back_wrong_is_deleted_and_its_normal_is_not_read()
 }
 
 #[test]
-fn a_refused_normal_leaves_it_unknown_and_a_late_one_says_the_plane_is_registered() {
+fn a_refused_or_late_normal_leaves_it_unknown_and_the_plane_registered_and_named() {
     let mut fake = with_angled();
     fake.fail("made", "GetNormal", missing);
     let mut registry = with_part(&fake);
@@ -129,11 +133,15 @@ fn a_refused_normal_leaves_it_unknown_and_a_late_one_says_the_plane_is_registere
     let mut fake = with_angled();
     fake.fail("made", "GetNormal", timeout);
     let mut registry = with_part(&fake);
-    let err = add(&fake, &mut registry, &angled(30.0, PlaneSite::of_base(2).unwrap()));
-    let err = err.unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Timeout, "{err}");
-    assert!(err.to_string().contains("registered as plane-1"), "{err}");
+    let spec = angled(30.0, PlaneSite::of_base(2).unwrap()).named(Some("Tilt")).unwrap();
+    let done = add(&fake, &mut registry, &spec).unwrap();
+    assert_eq!((done.id, done.normal), (Some(PlaneId(1)), None));
     assert_eq!(registry.made_planes().len(), 1);
+    // The name is put before the normal is read, so a late normal costs nothing.
+    let log = fake.log();
+    let at = |line: &str| log.iter().position(|l| l.contains(line));
+    assert!(at("put made.Name") < at("made.GetNormal"), "{log:?}");
+    assert!(at("put made.Name").is_some(), "{log:?}");
 }
 
 #[test]

@@ -19,10 +19,11 @@
 //! - `RefPlane.Name`, `RefPlane.Status`, `RefPlane.Global` (properties) read back. A plane
 //!   that does not read global with an OK status is deleted again with `RefPlane.Delete()`
 //!   and is not registered.
-//! - `RefPlane.GetNormal(out normal)` (method) on a good angled plane: an array of three
-//!   `VT_R8` by reference, the unit normal in part coordinates, so the caller can check the
-//!   side. A refusal leaves it unknown.
 //! - `RefPlane.Name` put when a name was asked, then read again.
+//! - `RefPlane.GetNormal(out normal)` (method) on a good angled plane, as the last step: an
+//!   array of three `VT_R8` by reference, the unit normal in part coordinates, so the caller
+//!   can check the side. A refusal, a busy answer or a timeout leaves it unknown: the plane
+//!   is added, registered and named by then, and a second call would add a second plane.
 //!
 //! The handle of a good plane is kept past the call, in the registry. An error after the add
 //! says that the plane is in the document.
@@ -104,11 +105,12 @@ pub(in crate::backend::com) fn plane<A: Automation>(
     reader.keep(made);
     let id = registry.add_plane(spec.document, made, spec.base);
     done.id = Some(id);
-    if spec.is_angled() {
-        done.normal = normal(reader, made).map_err(registered(id))?;
-    }
     if let Some(name) = &spec.name {
         put_name(reader, made, (name.as_str(), &mut done)).map_err(registered(id))?;
+    }
+    // Last, and only a check for the caller: the plane is complete without it.
+    if spec.is_angled() {
+        done.normal = normal(reader, made)?;
     }
     Ok(done)
 }
@@ -243,8 +245,8 @@ fn read_back<A: Automation>(
     })
 }
 
-/// `RefPlane.GetNormal` of the plane `made`: its unit normal; `None` when it was refused or
-/// not answered as three numbers. Only a lost connection, a busy refusal or a timeout fail.
+/// `RefPlane.GetNormal` of the plane `made`: its unit normal; `None` when it was refused,
+/// not answered in time or not answered as three numbers. Only a lost connection fails.
 fn normal<A: Automation>(
     reader: &mut Reader<'_, A>,
     made: Handle,
@@ -260,7 +262,10 @@ fn normal<A: Automation>(
             Ok(three_numbers(answer.outputs.first()))
         }
         Err(e) if degrades(&e) => Ok(None),
-        Err(e) => Err(fatal(e, NORMAL)),
+        Err(e) => match fatal(e, NORMAL) {
+            lost @ BackendError::Disconnected { .. } => Err(lost),
+            _ => Ok(None),
+        },
     }
 }
 

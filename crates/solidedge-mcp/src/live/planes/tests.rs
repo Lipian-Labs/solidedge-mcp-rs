@@ -110,7 +110,7 @@ fn a_bad_document_parent_offset_or_name_is_refused() {
         (PlaneArgs { from: made(&format!("plane-1{}", " ".repeat(40))), ..args() }, "; give 1, 2"),
         (PlaneArgs { from: made("plane-9"), ..args() }, "No plane plane-9 was made"),
         (PlaneArgs { from: made("plane-3"), ..args() }, "Plane plane-3 belongs to doc-2"),
-        (PlaneArgs { offset: Some(0.0), ..args() }, "`offset` is 0 mm; give a distance that"),
+        (PlaneArgs { offset: Some(0.0), ..args() }, "0 mm; give a distance that is not zero"),
         (PlaneArgs { offset: Some(f64::NAN), ..args() }, "`offset` is NaN mm"),
         (PlaneArgs { offset: Some(200_000.0), ..args() }, "at most 100 m"),
         (PlaneArgs { name: Some("  ".into()), ..args() }, "`name` must be 1 to 64 characters"),

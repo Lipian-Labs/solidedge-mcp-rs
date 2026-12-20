@@ -213,7 +213,7 @@ impl PlaneSpec {
     }
 
     /// A checked plane in `document` at `degrees` to `site`, turning about the line where
-    /// `site` meets `pivot`. It is parallel to no base plane.
+    /// `site` meets `pivot`. No base plane is recorded for it, and its sketch axes are not known.
     ///
     /// # Errors
     ///

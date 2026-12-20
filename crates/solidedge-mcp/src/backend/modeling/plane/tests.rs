@@ -180,8 +180,7 @@ fn a_sketch_on_an_angled_plane_checks_its_geometry_as_any_other() {
     let point = Point { x: 0.0, y: 0.0 };
     let degenerate = Element::Line { start: point, end: point };
     let err = SketchSpec::on_angled(DOC, PlaneId(4), (vec![degenerate], None)).unwrap_err();
-    let on_base = SketchSpec::new(DOC, 1, vec![degenerate], None).unwrap_err();
-    assert_eq!(err, on_base);
+    assert_eq!(err, "element 1 (line) has no length.");
 }
 
 #[test]
