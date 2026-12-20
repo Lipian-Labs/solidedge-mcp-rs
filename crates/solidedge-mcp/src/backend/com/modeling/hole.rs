@@ -23,13 +23,18 @@
 //!   face); its `ExtentType` reads 14 (13 finite, 16 through all), which the tool does not read.
 //! - Between two reference planes: `Holes.AddFromTo(profile, from plane, to plane, hole data)`
 //!   (method), with no side; the planes are fetched as for a from/to extrusion (see `between`
-//!   and `from_to`). Measured with a simple hole: it runs exactly between the planes, and its
-//!   `ExtentType` reads 15. Its `Ex` form is not used: a modelled thread is refused there.
+//!   and `from_to`). A simple or a cosmetic tapped hole runs exactly between the planes in
+//!   either order (6 mm from 12 to 20 mm off plane 1: 226.19 mm^3), and its `ExtentType` reads
+//!   15. A counterbore or countersink hole does not: Solid Edge ignores `from`, puts the head on
+//!   the profile plane and ends the hole on `to`, so such a hole must start on its plane (see
+//!   the plain data's `between`).
 //! - For a tapped hole whose thread is to be modelled only: `Holes.AddFiniteEx(profile, side,
 //!   depth, hole data, true)`, `Holes.AddThroughAllEx(profile, side, hole data, true)` or
 //!   `Holes.AddThroughNextEx(profile, side, hole data, true)`, the same calls with one more
 //!   boolean, the physical thread, at the end. With `true` the thread is modelled in the same
 //!   call (with `false` they behave as the plain calls, which every other hole keeps using).
+//!   Between two planes `Holes.AddFromToEx(profile, from plane, to plane, hole data, true)` is
+//!   called as the other `Ex` forms, and checked after the add by `CreatePhysicalThread`.
 //! - Hole: `Status` (1216476310 OK, 1216476311 failed), `Name` (e.g. `Hole_3`), `Depth` (read
 //!   for a finite hole only; it fails for a through-all hole and is not asked of a through-next
 //!   one) and `Delete()`.
@@ -327,9 +332,9 @@ fn centre_profile<A: Automation>(
     Ok((profile, x, y))
 }
 
-/// `Holes.AddFinite`, `Holes.AddThroughAll` or `Holes.AddThroughNext` on the first model, or
-/// their `Ex` form with the physical thread `true` last when the thread is to be modelled, or
-/// `Holes.AddFromTo` with the site's two planes and no side: the new hole.
+/// `Holes.AddFinite`, `Holes.AddThroughAll`, `Holes.AddThroughNext` on the first model, or
+/// `Holes.AddFromTo` with the site's two planes and no side, or their `Ex` form with the
+/// physical thread `true` last when the thread is to be modelled: the new hole.
 fn add_feature<A: Automation>(
     reader: &mut Reader<'_, A>,
     site: &Site<'_>,
@@ -353,11 +358,11 @@ fn add_feature<A: Automation>(
 }
 
 /// The `Holes` method that adds a hole of `extent`, and its name for errors: the `Ex` form,
-/// which takes the physical thread last, only for a thread that is to be modelled. A from/to
-/// hole has no `Ex` form here: a modelled thread is refused between planes (`Thread::check`).
+/// which takes the physical thread last, only for a thread that is to be modelled.
 fn add_method(extent: HoleExtent, physical: bool) -> (&'static str, &'static str) {
     match (extent, physical) {
-        (HoleExtent::FromTo { .. }, _) => ("AddFromTo", "Holes.AddFromTo"),
+        (HoleExtent::FromTo { .. }, false) => ("AddFromTo", "Holes.AddFromTo"),
+        (HoleExtent::FromTo { .. }, true) => ("AddFromToEx", "Holes.AddFromToEx"),
         (HoleExtent::Finite { .. }, false) => ("AddFinite", "Holes.AddFinite"),
         (HoleExtent::Finite { .. }, true) => ("AddFiniteEx", "Holes.AddFiniteEx"),
         (HoleExtent::ThroughAll, false) => ("AddThroughAll", "Holes.AddThroughAll"),

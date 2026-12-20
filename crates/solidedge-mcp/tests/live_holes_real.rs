@@ -23,7 +23,7 @@
 //! tolerances part (`live_holes_real/tolerances.rs`) in one more for tolerances, the
 //! tapered part (`live_holes_real/tapered.rs`) in one more for tapered holes, the pipe
 //! part (`live_holes_real/pipe.rs`) in one more for pipe thread sizes, and the from/to part
-//! (`live_holes_real/from_to.rs`) in one more for holes between two planes.
+//! (`live_holes_real/from_to.rs`) in three more for holes between two planes.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};

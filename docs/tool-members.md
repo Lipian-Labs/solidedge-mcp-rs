@@ -10,11 +10,11 @@ For each modeling tool, the API types it drives and how many of their members th
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `HoleDataCollection` | 8 | 1 | 0 | 7 | 0 |
 | `HoleData` | 113 | 21 | 46 | 29 | 17 |
-| `Holes` | 18 | 0 | 7 | 10 | 1 |
+| `Holes` | 18 | 0 | 8 | 10 | 0 |
 | `Hole` | 45 | 5 | 0 | 35 | 5 |
 | `Holes2d` | 6 | 0 | 1 | 5 | 0 |
 | `Hole2d` | 23 | 0 | 0 | 23 | 0 |
-| All types | 213 | 27 | 54 | 109 | 23 |
+| All types | 213 | 27 | 55 | 109 | 22 |
 
 ## `se_extrude`
 
