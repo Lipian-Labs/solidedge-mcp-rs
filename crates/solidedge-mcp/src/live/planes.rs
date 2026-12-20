@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The plane tool's arguments, checks and text: `se_plane` (offered only in `full` mode), and
+//! The plane tool's arguments, checks and text: `se_plane` (offered only in `full` mode), with
+//! `offset` and `units` for a parallel plane or `angle` and `pivot` for an angled one, and
 //! the `plane` argument of `se_sketch`, which names a base reference plane by number or a
 //! plane `se_plane` made by id. Everything here runs without Solid Edge: the server calls
 //! [`prepare_plane`] first (a dry run stops after it) and renders the backend's answer with
@@ -16,7 +17,7 @@ use super::{quoted_name, safe_text};
 use crate::backend::features::FeatureStatus;
 use crate::backend::modeling::hole::in_units;
 use crate::backend::modeling::plane::{
-    MadePlane, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec,
+    MadePlane, Placement, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec,
 };
 use crate::backend::modeling::{DocId, MAX_ELEMENTS, Point, Registered, SketchSpec};
 
@@ -30,6 +31,28 @@ const PLANE_FORMS: &str = "give 1, 2 or 3 (a base reference plane) or the id of 
 
 /// The most characters of a plane id as given, spaces around it included.
 const MAX_PLANE_ID_CHARS: usize = 32;
+/// Decimals shown of each component of a plane's normal.
+const NORMAL_DECIMALS: usize = 4;
+
+/// The refusal of `offset` given with `angle` or `pivot`.
+const BOTH_GIVEN: &str = "`offset` cannot go with `angle` or `pivot`: give `offset` with \
+    `units` for a plane parallel to `from`, or `angle` (degrees) with `pivot` for a plane at an \
+    angle to it.";
+/// The refusal of neither `offset` nor `angle`.
+const NEITHER_GIVEN: &str = "Neither `offset` nor `angle` was given: give `offset` with `units` \
+    for a plane parallel to `from`, or `angle` (degrees) with `pivot` for a plane at an angle to \
+    it.";
+/// The refusal of `offset` without `units`.
+const UNITS_NEEDED: &str = "`offset` needs `units`: \"in\" or \"mm\".";
+/// The refusal of `units` with `angle`.
+const UNITS_WITH_ANGLE: &str =
+    "`units` goes with `offset` only; `angle` is in degrees, so leave `units` out.";
+/// The refusal of `angle` without `pivot`.
+const PIVOT_NEEDED: &str = "`angle` needs `pivot`: 1, 2 or 3 (a base reference plane) or the id \
+    of a plane se_plane made, whose line with `from` the new plane turns about.";
+/// The refusal of `pivot` without `angle`.
+const ANGLE_NEEDED: &str = "`pivot` goes with `angle` only: give `angle` in degrees, or leave \
+    `pivot` out for a plane parallel to `from`.";
 
 /// A reference plane: a base plane by number, or a plane `se_plane` made by id.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -47,14 +70,24 @@ pub struct PlaneArgs {
     /// The document id se_part_new returned, e.g. "doc-1".
     #[schemars(length(max = 32))]
     pub document: String,
-    /// The plane the new one is parallel to: a base reference plane (1, 2 or 3) or the id of
-    /// a plane this tool made, e.g. "plane-1".
+    /// The plane the new one is placed against: a base reference plane (1, 2 or 3) or the id
+    /// of a plane this tool made, e.g. "plane-1".
     pub from: PlaneArg,
-    /// The distance from that plane, not zero: positive to its right side (where an extrusion
-    /// with `side` "right" goes), negative to its left.
-    pub offset: f64,
-    /// The unit of `offset`: "in" or "mm".
-    pub units: UnitsArg,
+    /// For a plane parallel to `from`: the distance from it, not zero, with `units`: positive
+    /// to its right side (where an extrusion with `side` "right" goes), negative to its left.
+    /// Give `offset` or `angle`, not both.
+    pub offset: Option<f64>,
+    /// The unit of `offset`: "in" or "mm". Only with `offset`.
+    pub units: Option<UnitsArg>,
+    /// For a plane at an angle to `from`: the angle in degrees, more than -360 and less than
+    /// 360, not 0 or 180, with `pivot`. The plane turns about the line where `from` meets
+    /// `pivot`: positive turns its normal from the normal of `from` towards the normal of
+    /// `pivot`, negative the other way.
+    pub angle: Option<f64>,
+    /// With `angle`: the plane whose line with `from` the new plane turns about, a base
+    /// reference plane (1, 2 or 3) or the id of a plane this tool made; not `from` itself and
+    /// not parallel to it.
+    pub pivot: Option<PlaneArg>,
     /// A name for the plane, at most 64 characters, e.g. "Top of post". Without one Solid
     /// Edge names it itself.
     #[schemars(length(min = 1, max = 64))]
@@ -85,8 +118,32 @@ pub(super) fn plane_site(
     }
 }
 
-/// `se_plane`'s checks: the document, the parent plane, the offset and the name. `planes` are
-/// the planes `se_plane` made so far.
+/// How the arguments place the new plane against `from`.
+enum Asked<'a> {
+    /// `offset` in `units`: a parallel plane.
+    Offset(f64, UnitsArg),
+    /// `angle` in degrees about the line where `from` meets `pivot`.
+    Angle(f64, &'a PlaneArg),
+}
+
+/// The way `args` place the plane: exactly one of `offset` (with `units`) and `angle` (with
+/// `pivot`).
+fn asked(args: &PlaneArgs) -> Result<Asked<'_>, String> {
+    let refusal = match (args.offset, args.units, args.angle, args.pivot.as_ref()) {
+        (Some(offset), Some(units), None, None) => return Ok(Asked::Offset(offset, units)),
+        (None, None, Some(angle), Some(pivot)) => return Ok(Asked::Angle(angle, pivot)),
+        (Some(_), _, Some(_), _) | (Some(_), _, _, Some(_)) => BOTH_GIVEN,
+        (Some(_), None, None, None) => UNITS_NEEDED,
+        (None, Some(_), Some(_), _) => UNITS_WITH_ANGLE,
+        (None, _, Some(_), None) => PIVOT_NEEDED,
+        (None, _, None, Some(_)) => ANGLE_NEEDED,
+        (None, _, None, None) => NEITHER_GIVEN,
+    };
+    Err(refusal.to_owned())
+}
+
+/// `se_plane`'s checks: the document, the parent plane, the offset or the angle and its
+/// pivot, and the name. `planes` are the planes `se_plane` made so far.
 ///
 /// # Errors
 ///
@@ -98,7 +155,14 @@ pub fn prepare_plane(
 ) -> Result<PlaneSpec, String> {
     let document = document_id(&args.document, registered)?;
     let site = plane_site(&args.from, "from", (document, planes))?;
-    PlaneSpec::new(document, site, (args.offset, args.units.units()))?.named(args.name.as_deref())
+    let spec = match asked(args)? {
+        Asked::Offset(offset, units) => PlaneSpec::new(document, site, (offset, units.units()))?,
+        Asked::Angle(angle, pivot) => {
+            let pivot = plane_site(pivot, "pivot", (document, planes))?;
+            PlaneSpec::angled(document, site, (angle, pivot))?
+        }
+    };
+    spec.named(args.name.as_deref())
 }
 
 /// `se_sketch`'s checks: the id, the plane (a base plane or one of `planes`, the planes
@@ -132,7 +196,13 @@ pub fn prepare_sketch_on(
         ));
     }
     let names = dimension_names(args.dimension_names.as_deref())?;
-    let spec = SketchSpec::new(doc, site.base, elements, axis)?;
+    let spec = match (site.parent, site.base) {
+        (_, Some(base)) => SketchSpec::new(doc, base, elements, axis)?,
+        (PlaneParent::Made(id), None) => SketchSpec::on_angled(doc, id, (elements, axis))?,
+        (PlaneParent::Base(number), None) => {
+            return Err(format!("`plane` is {number}; {PLANE_FORMS}."));
+        }
+    };
     let spec = spec.with_equal(equal)?.with_names(names)?;
     Ok(match site.parent {
         PlaneParent::Made(id) => spec.on_made(id),
@@ -140,15 +210,47 @@ pub fn prepare_sketch_on(
     })
 }
 
-/// Where the plane of `spec` lies, e.g. `50 mm to the right of reference plane 1`; a made
-/// parent is followed by the base plane it is parallel to.
+/// Where the plane of `spec` lies, e.g. `50 mm to the right of reference plane 1`, where a
+/// made parent is followed by the base plane it is parallel to, or `30 degrees from reference
+/// plane 1 about its line with reference plane 2`.
 fn place_words(spec: &PlaneSpec) -> String {
-    let distance = in_units(spec.distance(), spec.units);
-    let parallel = match spec.from {
-        PlaneParent::Made(_) => format!(" (parallel to reference plane {})", spec.base),
-        PlaneParent::Base(_) => String::new(),
-    };
-    format!("{distance} to the {} of {}{parallel}", spec.side_word(), spec.from)
+    match spec.place {
+        Placement::Offset { units, .. } => {
+            let distance = in_units(spec.amount(), units);
+            let parallel = match (spec.from, spec.base) {
+                (PlaneParent::Made(_), Some(base)) => {
+                    format!(" (parallel to reference plane {base})")
+                }
+                (PlaneParent::Made(_), None) => " (an angled plane)".to_owned(),
+                (PlaneParent::Base(_), _) => String::new(),
+            };
+            format!("{distance} to the {} of {}{parallel}", spec.side_word(), spec.from)
+        }
+        Placement::Angle { degrees, pivot } => {
+            format!("{degrees} degrees from {} about its line with {pivot}", spec.from)
+        }
+    }
+}
+
+/// One component of a normal, with at most [`NORMAL_DECIMALS`] decimals and no trailing
+/// zeros, e.g. `0.866` or `0`.
+fn component(value: f64) -> String {
+    let text = format!("{value:.NORMAL_DECIMALS$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0".to_owned() } else { text.to_owned() }
+}
+
+/// The line with an angled plane's normal, e.g. `Normal: 0.5, 0, 0.866.`, so the caller can
+/// check the side; nothing for a parallel plane.
+fn normal_line(spec: &PlaneSpec, done: &PlaneDone) -> String {
+    match (done.normal, spec.is_angled()) {
+        (Some(normal), _) => {
+            let parts: Vec<String> = normal.iter().map(|v| component(*v)).collect();
+            format!("Normal: {}.\n", parts.join(", "))
+        }
+        (None, true) => "Normal: not answered.\n".to_owned(),
+        (None, false) => String::new(),
+    }
 }
 
 /// The text of a dry run.
@@ -234,6 +336,7 @@ pub fn plane_text(spec: &PlaneSpec, done: &PlaneDone) -> Result<String, String> 
         count(done.count_before),
         count(done.count_after)
     );
+    out.push_str(&normal_line(spec, done));
     out.push_str(&name_lines(spec, done));
     let _ = writeln!(out, "Next: se_sketch with plane \"{id}\".");
     Ok(out)

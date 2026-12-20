@@ -50,6 +50,10 @@ mod extents;
 #[path = "live_modeling/planes.rs"]
 mod planes;
 
+#[cfg(test)]
+#[path = "live_modeling/planes_angled.rs"]
+mod planes_angled;
+
 #[tokio::test]
 async fn the_modeling_tools_are_listed_only_in_full_mode() {
     for (mode, count) in [(Mode::ReadOnly, 23), (Mode::Engineer, 28), (Mode::Full, 43)] {
@@ -196,7 +200,7 @@ async fn lengths_arrive_in_metres_and_angles_in_radians() {
         let s = backend.0.lock().unwrap();
         assert_eq!(s.calls, ["part_new", "sketch", "revolve", "sketch", "extrude"]);
         let bend = &s.sketches[0];
-        assert_eq!((bend.document, bend.plane), (DocId(1), 3));
+        assert_eq!((bend.document, bend.plane), (DocId(1), Some(3)));
         let Element::Circle { centre, radius } = bend.elements[0] else { panic!("a circle") };
         assert!((centre.x - 1.70 * 0.0254).abs() < 1e-12, "{centre:?}");
         assert!(centre.y.abs() < 1e-12, "{centre:?}");

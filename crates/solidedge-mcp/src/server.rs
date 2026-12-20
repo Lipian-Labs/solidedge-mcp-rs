@@ -1524,18 +1524,23 @@ impl SolidEdgeServer {
         live_result(answer)
     }
 
-    /// Add a reference plane to a document se_part_new created, parallel to the plane `from`
-    /// names: a base reference plane (1, 2 or 3) or the id of a plane this tool made.
-    /// `offset` in `units` ("in" or "mm") is the distance from it and is not zero: positive
-    /// puts the new plane on the right side of `from`, the side an extrusion with `side`
-    /// "right" goes to, negative on its left. `name` names the plane (at most 64 characters).
+    /// Add a reference plane to a document se_part_new created, placed against the plane
+    /// `from` names: a base reference plane (1, 2 or 3) or the id of a plane this tool made.
+    /// Give either `offset` in `units` ("in" or "mm") for a plane parallel to `from`: the
+    /// distance, which is not zero, positive on the right side of `from` (the side an
+    /// extrusion with `side` "right" goes to), negative on its left; or `angle` in degrees
+    /// (more than -360 and less than 360, not 0 or 180) with `pivot`, a second plane, for a
+    /// plane that turns about the line where `from` meets `pivot`: positive turns its normal
+    /// from the normal of `from` towards the normal of `pivot`, negative the other way, and
+    /// the answer gives the normal read back. `name` names the plane (at most 64 characters).
     /// The plane is read back (name, status, whether it is global, the count of reference
-    /// planes) and gets an id (`plane-1`, ...) that se_sketch takes as its `plane`. A plane
-    /// that does not read back as a real reference plane is deleted again and is an error
-    /// result. Angled and tangent planes are not offered, and a plane cannot be deleted with
-    /// this tool. `dry_run: true` checks only. `full` mode only.
+    /// planes) and gets an id (`plane-1`, ...) that se_sketch takes as its `plane`; a sketch
+    /// on an angled plane gets no relation or dimension to the base axes. A plane that does
+    /// not read back as a real reference plane is deleted again and is an error result.
+    /// Tangent planes are not offered, and a plane cannot be deleted with this tool.
+    /// `dry_run: true` checks only. `full` mode only.
     #[tool(annotations(
-        title = "Add an offset reference plane to a Solid Edge part",
+        title = "Add an offset or angled reference plane to a Solid Edge part",
         read_only_hint = false,
         destructive_hint = false,
         idempotent_hint = false,

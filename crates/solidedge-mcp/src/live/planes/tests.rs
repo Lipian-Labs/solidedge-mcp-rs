@@ -18,13 +18,14 @@ fn reg() -> Registered {
     Registered { documents: vec![DocId(1), DocId(2)], ..Registered::default() }
 }
 
-/// plane-1 (parallel to base plane 1) and plane-2 (parallel to base plane 3) of doc-1, and
-/// plane-3 of doc-2.
+/// plane-1 (parallel to base plane 1) and plane-2 (parallel to base plane 3) of doc-1,
+/// plane-3 of doc-2, and plane-4 of doc-1, an angled plane.
 fn planes() -> Vec<MadePlane> {
     vec![
-        MadePlane { id: PlaneId(1), document: DocId(1), base: 1 },
-        MadePlane { id: PlaneId(2), document: DocId(1), base: 3 },
-        MadePlane { id: PlaneId(3), document: DocId(2), base: 2 },
+        MadePlane { id: PlaneId(1), document: DocId(1), base: Some(1) },
+        MadePlane { id: PlaneId(2), document: DocId(1), base: Some(3) },
+        MadePlane { id: PlaneId(3), document: DocId(2), base: Some(2) },
+        MadePlane { id: PlaneId(4), document: DocId(1), base: None },
     ]
 }
 
@@ -33,8 +34,10 @@ fn args() -> PlaneArgs {
     PlaneArgs {
         document: "doc-1".into(),
         from: PlaneArg::Base(1),
-        offset: 50.0,
-        units: UnitsArg::Mm,
+        offset: Some(50.0),
+        units: Some(UnitsArg::Mm),
+        angle: None,
+        pivot: None,
         name: None,
         dry_run: None,
     }
@@ -56,6 +59,7 @@ fn good() -> PlaneDone {
         count_before: Some(3),
         count_after: Some(4),
         removal: None,
+        normal: None,
     }
 }
 
@@ -81,15 +85,17 @@ fn a_plane_from_a_base_plane_or_a_made_plane_is_prepared_in_metres() {
         (made("plane-1"), -50.0, PlaneParent::Made(PlaneId(1)), 1, REVERSE_NORMAL_SIDE),
     ];
     for (from, offset, parent, base, side) in cases {
-        let asked = PlaneArgs { from, offset, ..args() };
+        let asked = PlaneArgs { from, offset: Some(offset), ..args() };
         let spec = prepare_plane(&asked, &reg(), &planes()).unwrap();
-        assert_eq!((spec.document, spec.from, spec.base), (DocId(1), parent, base), "{asked:?}");
+        let expected = (DocId(1), parent, Some(base));
+        assert_eq!((spec.document, spec.from, spec.base), expected, "{asked:?}");
         assert_eq!(spec.side(), side, "{asked:?}");
-        assert!((spec.distance() - 0.05).abs() < 1e-12, "{asked:?}: {}", spec.distance());
+        assert!((spec.amount() - 0.05).abs() < 1e-12, "{asked:?}: {}", spec.amount());
     }
-    let inches = PlaneArgs { offset: -2.0, units: UnitsArg::In, ..args() };
+    let inches = PlaneArgs { offset: Some(-2.0), units: Some(UnitsArg::In), ..args() };
     let spec = prepare_plane(&inches, &reg(), &planes()).unwrap();
-    assert!((spec.offset + 0.0508).abs() < 1e-12, "{}", spec.offset);
+    let Placement::Offset { metres, .. } = spec.place else { panic!("{spec:?}") };
+    assert!((metres + 0.0508).abs() < 1e-12, "{metres}");
 }
 
 #[test]
@@ -104,9 +110,9 @@ fn a_bad_document_parent_offset_or_name_is_refused() {
         (PlaneArgs { from: made(&format!("plane-1{}", " ".repeat(40))), ..args() }, "; give 1, 2"),
         (PlaneArgs { from: made("plane-9"), ..args() }, "No plane plane-9 was made"),
         (PlaneArgs { from: made("plane-3"), ..args() }, "Plane plane-3 belongs to doc-2"),
-        (PlaneArgs { offset: 0.0, ..args() }, "`offset` is 0 mm; give a distance that is not"),
-        (PlaneArgs { offset: f64::NAN, ..args() }, "`offset` is NaN mm"),
-        (PlaneArgs { offset: 200_000.0, ..args() }, "at most 100 m"),
+        (PlaneArgs { offset: Some(0.0), ..args() }, "`offset` is 0 mm; give a distance that"),
+        (PlaneArgs { offset: Some(f64::NAN), ..args() }, "`offset` is NaN mm"),
+        (PlaneArgs { offset: Some(200_000.0), ..args() }, "at most 100 m"),
         (PlaneArgs { name: Some("  ".into()), ..args() }, "`name` must be 1 to 64 characters"),
         (PlaneArgs { name: Some("a\tb".into()), ..args() }, "`name` must be 1 to 64 characters"),
     ];
@@ -138,8 +144,8 @@ fn the_dry_run_names_the_place_and_the_name() {
     );
     let asked = PlaneArgs {
         from: made("plane-2"),
-        offset: -0.5,
-        units: UnitsArg::In,
+        offset: Some(-0.5),
+        units: Some(UnitsArg::In),
         name: Some("Top of post".into()),
         ..args()
     };
@@ -241,7 +247,7 @@ fn a_sketch_takes_a_base_plane_number_or_a_made_plane_id() {
     ];
     for (plane, base, on, words) in cases {
         let spec = prepare_sketch_on(&sketch_args(plane), &reg(), &planes()).unwrap();
-        assert_eq!((spec.plane, spec.on), (base, on), "{words}");
+        assert_eq!((spec.plane, spec.on), (Some(base), on), "{words}");
         assert_eq!(spec.plane_words(), words);
         let Some(Element::Circle { radius, .. }) = spec.elements.first() else { panic!() };
         assert!((radius - 0.005).abs() < 1e-12, "{radius}");
@@ -301,9 +307,11 @@ fn the_plane_argument_reads_a_number_or_a_string() {
         "document": "doc-1", "from": "plane-1", "offset": -12.5, "units": "in"
     }))
     .unwrap();
-    assert_eq!((id.from, id.offset), (made("plane-1"), -12.5));
+    assert_eq!((id.from, id.offset), (made("plane-1"), Some(-12.5)));
     for bad in [json!(1.5), json!(-1), json!(300), json!(true), json!(null)] {
         let asked = json!({"document": "doc-1", "from": bad, "offset": 1, "units": "mm"});
         assert!(serde_json::from_value::<PlaneArgs>(asked.clone()).is_err(), "{asked}");
     }
 }
+
+mod angled;

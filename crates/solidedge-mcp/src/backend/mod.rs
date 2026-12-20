@@ -68,7 +68,7 @@ pub use modeling::hole::{
     HoleExtent, HoleKind, HoleMade, HoleOptions, HoleShape, HoleSpec, Located, PipeRead, Taper,
     TaperBy, Thread, ThreadDepth, ThreadFamily, ThreadRead, Tolerance, Tolerances,
 };
-pub use modeling::plane::{MadePlane, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec};
+pub use modeling::plane::{MadePlane, Placement, PlaneDone, PlaneId, PlaneParent, PlaneSite, PlaneSpec};
 pub use modeling::suppress::{
     FeatureState, SuppressChange, SuppressDone, SuppressRefusal, SuppressResult, SuppressSpec,
     Troubled,
@@ -714,18 +714,19 @@ pub trait Backend: Send + Sync + fmt::Debug {
     }
 
     /// The reference planes `se_plane` made in this session, each with its document and the
-    /// base plane it is parallel to, for the checks of `se_plane` and `se_sketch`. Answers at
-    /// once, without Solid Edge, as [`Backend::modeling_registry`] does. The default knows
-    /// none.
+    /// base plane it is parallel to (none for an angled plane), for the checks of `se_plane`
+    /// and `se_sketch`. Answers at once, without Solid Edge, as [`Backend::modeling_registry`]
+    /// does. The default knows none.
     fn made_planes(&self) -> Vec<MadePlane> {
         Vec::new()
     }
 
     /// Add a reference plane to a registered part, parallel to a base plane or to a plane
-    /// this made before, at the offset of `spec`; read it back, name it when asked, and
-    /// register it. A plane that does not read back as a real one (global, with an OK status)
-    /// is deleted again and gets no id. The default answers that this backend cannot add
-    /// reference planes.
+    /// this made before, at the offset of `spec`, or at its angle to one about the line where
+    /// it meets the pivot plane; read it back (an angled plane with its normal), name it when
+    /// asked, and register it. A plane that does not read back as a real one (global, with an
+    /// OK status) is deleted again and gets no id. The default answers that this backend
+    /// cannot add reference planes.
     ///
     /// # Errors
     ///

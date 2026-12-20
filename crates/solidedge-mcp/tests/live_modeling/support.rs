@@ -33,6 +33,8 @@ pub(crate) struct Script {
 
 /// The `Status` number a good plane reads back: the number of an OK feature.
 pub(crate) const PLANE_STATUS_OK: i64 = 1_216_476_310;
+/// The normal every angled plane reads back.
+pub(crate) const ANGLED_NORMAL: [f64; 3] = [0.5, 0.0, 0.866];
 
 /// A [`Backend`] that only models, in memory.
 #[derive(Debug, Default)]
@@ -198,6 +200,7 @@ impl Backend for StandIn {
             count_before: count.checked_sub(1),
             count_after: Some(count),
             removal: None,
+            normal: spec.is_angled().then_some(ANGLED_NORMAL),
         };
         if !done.reads_good() {
             done.removal = Some(Ok(()));

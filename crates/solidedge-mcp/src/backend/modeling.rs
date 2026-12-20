@@ -269,8 +269,9 @@ pub struct SketchSpec {
     /// The document.
     pub document: DocId,
     /// The base reference plane, 1 to 3 (`RefPlanes.Item`): the plane the sketch is on, or the
-    /// one its made plane is parallel to.
-    pub plane: u8,
+    /// one its made plane is parallel to; `None` on an angled plane, which is parallel to none
+    /// ([`SketchSpec::on_angled`]).
+    pub plane: Option<u8>,
     /// The plane `se_plane` made that the sketch is on, when it is not on a base plane
     /// ([`SketchSpec::on_made`]).
     pub on: Option<plane::PlaneId>,
@@ -305,6 +306,16 @@ impl SketchSpec {
         if !(1..=3).contains(&plane) {
             return Err(format!("`plane` is {plane}; give 1, 2 or 3 (a base reference plane)."));
         }
+        Self::drawn(document, Some(plane), (elements, axis))
+    }
+
+    /// A checked sketch on base plane `plane`, or on no base plane (`None`, see
+    /// [`SketchSpec::on_angled`]).
+    fn drawn(
+        document: DocId,
+        plane: Option<u8>,
+        (elements, axis): (Vec<Element>, Option<(Point, Point)>),
+    ) -> Result<Self, String> {
         let (joints, loop_of) = check_elements(&elements)?;
         let loops = loop_of.iter().max().map_or(0, |m| m.saturating_add(1));
         if let Some((a, b)) = axis {

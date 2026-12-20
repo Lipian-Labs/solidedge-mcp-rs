@@ -98,6 +98,6 @@ For each modeling tool, the API types it drives and how many of their members th
 
 | Type | Members | Used | Offered | Not applicable | Missing |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `RefPlanes` | 19 | 2 | 1 | 4 | 12 |
-| `RefPlane` | 28 | 3 | 1 | 22 | 2 |
-| All types | 47 | 5 | 2 | 26 | 14 |
+| `RefPlanes` | 19 | 2 | 2 | 4 | 11 |
+| `RefPlane` | 28 | 4 | 1 | 21 | 2 |
+| All types | 47 | 6 | 3 | 25 | 13 |

@@ -27,8 +27,9 @@ pub(super) struct PlaneEntry {
     pub(super) id: PlaneId,
     pub(super) doc: DocId,
     pub(super) handle: Handle,
-    /// The base reference plane it is parallel to, 1 to 3.
-    pub(super) base: u8,
+    /// The base reference plane it is parallel to, 1 to 3; `None` for an angled plane, or a
+    /// plane parallel to one.
+    pub(super) base: Option<u8>,
 }
 
 /// One registered document.
@@ -113,8 +114,8 @@ impl Registry {
     }
 
     /// Register a plane `se_plane` made under the next id; `base` is the base reference plane
-    /// it is parallel to.
-    pub(super) fn add_plane(&mut self, doc: DocId, handle: Handle, base: u8) -> PlaneId {
+    /// it is parallel to, `None` for none.
+    pub(super) fn add_plane(&mut self, doc: DocId, handle: Handle, base: Option<u8>) -> PlaneId {
         self.last_plane = self.last_plane.saturating_add(1);
         let id = PlaneId(self.last_plane);
         self.planes.push(PlaneEntry { id, doc, handle, base });

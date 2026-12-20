@@ -13,14 +13,16 @@
 //! part without saving. Each COM call times out after 30 s; on any error the test stops at
 //! once without retrying, and the part may then stay open: close it without saving. When
 //! Solid Edge is not running it says so and passes. The from/to extrusions between two such
-//! planes are in `live_planes_real/from_to.rs`.
+//! planes are in `live_planes_real/from_to.rs`, and an angled plane in
+//! `live_planes_real/angled.rs`.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use solidedge_mcp::backend::{
     Backend, BackendError, CloseSpec, ComBackend, DocId, Element, ErrorKind, Extent, ExtrudeSpec,
-    FeatureStatus, PlaneId, PlaneSite, PlaneSpec, Point, Side, SketchId, SketchSpec, Units,
+    FeatureStatus, MadePlane, PlaneId, PlaneSite, PlaneSpec, Point, Side, SketchId, SketchSpec,
+    Units,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -117,6 +119,10 @@ use support::*;
 #[path = "live_planes_real/from_to.rs"]
 mod from_to;
 
+#[cfg(test)]
+#[path = "live_planes_real/angled.rs"]
+mod angled;
+
 #[test]
 #[ignore = "needs a running Solid Edge; creates one new part and closes it without saving"]
 fn a_plane_off_plane_1_takes_sketches_that_extrude_from_it() {
@@ -157,7 +163,8 @@ fn a_plane_off_plane_1_takes_sketches_that_extrude_from_it() {
     assert_eq!(made.count_after, before.checked_add(1));
     let plane = made.id.expect("the plane's id");
     let known = backend.made_planes();
-    assert!(known.iter().any(|p| p.id == plane && p.document == doc && p.base == 1), "{known:?}");
+    let registered = |p: &MadePlane| p.id == plane && p.document == doc && p.base == Some(1);
+    assert!(known.iter().any(registered), "{known:?}");
 
     // A post from the plane, 5 mm to its right: away from the block.
     let first = drawn(&backend, "sketch (first post)", &post(doc, plane, FIRST_AT));

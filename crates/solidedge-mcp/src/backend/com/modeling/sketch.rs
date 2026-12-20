@@ -90,6 +90,16 @@ pub(super) struct Opened {
     pub(super) profile: Handle,
 }
 
+/// The plane a new profile goes on.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum OnPlane {
+    /// Base reference plane 1 to 3, fetched and released again.
+    Base(u8),
+    /// The kept handle of a plane `se_plane` made; it stays with the registry and is not
+    /// released here.
+    Made(Handle),
+}
+
 /// Add a profile set to `doc` with one profile on base reference plane `plane` (1-based). A
 /// failure after the profile set was added deletes it again (see `unfinished`).
 pub(super) fn open_profile<A: Automation>(
@@ -97,31 +107,32 @@ pub(super) fn open_profile<A: Automation>(
     doc: Handle,
     plane: u8,
 ) -> Result<Opened, BackendError> {
-    open_profile_on(reader, doc, (plane, None))
+    open_profile_on(reader, doc, OnPlane::Base(plane))
 }
 
-/// As [`open_profile`], on the plane `made` when one is given: the kept handle of a plane
-/// `se_plane` made, parallel to base reference plane `plane`. That handle stays with the
-/// registry and is not released here.
+/// As [`open_profile`], on the plane `on`: a base plane, or a plane `se_plane` made.
 pub(super) fn open_profile_on<A: Automation>(
     reader: &mut Reader<'_, A>,
     doc: Handle,
-    (plane, made): (u8, Option<Handle>),
+    on: OnPlane,
 ) -> Result<Opened, BackendError> {
     let planes = get_object(reader, doc, "RefPlanes", "PartDocument.RefPlanes")?;
     let available = integer(
         &reader.act(Act::Get, planes.into(), "Count", &[], "RefPlanes.Count")?,
         "RefPlanes.Count",
     )?;
-    let index = i64::from(plane);
-    if index > available {
-        return Err(BackendError::NotFound {
-            what: format!("reference plane {index} (the document has {available})"),
-        });
-    }
-    let on = match made {
-        Some(kept) => kept,
-        None => call_object(reader, planes, "Item", &[Value::Int(index)], "RefPlanes.Item")?,
+    let (on, is_kept) = match on {
+        OnPlane::Made(kept) => (kept, true),
+        OnPlane::Base(plane) => {
+            let index = i64::from(plane);
+            if index > available {
+                return Err(BackendError::NotFound {
+                    what: format!("reference plane {index} (the document has {available})"),
+                });
+            }
+            let item = [Value::Int(index)];
+            (call_object(reader, planes, "Item", &item, "RefPlanes.Item")?, false)
+        }
     };
     let plane_name = reader.string(on.into(), "Name", "RefPlane.Name")?;
     let sets = get_object(reader, doc, "ProfileSets", "PartDocument.ProfileSets")?;
@@ -131,7 +142,7 @@ pub(super) fn open_profile_on<A: Automation>(
         Ok(profile) => profile,
         Err(e) => return Err(abandon(reader, set, e)),
     };
-    if made.is_none() {
+    if !is_kept {
         reader.release(on);
     }
     Ok(Opened { planes, available, plane_name, set, profile })
@@ -181,11 +192,7 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
         });
     }
     let doc = registry.doc(spec.document, Needs::Part)?;
-    let made = match spec.on {
-        Some(id) => Some(registry.plane(id, spec.document)?.handle),
-        None => None,
-    };
-    let opened = open_profile_on(reader, doc, (spec.plane, made))?;
+    let opened = open_profile_on(reader, doc, on_plane(registry, spec)?)?;
     let built = build(reader, &opened, spec);
     let built = match built.and_then(|b| view::frame(reader, doc).map(|_| b)) {
         Ok(built) => built,
@@ -207,7 +214,21 @@ pub(in crate::backend::com) fn sketch<A: Automation>(
     })
 }
 
-/// Register a valid sketch: its profile and axis are kept past the call.
+/// The plane `spec` is drawn on: the kept handle of a made plane (it must belong to the
+/// document), or a base plane.
+fn on_plane(registry: &Registry, spec: &SketchSpec) -> Result<OnPlane, BackendError> {
+    match (spec.on, spec.plane) {
+        (Some(id), _) => Ok(OnPlane::Made(registry.plane(id, spec.document)?.handle)),
+        (None, Some(plane)) => Ok(OnPlane::Base(plane)),
+        (None, None) => Err(BackendError::Failed {
+            cause: "the sketch names neither a base plane nor a plane se_plane made".to_owned(),
+        }),
+    }
+}
+
+/// Register a valid sketch: its profile and axis are kept past the call. Its plane and loops
+/// are noted for `se_sweep`'s section check only on a base plane or a plane parallel to one:
+/// the check knows base planes only.
 fn register<A: Automation>(
     reader: &mut Reader<'_, A>,
     registry: &mut Registry,
@@ -218,7 +239,9 @@ fn register<A: Automation>(
         reader.keep(h);
     }
     let id = registry.add_sketch(spec.document, profile, axis);
-    registry.note_section(id, spec.plane, spec.loops);
+    if let Some(plane) = spec.plane {
+        registry.note_section(id, plane, spec.loops);
+    }
     id
 }
 
@@ -231,11 +254,12 @@ fn build<A: Automation>(
     let profile = opened.profile;
     let drawn = draw_all(reader, profile, spec)?;
     let plan = constraints::plan(spec);
-    let base = if plan.needs_base() {
-        let index = i64::from(spec.plane);
-        base_axes(reader, profile, opened.planes, opened.available, index)?
-    } else {
-        None
+    // A sketch on an angled plane has no base plane, and its plan nothing that needs one.
+    let base = match spec.plane.filter(|_| plan.needs_base()) {
+        Some(plane) => {
+            base_axes(reader, profile, opened.planes, opened.available, i64::from(plane))?
+        }
+        None => None,
     };
     reader.release(opened.planes);
     let objects = Objects { drawn: &drawn.elements, axis: drawn.axis_line, base };
