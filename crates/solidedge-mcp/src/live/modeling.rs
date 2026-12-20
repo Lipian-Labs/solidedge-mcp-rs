@@ -20,10 +20,10 @@ use crate::backend::modeling::{
 };
 use crate::backend::{FeatureStatus, ModelingMode};
 
-pub use self::extent::{extrude_dry_run, prepare_extrude_on};
 pub(super) use self::extent::{
     ExtentArgs, NEEDS_MATERIAL_AHEAD, NEEDS_MATERIAL_BETWEEN, chosen_extent, chosen_side,
 };
+pub use self::extent::{extrude_dry_run, prepare_extrude_on};
 
 /// Cubic inches per cubic metre.
 pub(super) const CUBIC_INCHES_PER_M3: f64 = 61_023.744_094_732_3;

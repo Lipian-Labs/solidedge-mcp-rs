@@ -129,9 +129,8 @@ fn protrusion_call<A: Automation>(
     registry: &Registry,
     (spec, profile): (&ExtrudeSpec, Handle),
 ) -> Result<(ModelCall, Option<Planes>), BackendError> {
-    let sided = || {
-        vec![Value::Object(profile), Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant())]
-    };
+    let sided =
+        || vec![Value::Object(profile), Value::Int(PROFILE_SIDE), Value::Int(spec.side.constant())];
     let (member, method, args, planes) = match spec.extent {
         Extent::FromTo { from, to } => {
             let planes = from_to::planes(reader, registry, (spec.document, from, to))?;
